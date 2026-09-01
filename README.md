@@ -6,6 +6,18 @@ You stay in the browser you already use. We open that app with your existing pro
 
 Local only. Not a cloud vault.
 
+## Why this is different: it reuses the browser you're already logged into
+
+Most agent browser tools spin up a **blank Playwright profile**. Blank means no cookies, so every run dumps you back on a login screen — you re-authenticate, re-do 2FA, re-solve the bot check, every single time. The session dies with the process.
+
+agent-login does the opposite. It finds the Chromium-based browsers you actually have (Chrome, Brave, Arc, Edge, Vivaldi, Opera, …), picks the one with the **freshest cookies** — i.e. the browser you were just using — and opens *that real profile*. So:
+
+- **You're usually already logged in.** The sites you have open in your normal browser are open for the agent too. No fresh sign-in.
+- **No credentials anywhere near the model.** The password lives in your browser's keychain, not in the chat or the logs.
+- **Sessions persist.** Close the chat, come back tomorrow — the profile (and its logins) are still there.
+
+"Freshest cookies" is the whole trick: instead of guessing which browser or making you configure a profile path, it reads the last-modified time on each browser's cookie store and uses the one you're living in. Override any time with `AGENT_LOGIN_BROWSER=chrome|brave|arc|msedge`.
+
 ## Install
 
 Needs [Node](https://nodejs.org) (for `npx`). Nothing else — the first run installs its Python runtime by itself.
