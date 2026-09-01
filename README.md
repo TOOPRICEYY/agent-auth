@@ -19,7 +19,7 @@ Add to `~/.cursor/mcp.json` (merge with your existing servers):
   "mcpServers": {
     "session-broker": {
       "command": "npx",
-      "args": ["-y", "github:om-divyatej/session-broker"]
+      "args": ["-y", "github:omdivyatej/session-broker"]
     }
   }
 }
@@ -30,7 +30,7 @@ Reload MCP / restart Cursor. You should see `sign_in`, `complete_sign_in`, `brow
 ### Claude Code
 
 ```bash
-claude mcp add session-broker -- npx -y github:om-divyatej/session-broker
+claude mcp add session-broker -- npx -y github:omdivyatej/session-broker
 ```
 
 First launch takes a minute: it installs `uv` (a Python runner) if you don't have it, then fetches the server. After that it's instant.
@@ -67,7 +67,7 @@ Skip Node and run the Python entry point directly:
   "mcpServers": {
     "session-broker": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/om-divyatej/session-broker", "session-broker"]
+      "args": ["--from", "git+https://github.com/omdivyatej/session-broker", "session-broker"]
     }
   }
 }
@@ -76,8 +76,8 @@ Skip Node and run the Python entry point directly:
 CLI checks:
 
 ```bash
-npx -y github:om-divyatej/session-broker status
-npx -y github:om-divyatej/session-broker serve
+npx -y github:omdivyatej/session-broker status
+npx -y github:omdivyatej/session-broker serve
 ```
 
 ## Limits

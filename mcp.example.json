@@ -4,7 +4,7 @@
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/om-divyatej/session-broker",
+        "git+https://github.com/omdivyatej/session-broker",
         "session-broker"
       ]
     }

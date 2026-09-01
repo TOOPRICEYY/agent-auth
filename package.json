@@ -11,7 +11,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/om-divyatej/session-broker.git"
+    "url": "git+https://github.com/omdivyatej/session-broker.git"
   },
   "engines": {
     "node": ">=18"

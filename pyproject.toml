@@ -25,8 +25,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/om-divyatej/session-broker"
-Repository = "https://github.com/om-divyatej/session-broker"
+Homepage = "https://github.com/omdivyatej/session-broker"
+Repository = "https://github.com/omdivyatej/session-broker"
 
 [project.scripts]
 session-broker = "session_broker.cli:main"

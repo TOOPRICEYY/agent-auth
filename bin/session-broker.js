@@ -3,7 +3,7 @@
 
 // npx entry point. Python runs the actual server, so this bootstraps uv
 // (Astral's Python runner) if it is missing, then hands off to it. The point
-// is that `npx github:om-divyatej/session-broker` just works with nothing
+// is that `npx github:omdivyatej/session-broker` just works with nothing
 // preinstalled — no manual uv step.
 
 const { spawnSync } = require("child_process");
@@ -11,7 +11,7 @@ const os = require("os");
 const path = require("path");
 const fs = require("fs");
 
-const FROM = "git+https://github.com/om-divyatej/session-broker";
+const FROM = "git+https://github.com/omdivyatej/session-broker";
 const isWin = process.platform === "win32";
 
 function binDirs() {
