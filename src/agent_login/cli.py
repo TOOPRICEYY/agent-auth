@@ -8,7 +8,7 @@ import urllib.request
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(
-        prog="session-broker",
+        prog="agent-login",
         description="Named website sessions for agents. Password never enters the agent.",
     )
     sub = p.add_subparsers(dest="cmd")
@@ -21,15 +21,15 @@ def main(argv: list[str] | None = None) -> None:
 
     if cmd == "serve":
         import uvicorn
-        from session_broker import PORT
-        from session_broker.daemon import app
+        from agent_login import PORT
+        from agent_login.daemon import app
 
         uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="info")
         return
 
     if cmd == "status":
-        from session_broker import BASE
-        from session_broker.ensure import daemon_ok
+        from agent_login import BASE
+        from agent_login.ensure import daemon_ok
 
         if not daemon_ok():
             print("daemon down")
@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(json.load(r), indent=2))
         return
 
-    from session_broker.mcp_server import run_mcp
+    from agent_login.mcp_server import run_mcp
 
     run_mcp()
 

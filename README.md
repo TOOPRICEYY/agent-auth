@@ -1,4 +1,4 @@
-# session-broker
+# agent-login
 
 MCP tools so an agent can sign into a website **without seeing your password**.
 
@@ -17,9 +17,9 @@ Add to `~/.cursor/mcp.json` (merge with your existing servers):
 ```json
 {
   "mcpServers": {
-    "session-broker": {
+    "agent-login": {
       "command": "npx",
-      "args": ["-y", "github:omdivyatej/session-broker"]
+      "args": ["-y", "github:omdivyatej/agent-login"]
     }
   }
 }
@@ -30,7 +30,7 @@ Reload MCP / restart Cursor. You should see `sign_in`, `complete_sign_in`, `brow
 ### Claude Code
 
 ```bash
-claude mcp add session-broker -- npx -y github:omdivyatej/session-broker
+claude mcp add agent-login -- npx -y github:omdivyatej/agent-login
 ```
 
 First launch takes a minute: it installs `uv` (a Python runner) if you don't have it, then fetches the server. After that it's instant.
@@ -39,7 +39,7 @@ First launch takes a minute: it installs `uv` (a Python runner) if you don't hav
 
 Ask the agent:
 
-> Use session-broker. Sign into https://example.com/login as session `demo`, then tell me what you see.
+> Use agent-login. Sign into https://example.com/login as session `demo`, then tell me what you see.
 
 1. **Quit the browser if it is already running** (one process per profile).
 2. We pick the Chromium-based browser you actually use (freshest cookies: Chrome, Brave, Arc, Edge, Vivaldi, Opera, …) and open **that** profile — you should already be logged in.
@@ -47,16 +47,16 @@ Ask the agent:
 4. Tell the agent you are signed in.
 5. It calls `complete_sign_in`, then `browse`. Leave that window alone while the agent works.
 
-Safari (and Firefox) are not in this path — Playwright cannot reuse Safari's profile. If Safari is your only browser, install Chrome/Brave/Edge or set `SESSION_BROKER_ISOLATED=1` (empty profile, you log in once).
+Safari (and Firefox) are not in this path — Playwright cannot reuse Safari's profile. If Safari is your only browser, install Chrome/Brave/Edge or set `AGENT_LOGIN_ISOLATED=1` (empty profile, you log in once).
 
-Force a browser with `SESSION_BROKER_BROWSER=chrome|brave|arc|msedge|…`. Isolated empty profiles: `SESSION_BROKER_ISOLATED=1`. Attach to a browser started with remote debugging: `SESSION_BROKER_CDP=http://127.0.0.1:9222`.
+Force a browser with `AGENT_LOGIN_BROWSER=chrome|brave|arc|msedge|…`. Isolated empty profiles: `AGENT_LOGIN_ISOLATED=1`. Attach to a browser started with remote debugging: `AGENT_LOGIN_CDP=http://127.0.0.1:9222`.
 
 ## How it is shaped
 
 - **Daemon** on `127.0.0.1:19876` owns Playwright and named profiles.
 - **MCP stdio** is a thin client. If the daemon is down, it starts one.
 
-`mcp` is the default command. We open whatever Chromium browser you already live in; we only download Playwright Chromium if none is installed. Sessions live in `~/.session-broker/`. Delete a site with `revoke`, or rm that folder.
+`mcp` is the default command. We open whatever Chromium browser you already live in; we only download Playwright Chromium if none is installed. Sessions live in `~/.agent-login/`. Delete a site with `revoke`, or rm that folder.
 
 ## Already have uv?
 
@@ -65,9 +65,9 @@ Skip Node and run the Python entry point directly:
 ```json
 {
   "mcpServers": {
-    "session-broker": {
+    "agent-login": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/omdivyatej/session-broker", "session-broker"]
+      "args": ["--from", "git+https://github.com/omdivyatej/agent-login", "agent-login"]
     }
   }
 }
@@ -76,8 +76,8 @@ Skip Node and run the Python entry point directly:
 CLI checks:
 
 ```bash
-npx -y github:omdivyatej/session-broker status
-npx -y github:omdivyatej/session-broker serve
+npx -y github:omdivyatej/agent-login status
+npx -y github:omdivyatej/agent-login serve
 ```
 
 ## Limits

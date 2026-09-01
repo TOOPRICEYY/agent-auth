@@ -3,7 +3,7 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "session-broker"
+name = "agent-login"
 version = "0.1.0"
 description = "Local MCP tools so agents can sign into websites without seeing passwords."
 readme = "README.md"
@@ -25,11 +25,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/omdivyatej/session-broker"
-Repository = "https://github.com/omdivyatej/session-broker"
+Homepage = "https://github.com/omdivyatej/agent-login"
+Repository = "https://github.com/omdivyatej/agent-login"
 
 [project.scripts]
-session-broker = "session_broker.cli:main"
+agent-login = "agent_login.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

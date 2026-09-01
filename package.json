@@ -1,17 +1,17 @@
 {
-  "name": "session-broker",
+  "name": "agent-login",
   "version": "0.1.0",
   "description": "Local MCP: agents sign into websites without seeing your password. npx self-bootstraps uv.",
   "license": "MIT",
   "bin": {
-    "session-broker": "./bin/session-broker.js"
+    "agent-login": "./bin/agent-login.js"
   },
   "files": [
     "bin"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/omdivyatej/session-broker.git"
+    "url": "git+https://github.com/omdivyatej/agent-login.git"
   },
   "engines": {
     "node": ">=18"

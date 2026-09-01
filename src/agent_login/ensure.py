@@ -8,7 +8,7 @@ import time
 import urllib.error
 import urllib.request
 
-from session_broker import BASE, HOME, ensure_home
+from agent_login import BASE, HOME, ensure_home
 
 
 def daemon_ok() -> bool:
@@ -25,7 +25,7 @@ def ensure_daemon() -> None:
     ensure_home()
     log = open(HOME / "daemon.log", "a", buffering=1)
     subprocess.Popen(
-        [sys.executable, "-m", "session_broker", "serve"],
+        [sys.executable, "-m", "agent_login", "serve"],
         stdout=log,
         stderr=subprocess.STDOUT,
         start_new_session=True,
@@ -36,5 +36,5 @@ def ensure_daemon() -> None:
         if daemon_ok():
             return
     raise SystemExit(
-        f"session-broker daemon failed to start. See {HOME / 'daemon.log'}"
+        f"agent-login daemon failed to start. See {HOME / 'daemon.log'}"
     )

@@ -3,5 +3,5 @@ __pycache__/
 *.pyc
 *.egg-info/
 dist/
-.session-broker/
+.agent-login/
 node_modules/

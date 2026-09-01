@@ -1,11 +1,11 @@
 {
   "mcpServers": {
-    "session-broker": {
+    "agent-login": {
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/omdivyatej/session-broker",
-        "session-broker"
+        "git+https://github.com/omdivyatej/agent-login",
+        "agent-login"
       ]
     }
   }

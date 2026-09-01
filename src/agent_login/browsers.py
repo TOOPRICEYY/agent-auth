@@ -162,7 +162,7 @@ def installed() -> list[InstalledBrowser]:
 
 
 def pick_browser() -> InstalledBrowser | None:
-    want = os.environ.get("SESSION_BROKER_BROWSER", "").strip().lower()
+    want = os.environ.get("AGENT_LOGIN_BROWSER", "").strip().lower()
     all_found = installed()
     if want:
         for b in all_found:
