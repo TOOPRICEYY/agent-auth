@@ -3,8 +3,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-HOME = Path(os.environ.get("AGENT_LOGIN_HOME", Path.home() / ".agent-login"))
-PORT = int(os.environ.get("AGENT_LOGIN_PORT", "19876"))
+HOME = Path(os.environ.get("AGENT_AUTH_HOME", Path.home() / ".agent-auth"))
+PORT = int(os.environ.get("AGENT_AUTH_PORT", "19876"))
 BASE = f"http://127.0.0.1:{PORT}"
 
 

@@ -3,7 +3,7 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-login"
+name = "agent-auth"
 version = "0.1.0"
 description = "Local MCP tools so agents can sign into websites without seeing passwords."
 readme = "README.md"
@@ -25,11 +25,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/omdivyatej/agent-login"
-Repository = "https://github.com/omdivyatej/agent-login"
+Homepage = "https://github.com/TOOPRICEYY/agent-auth"
+Repository = "https://github.com/TOOPRICEYY/agent-auth"
 
 [project.scripts]
-agent-login = "agent_login.cli:main"
+agent-auth = "agent_auth.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

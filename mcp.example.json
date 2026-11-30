@@ -1,11 +1,11 @@
 {
   "mcpServers": {
-    "agent-login": {
+    "agent-auth": {
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/omdivyatej/agent-login",
-        "agent-login"
+        "git+https://github.com/TOOPRICEYY/agent-auth",
+        "agent-auth"
       ]
     }
   }

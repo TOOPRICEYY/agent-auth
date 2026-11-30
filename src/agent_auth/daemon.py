@@ -16,12 +16,12 @@ from fastapi import FastAPI, HTTPException
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 from pydantic import BaseModel
 
-from agent_login import HOME, ensure_home
-from agent_login.browsers import pick_browser
+from agent_auth import HOME, ensure_home
+from agent_auth.browsers import pick_browser
 
 NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 META_PATH = HOME / "meta.json"
-ISOLATED = os.environ.get("AGENT_LOGIN_ISOLATED", "").strip() in ("1", "true", "yes")
+ISOLATED = os.environ.get("AGENT_AUTH_ISOLATED", "").strip() in ("1", "true", "yes")
 
 pw: Playwright | None = None
 live: dict[str, BrowserContext] = {}
@@ -102,7 +102,7 @@ async def _launch_isolated(path: Path, *, headless: bool) -> BrowserContext:
     global active_channel
     if not pw:
         raise HTTPException(503, "playwright not started")
-    env = os.environ.get("AGENT_LOGIN_CHANNEL", "").strip()
+    env = os.environ.get("AGENT_AUTH_CHANNEL", "").strip()
     channels: list[str | None]
     if env in ("chromium", "bundled"):
         channels = [None]
@@ -134,7 +134,7 @@ async def _launch_system() -> BrowserContext:
     if system_ctx:
         return system_ctx
 
-    cdp = os.environ.get("AGENT_LOGIN_CDP", "").strip()
+    cdp = os.environ.get("AGENT_AUTH_CDP", "").strip()
     if cdp:
         cdp_browser = await pw.chromium.connect_over_cdp(cdp)
         system_ctx = cdp_browser.contexts[0] if cdp_browser.contexts else await cdp_browser.new_context()
@@ -161,7 +161,7 @@ async def _launch_system() -> BrowserContext:
                 f"{found.name} is already open and its profile is locked. "
                 f"Quit {found.name} completely, then try again — we reopen YOUR {found.name} "
                 "so you are already logged in. Leave it closed while the agent works, "
-                "or start it with --remote-debugging-port=9222 and set AGENT_LOGIN_CDP.",
+                "or start it with --remote-debugging-port=9222 and set AGENT_AUTH_CDP.",
             ) from e
         raise HTTPException(500, f"Failed to open {found.name}: {e}") from e
 

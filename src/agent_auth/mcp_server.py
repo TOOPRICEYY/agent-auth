@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import httpx
 
-from agent_login import BASE
-from agent_login.ensure import ensure_daemon
+from agent_auth import BASE
+from agent_auth.ensure import ensure_daemon
 
 from mcp.server import MCPServer
 
-mcp = MCPServer("agent-login")
+mcp = MCPServer("agent-auth")
 http = httpx.Client(base_url=BASE, timeout=120.0)
 
 
