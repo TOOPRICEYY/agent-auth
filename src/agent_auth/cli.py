@@ -15,6 +15,14 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("mcp", help="stdio MCP server (default; starts the daemon if needed)")
     sub.add_parser("serve", help="run the daemon in the foreground")
     sub.add_parser("status", help="ping the daemon")
+    pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
+    pair.add_argument("--relay", required=True, help="URL of your agent-auth relay")
+    pair.add_argument("--relay-token", default=None, help="relay admin token, if the relay requires one")
+    dev = sub.add_parser("devices", help="list or remove paired phones")
+    dev.add_argument("--remove", metavar="DEVICE_ID", default=None)
+    aud = sub.add_parser("audit", help="show the audit log, or check it has not been altered")
+    aud.add_argument("--verify", action="store_true")
+    aud.add_argument("-n", type=int, default=20)
 
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
@@ -37,6 +45,15 @@ def main(argv: list[str] | None = None) -> None:
         with urllib.request.urlopen(f"{BASE}/health") as r:
             print(json.dumps(json.load(r), indent=2))
         return
+
+    if cmd in ("pair", "devices", "audit"):
+        from agent_auth import admin
+
+        if cmd == "pair":
+            sys.exit(admin.pair(args.relay, args.relay_token))
+        if cmd == "devices":
+            sys.exit(admin.devices(args.remove))
+        sys.exit(admin.audit(args.verify, args.n))
 
     from agent_auth.mcp_server import run_mcp
 

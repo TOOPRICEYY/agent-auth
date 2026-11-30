@@ -1,0 +1,38 @@
+import { Stack, router } from "expo-router";
+import * as Notifications from "expo-notifications";
+import { StatusBar } from "expo-status-bar";
+import { useEffect } from "react";
+
+import { requestIdFrom } from "@/notifications/push";
+import { useTheme } from "@/ui/theme";
+
+export default function RootLayout() {
+  const theme = useTheme();
+
+  useEffect(() => {
+    // Tapping the push opens that request's screen.
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const id = requestIdFrom(response);
+      if (id) router.push({ pathname: "/approval/[id]", params: { id } });
+    });
+    return () => sub.remove();
+  }, []);
+
+  return (
+    <>
+      <StatusBar style="auto" />
+      <Stack
+        screenOptions={{
+          headerStyle: { backgroundColor: theme.bg },
+          headerTintColor: theme.text,
+          contentStyle: { backgroundColor: theme.bg },
+        }}
+      >
+        <Stack.Screen name="index" options={{ title: "Approvals" }} />
+        <Stack.Screen name="pair" options={{ title: "Pair a computer", presentation: "modal" }} />
+        <Stack.Screen name="approval/[id]" options={{ title: "Sign-in request" }} />
+        <Stack.Screen name="settings" options={{ title: "Settings" }} />
+      </Stack>
+    </>
+  );
+}

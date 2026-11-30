@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "Decision": {
+      "additionalProperties": false,
+      "properties": {
+        "decided_at": {
+          "title": "Decided At",
+          "type": "integer"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "otp": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Otp"
+        },
+        "request_hash": {
+          "description": "base64url SHA-256 of the canonical ApprovalRequest.",
+          "title": "Request Hash",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/GrantScope",
+          "default": "once"
+        },
+        "ttl_s": {
+          "default": 0,
+          "description": "Only meaningful when scope is 'timed'.",
+          "title": "Ttl S",
+          "type": "integer"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "request_id",
+        "request_hash",
+        "verdict",
+        "device_id",
+        "decided_at"
+      ],
+      "title": "Decision",
+      "type": "object"
+    },
+    "GrantScope": {
+      "enum": [
+        "once",
+        "timed"
+      ],
+      "title": "GrantScope",
+      "type": "string"
+    },
+    "Verdict": {
+      "enum": [
+        "approve",
+        "deny"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/Decision"
+    },
+    "sig": {
+      "description": "base64url ECDSA P-256/SHA-256 signature (raw r||s) by the device key.",
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "sig"
+  ],
+  "title": "SignedDecision",
+  "type": "object"
+}

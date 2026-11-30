@@ -1,0 +1,36 @@
+{
+  "note": "Signed with a fixed test key. Never use this key for anything.",
+  "broker_public_key": "BEccPnWMSQQoW7p-UxGO0PUkresHV9Jb0vjnsNdt-nFM3VIPesqKi5F6zDf1HejwybvjrYWDgucC3CWhLQn3qFg",
+  "request": {
+    "v": 1,
+    "id": "req_test_0001",
+    "broker_id": "brk_test",
+    "created_at": 1800000000,
+    "expires_at": 1800000120,
+    "origin": "https://github.com",
+    "account": "work – “Gabriel”",
+    "methods": [
+      "password",
+      "totp"
+    ],
+    "agent": {
+      "client": "claude-code",
+      "session": "demo"
+    },
+    "reason": "Open a PR. He said: \"ship it\" \\ é 日本",
+    "max_ttl_s": 3600,
+    "wants_otp": false
+  },
+  "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"v\":1,\"wants_otp\":false}",
+  "request_hash": "jr0IUceU1E_8sqfxyFW_V0r-ViXv4PYH-M2D8OdH2AE",
+  "sig": "2I3SPyJOjK86gi-qcqC__lFU4giuVAIARSDGQb3NxquHfIRfwxnZg_Sy0O-s7wz2dqMHAdmKz_1u95v6pPSIjg",
+  "pairing": {
+    "secret": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0",
+    "device": {
+      "device_id": "dev_test",
+      "name": "Test phone",
+      "public_key": "BPUBLICKEY"
+    },
+    "proof": "3PzaKxu6XL4CHqkiWeRb_Zn8Bo-tGwawK3QjJh-vOfA"
+  }
+}

@@ -233,6 +233,26 @@ class BrowseIn(BaseModel):
     url: str | None = None
 
 
+class LoginIn(BaseModel):
+    url: str
+    account: str | None = None
+    reason: str = ""
+    client: str = "unknown"
+
+
+_broker_state = None
+
+
+def _broker():
+    """Built on first use so the plain session-sharing flow has no extra setup."""
+    global _broker_state
+    if _broker_state is None:
+        from agent_auth.state import load_broker
+
+        _broker_state = load_broker()
+    return _broker_state
+
+
 @app.get("/sessions")
 async def list_sessions():
     data = _meta()
@@ -339,3 +359,77 @@ async def revoke(name: str):
     if ISOLATED:
         shutil.rmtree(_profile(name), ignore_errors=True)
     return {"ok": True, "message": f"revoked '{name}'"}
+
+
+# -- brokered login: stored credentials, approved from a paired phone ---------
+
+
+@app.get("/accounts")
+async def accounts(url: str | None = None):
+    """Labels only. Nothing returned here is secret."""
+    from agent_auth.policy.engine import origin_of
+
+    origin = origin_of(url) if url else None
+    return {
+        "accounts": [
+            {
+                "origin": a.origin,
+                "label": a.label,
+                "methods": [
+                    m
+                    for m, have in (
+                        ("password", a.has_password),
+                        ("totp", a.has_totp),
+                        ("passkey", bool(a.passkey_rp_ids)),
+                    )
+                    if have
+                ],
+            }
+            for a in _broker().vault.accounts(origin)
+        ]
+    }
+
+
+@app.post("/sessions/{name}/login")
+async def login(name: str, body: LoginIn):
+    """Open the page and get past its login wall without the agent seeing a secret.
+
+    Falls back to the human hand-off (sign_in / complete_sign_in) whenever the
+    broker has nothing stored, policy forbids automation, or the phone says no.
+    """
+    from agent_auth.approvals.models import AgentInfo
+    from agent_auth.policy.engine import origin_of
+    from agent_auth.vault.base import Account
+
+    name = _check_name(name)
+    try:
+        origin = origin_of(body.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+    broker = _broker()
+    candidates = broker.vault.accounts(origin)
+    if body.account:
+        candidates = [a for a in candidates if a.label == body.account]
+    if len(candidates) > 1:
+        labels = ", ".join(a.label for a in candidates)
+        return {"status": "needs_choice", "detail": f"several accounts for {origin}: {labels}. Ask the user which one."}
+    # No stored account still gets a pass through the orchestrator: it may
+    # already be signed in, and if not the answer is a clean human hand-off.
+    account = candidates[0] if candidates else Account(origin=origin, label=body.account or "default")
+
+    ctx = await _ctx_for(name, headless=False)
+    page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
+    await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+    _touch(name, body.url)
+
+    outcome = await broker.orchestrator.login(
+        session=name,
+        page=page,
+        account=account,
+        agent=AgentInfo(client=body.client, session=name),
+        reason=body.reason,
+    )
+    if outcome.status == "signed_in":
+        headed.discard(name)
+    return outcome.as_dict()

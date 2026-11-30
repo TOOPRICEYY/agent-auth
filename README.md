@@ -1,10 +1,61 @@
 # agent-auth
 
-MCP tools so an agent can sign into a website **without seeing your password**.
+A login broker for AI agents. The agent asks to sign in to a site; your phone
+shows where and as whom; you approve; the broker types the password, the
+authenticator code or presents a passkey. **The agent gets the signed-in
+session and never the secret.**
 
-You stay in the browser you already use. We open that app with your existing profile (cookies and all) so a fresh Chromium does not force a new login. Tools: `sign_in`, `complete_sign_in`, `browse`, `list_sessions`, `revoke`.
+Built on [omdivyatej/agent-login](https://github.com/omdivyatej/agent-login)
+(MIT), which contributes the base idea: reuse the browser you are already
+logged into, so most logins never happen at all. agent-auth adds what to do
+when one does.
 
-Local only. Not a cloud vault.
+> **Status: scaffold.** The approval protocol, pairing, relay, password, TOTP
+> and passkey paths are implemented and tested. The vault is a stub and the
+> phone app has not been run on a device yet. See the status table in
+> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), which also explains every
+> design choice.
+
+## Layout
+
+```
+src/agent_auth/        broker daemon + MCP server (Python)
+  auth/                one module per method: password, totp, otp, passkey, push_2fa, human
+  approvals/           signed request / decision protocol, grants, channels
+  vault/  policy/  audit/
+services/relay/        mailbox + push trigger between broker and phone (Python)
+apps/mobile/           approval app (Expo / React Native)
+protocol/              JSON Schemas and cross-language test vectors
+docs/ARCHITECTURE.md   the why
+```
+
+## Develop
+
+```bash
+uv venv && uv pip install -e '.[dev,qr]' -e services/relay
+python -m pytest                      # browser tests need Chromium: python -m playwright install chromium
+
+cd apps/mobile && npm install
+npm run typecheck && npm test
+```
+
+## Pair a phone
+
+```bash
+RELAY_PUSH=none agent-auth-relay                 # somewhere the phone can reach; see services/relay
+agent-auth pair --relay http://<relay-host>:8787   # shows a QR code
+```
+
+Scan it in the app. `agent-auth devices` lists paired phones, `agent-auth audit
+--verify` checks the log has not been altered.
+
+MCP tools: `login`, `list_accounts`, and from upstream `sign_in`,
+`complete_sign_in`, `browse`, `list_sessions`, `revoke`.
+
+---
+
+The rest of this file is upstream's documentation of session reuse, which still
+applies.
 
 ## Why this is different: it reuses the browser you're already logged into
 

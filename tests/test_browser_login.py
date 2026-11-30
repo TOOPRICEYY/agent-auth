@@ -1,0 +1,162 @@
+"""The whole path against a real Chromium and a fake site: detect, approve, type.
+
+Skipped when no Chromium is available (set AGENT_AUTH_TEST_CHROMIUM).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from playwright.async_api import async_playwright
+
+from agent_auth.approvals import signing
+from agent_auth.approvals.models import AgentInfo, Verdict
+from agent_auth.approvals.service import ApprovalService
+from agent_auth.auth.base import AuthContext, Challenge
+from agent_auth.auth.detect import detect
+from agent_auth.auth.orchestrator import Orchestrator
+from agent_auth.auth.passkey import PasskeyMethod, VirtualAuthenticator, enroll
+from agent_auth.policy.engine import PolicyEngine
+from agent_auth.vault.base import Account, PasswordLogin, Secret
+from agent_auth.vault.memory import MemoryVault
+from conftest import chromium_path
+from fakesite import PASSWORD, SEED, USERNAME, Site
+from test_approvals import FakeChannel
+
+pytestmark = [pytest.mark.browser, pytest.mark.skipif(chromium_path() is None, reason="no Chromium available")]
+AGENT = AgentInfo(client="test", session="demo")
+
+
+@pytest.fixture
+def site():
+    s = Site()
+    yield s
+    s.close()
+
+
+@pytest.fixture
+async def page():
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(executable_path=chromium_path(), headless=True)
+        page = await browser.new_page()
+        yield page
+        await browser.close()
+
+
+def rig(site, devices, audit, respond):
+    vault = MemoryVault()
+    vault.set_password(site.origin, "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
+    vault.set_totp(site.origin, "work", SEED)
+    channel = FakeChannel(respond)
+    approvals = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, channels=[channel], audit=audit
+    )
+    policy = PolicyEngine()
+    return vault, channel, Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit), policy
+
+
+async def test_detection(site, page):
+    for path, expected in [("/login", Challenge.PASSWORD), ("/login/totp", Challenge.TOTP), ("/home", Challenge.NONE)]:
+        await page.goto(site.origin + path)
+        assert await detect(page) is expected
+
+
+async def test_password_then_totp_with_one_approval(site, page, devices, audit, phone):
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    await page.goto(site.origin + "/login")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT, reason="test")
+
+    assert outcome.status == "signed_in", outcome
+    assert outcome.steps == ("password:advanced", "totp:advanced")
+    assert page.url.endswith("/home")
+    assert len(channel.delivered) == 1  # one tap covered both factors
+    assert [m.value for m in channel.delivered[0].request.methods] == ["password", "totp"]
+    # Nothing secret reached the outcome the agent sees, or the audit log.
+    leaked = json.dumps(outcome.as_dict()) + audit._path.read_text()
+    assert PASSWORD not in leaked and SEED.secret.reveal() not in leaked
+
+
+async def test_denied_means_nothing_is_typed(site, page, devices, audit, phone):
+    vault, _, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed, Verdict.DENY))
+    await page.goto(site.origin + "/login")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "denied"
+    assert site.posts == []
+
+
+async def test_look_alike_origin_gets_no_secret(site, page, devices, audit, phone):
+    """Same server reached as 127.0.0.1: a different origin from the pinned localhost."""
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    await page.goto(f"http://127.0.0.1:{site.port}/login")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "needs_human"
+    assert site.posts == [] and channel.delivered == []  # not even a push
+
+
+async def test_already_signed_in_asks_for_nothing(site, page, devices, audit, phone):
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    await page.goto(site.origin + "/home")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "signed_in" and channel.delivered == []
+
+
+# -- passkeys -----------------------------------------------------------------
+
+
+async def _enroll(site, page):
+    await page.goto(site.origin + "/passkey")
+    await page.evaluate("setTimeout(() => document.getElementById('register').click(), 300)")
+    credential = await enroll(page, wait_ms=10_000)
+    assert credential is not None and credential.rp_id == "localhost"
+    return credential
+
+
+async def test_passkey_enrol_then_sign_in(site, page, devices, audit):
+    credential = await _enroll(site, page)
+
+    # After enrolment the authenticator is gone, so the browser alone cannot sign in.
+    await page.reload()
+    await page.click("#login")
+    await page.wait_for_timeout(1500)
+    assert await page.title() != "asserted"  # Chrome waits for an authenticator that is not there
+
+    vault = MemoryVault()
+    vault.save_passkey(site.origin, "work", credential)
+    account = vault.accounts()[0]
+    assert account.passkey_rp_ids == ("localhost",)
+    ctx = AuthContext(session="demo", page=page, origin=site.origin, account=account, vault=vault, policy=PolicyEngine())
+    method = PasskeyMethod()
+    assert method.available(ctx)
+
+    await page.reload()
+    await method.perform(ctx, Challenge.PASSKEY)
+    assert await page.title() == "asserted"
+    assertion = await page.evaluate("window.assertion")
+
+    # Check the assertion the way a real site would.
+    auth_data = base64.b64decode(assertion["authData"])
+    client_data = base64.b64decode(assertion["clientDataJSON"])
+    private = serialization.load_der_private_key(base64.b64decode(credential.private_key_pkcs8.reveal()), None)
+    private.public_key().verify(
+        base64.b64decode(assertion["signature"]),
+        auth_data + hashlib.sha256(client_data).digest(),
+        ec.ECDSA(hashes.SHA256()),
+    )
+    assert json.loads(client_data)["origin"] == site.origin  # the browser, not us, states the origin
+    assert auth_data[:32] == hashlib.sha256(b"localhost").digest()
+    assert auth_data[32] & 0x01 and auth_data[32] & 0x04  # user present, user verified
+    assert vault.passkeys("localhost", "work")[0].sign_count >= 1  # counter carried back to the vault
+
+
+async def test_passkey_key_does_not_linger_in_the_browser(site, page):
+    credential = await _enroll(site, page)
+    async with VirtualAuthenticator(page) as authenticator:
+        await authenticator.load(credential)
+        assert len(await authenticator.credentials()) == 1
+    async with VirtualAuthenticator(page) as fresh:
+        assert await fresh.credentials() == []

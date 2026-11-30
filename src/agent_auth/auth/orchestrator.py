@@ -1,0 +1,167 @@
+"""Drives one login from "page shows a wall" to "signed in" or "needs a human".
+
+Order of checks for every step, and the reason for the order:
+
+  1. detect      what is the page asking for?
+  2. policy      is this method allowed on this origin at all? (the human's
+                 standing rule; cheapest check, and no push if the answer is no)
+  3. approval    has a paired phone approved this origin + account + method,
+                 just now or within a live grant?
+  4. perform     only now does the method touch the vault.
+  5. audit       every outcome is written down, without secrets.
+
+One approval covers the whole login (password, then TOTP), because asking twice
+in ten seconds trains people to tap Approve without reading.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from agent_auth.approvals.models import AgentInfo, Grant, Method
+from agent_auth.approvals.service import ApprovalError, ApprovalService
+from agent_auth.audit.log import AuditLog
+from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus
+from agent_auth.auth.detect import detect
+from agent_auth.auth.human import HumanMethod
+from agent_auth.auth.otp import OtpMethod
+from agent_auth.auth.passkey import PasskeyMethod
+from agent_auth.auth.password import PasswordMethod
+from agent_auth.auth.push_2fa import Push2faMethod
+from agent_auth.auth.totp import TotpMethod
+from agent_auth.policy.engine import PolicyEngine, origin_of
+from agent_auth.vault.base import Account, Vault
+
+MAX_STEPS = 6
+
+
+def default_methods() -> list[AuthMethod]:
+    return [PasskeyMethod(), PasswordMethod(), TotpMethod(), OtpMethod(), Push2faMethod(), HumanMethod()]
+
+
+@dataclass(frozen=True)
+class LoginOutcome:
+    status: str  # "signed_in" | "needs_human" | "denied" | "failed"
+    detail: str
+    steps: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict:
+        return {"status": self.status, "detail": self.detail, "steps": list(self.steps)}
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        *,
+        vault: Vault,
+        policy: PolicyEngine,
+        approvals: ApprovalService,
+        audit: AuditLog,
+        methods: list[AuthMethod] | None = None,
+    ):
+        self.vault = vault
+        self.policy = policy
+        self.approvals = approvals
+        self.audit = audit
+        self.methods = methods or default_methods()
+
+    def _method_for(self, challenge: Challenge, ctx: AuthContext) -> AuthMethod | None:
+        site = self.policy.for_origin(ctx.origin)
+        for m in self.methods:
+            if challenge in m.challenges and site.allows(m.method) and m.available(ctx):
+                return m
+        return None
+
+    def _plan(self, ctx: AuthContext) -> list[Method]:
+        """Every secret-using method this account could need, for a single approval."""
+        site = self.policy.for_origin(ctx.origin)
+        return [
+            m.method
+            for m in self.methods
+            # OTP is left out: its code only exists once the site has sent it,
+            # so it always gets a request of its own, made at that moment.
+            if m.method not in (Method.HUMAN, Method.PUSH_2FA, Method.OTP)
+            and site.allows(m.method)
+            and m.available(ctx)
+        ]
+
+    async def _grant(self, ctx: AuthContext, method: Method, agent: AgentInfo, reason: str, wants_otp: bool) -> Grant:
+        if not wants_otp:  # an OTP is single-use, so a cached grant cannot carry one
+            existing = self.approvals.find_grant(ctx.origin, ctx.account.label, method)
+            if existing:
+                return existing
+        site = self.policy.for_origin(ctx.origin)
+        methods = self._plan(ctx)
+        if method not in methods:
+            methods.append(method)
+        return await self.approvals.request(
+            origin=ctx.origin,
+            account=ctx.account.label,
+            methods=methods,
+            agent=agent,
+            reason=reason,
+            max_ttl_s=site.grant_ttl_s(),
+            wants_otp=wants_otp,
+        )
+
+    async def login(self, *, session: str, page: Any, account: Account, agent: AgentInfo, reason: str = "") -> LoginOutcome:
+        ctx = AuthContext(
+            session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
+        )
+        site = self.policy.for_origin(ctx.origin)
+        steps: list[str] = []
+        used: list[Grant] = []
+        started = time.time()
+
+        def done(status: str, detail: str) -> LoginOutcome:
+            for grant in used:
+                self.approvals.consume(grant)
+            self.audit.append(
+                "login." + status,
+                session=session,
+                origin=ctx.origin,
+                account=account.label,
+                steps=steps,
+                seconds=int(time.time() - started),
+            )
+            return LoginOutcome(status, detail, tuple(steps))
+
+        for _ in range(MAX_STEPS):
+            challenge = await detect(page)
+            if challenge is Challenge.NONE:
+                return done("signed_in", "signed in" if steps else "already signed in")
+
+            if origin_of(page.url) != ctx.origin:
+                # Federated logins (Google, Okta) legitimately move to another
+                # origin. Until accounts can be linked to an identity provider,
+                # that is a human step rather than a guess.
+                return done("needs_human", f"login moved to {origin_of(page.url)}, which is not this account's origin")
+
+            method = self._method_for(challenge, ctx)
+            if method is None:
+                return done("needs_human", f"no permitted method for a {challenge.value} challenge")
+
+            if site.needs_approval(method.method):
+                try:
+                    ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP)
+                except ApprovalError as e:
+                    return done("denied", str(e))
+                if ctx.grant not in used:
+                    used.append(ctx.grant)
+
+            try:
+                result = await method.perform(ctx, challenge)
+            except PermissionError as e:
+                return done("failed", str(e))
+            except NotImplementedError as e:
+                return done("needs_human", str(e))
+            steps.append(f"{method.method.value}:{result.status.value}")
+
+            if result.status is StepStatus.NEEDS_HUMAN:
+                return done("needs_human", result.detail)
+            if result.status is StepStatus.FAILED:
+                return done("failed", result.detail)
+
+        return done("failed", "login did not finish within the step limit")

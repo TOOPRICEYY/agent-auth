@@ -1,0 +1,250 @@
+"""Turns "the agent wants to log in" into a verified, bounded Grant.
+
+The rule this module exists to enforce: a secret is only ever used if a paired
+phone signed a decision that names this exact request. Everything between the
+broker and the phone (relay, push provider, network) is treated as hostile.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import secrets
+import time
+from collections.abc import Callable
+
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from agent_auth.approvals import signing
+from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
+from agent_auth.approvals.channels.base import ApprovalChannel
+from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.models import (
+    AgentInfo,
+    ApprovalRequest,
+    Decision,
+    Grant,
+    GrantScope,
+    Method,
+    SignedDecision,
+    SignedRequest,
+    Verdict,
+)
+from agent_auth.audit.log import AuditLog
+
+REQUEST_TTL_S = 120
+# After a Deny, the same origin+account cannot ask again for this long. This is
+# the defence against "push fatigue": an agent (or whoever is steering it)
+# re-asking until the human taps Approve to make it stop.
+DENY_COOLDOWN_S = 600
+MAX_PENDING = 3
+
+
+class ApprovalError(Exception):
+    """Base class. The message is safe to show to the agent."""
+
+
+class ApprovalDenied(ApprovalError):
+    pass
+
+
+class ApprovalTimeout(ApprovalError):
+    pass
+
+
+class ApprovalRejected(ApprovalError):
+    """A decision arrived but failed verification. Treat as an attack signal."""
+
+
+class ApprovalUnavailable(ApprovalError):
+    pass
+
+
+class ApprovalService:
+    def __init__(
+        self,
+        *,
+        broker_id: str,
+        key: ec.EllipticCurvePrivateKey,
+        devices: DeviceRegistry,
+        channels: list[ApprovalChannel],
+        audit: AuditLog,
+        clock: Callable[[], float] = time.time,
+    ):
+        self.broker_id = broker_id
+        self._key = key
+        self._devices = devices
+        self._channels = channels
+        self._audit = audit
+        self._clock = clock
+        self._grants: list[Grant] = []
+        self._used: set[str] = set()  # request ids that already produced a decision
+        self._cooldown: dict[tuple[str, str], int] = {}
+        self._pending = 0
+
+    # -- grants ---------------------------------------------------------
+
+    def find_grant(self, origin: str, account: str, method: Method) -> Grant | None:
+        now = int(self._clock())
+        self._grants = [g for g in self._grants if now < g.expires_at]
+        for grant in self._grants:
+            if grant.covers(origin, account, method, now):
+                return grant
+        return None
+
+    def consume(self, grant: Grant) -> None:
+        """Call after a once-only grant has been used."""
+        if grant.scope is GrantScope.ONCE and grant in self._grants:
+            self._grants.remove(grant)
+
+    def revoke_all(self) -> int:
+        n = len(self._grants)
+        self._grants.clear()
+        self._audit.append("grants.revoked", count=n)
+        return n
+
+    # -- request / decision ---------------------------------------------
+
+    def build_request(
+        self,
+        *,
+        origin: str,
+        account: str,
+        methods: list[Method],
+        agent: AgentInfo,
+        reason: str = "",
+        max_ttl_s: int = 0,
+        wants_otp: bool = False,
+    ) -> SignedRequest:
+        now = int(self._clock())
+        request = ApprovalRequest(
+            id=secrets.token_urlsafe(16),
+            broker_id=self.broker_id,
+            created_at=now,
+            expires_at=now + REQUEST_TTL_S,
+            origin=origin,
+            account=account,
+            methods=methods,
+            agent=agent,
+            reason=reason[:280],
+            max_ttl_s=max_ttl_s,
+            wants_otp=wants_otp,
+        )
+        return SignedRequest(request=request, sig=signing.sign(self._key, request.model_dump(mode="json")))
+
+    def accept(self, signed_request: SignedRequest, signed_decision: SignedDecision) -> Grant:
+        """Verify a decision against the request it claims to answer.
+
+        Pure and synchronous on purpose: this is the security-critical check and
+        it is what tests/test_approvals.py exercises. Raises ApprovalRejected
+        for anything malformed, ApprovalDenied for a valid Deny.
+        """
+        request = signed_request.request
+        decision: Decision = signed_decision.decision
+        now = int(self._clock())
+
+        device = self._devices.get(decision.device_id)
+        if device is None:
+            raise ApprovalRejected("decision from an unknown device")
+        if not signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
+            raise ApprovalRejected("bad decision signature")
+        if decision.request_id != request.id:
+            raise ApprovalRejected("decision is for a different request")
+        if decision.request_hash != sha256_b64u(canonical_bytes(request.model_dump(mode="json"))):
+            raise ApprovalRejected("decision does not match the request contents")
+        if request.id in self._used:
+            raise ApprovalRejected("request already decided (replay)")
+        if now >= request.expires_at:
+            raise ApprovalRejected("decision arrived after the request expired")
+        if decision.decided_at < request.created_at - 60:
+            raise ApprovalRejected("decision predates the request")
+
+        self._used.add(request.id)
+        if decision.verdict is Verdict.DENY:
+            self._cooldown[(request.origin, request.account)] = now + DENY_COOLDOWN_S
+            self._audit.append("approval.denied", request_id=request.id, origin=request.origin, device=device.device_id)
+            raise ApprovalDenied("the human denied this login")
+
+        if decision.scope is GrantScope.TIMED:
+            ttl = max(0, min(decision.ttl_s, request.max_ttl_s))
+            if ttl == 0:
+                raise ApprovalRejected("timed grant not permitted for this request")
+            expires = now + ttl
+        else:
+            # A once-only grant still needs a lifetime: long enough to finish the
+            # login it was asked for, short enough to be useless afterwards.
+            expires = now + REQUEST_TTL_S
+
+        grant = Grant(
+            request_id=request.id,
+            origin=request.origin,
+            account=request.account,
+            methods=request.methods,
+            scope=decision.scope,
+            expires_at=expires,
+            device_id=device.device_id,
+            otp=decision.otp,
+        )
+        self._grants.append(grant)
+        self._audit.append(
+            "approval.granted",
+            request_id=request.id,
+            origin=request.origin,
+            account=request.account,
+            methods=[m.value for m in request.methods],
+            scope=decision.scope.value,
+            expires_at=expires,
+            device=device.device_id,
+        )
+        return grant
+
+    async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
+        """Ask the human and wait. Returns a Grant or raises an ApprovalError."""
+        if not self._channels:
+            raise ApprovalUnavailable("no approval channel configured; run `agent-auth pair`")
+        signed_channels = [c for c in self._channels if c.signed]
+        if not signed_channels:
+            # Unsigned channels need their own acceptance path and a policy
+            # opt-in. Not built yet; refuse rather than weaken the check.
+            raise ApprovalUnavailable("only unsigned approval channels are configured")
+
+        signed_request = self.build_request(**kwargs)
+        request = signed_request.request
+        now = int(self._clock())
+        until = self._cooldown.get((request.origin, request.account), 0)
+        if now < until:
+            raise ApprovalDenied(f"denied recently; this account can ask again in {until - now}s")
+        if self._pending >= MAX_PENDING:
+            raise ApprovalUnavailable("too many approval requests are already waiting")
+
+        self._pending += 1
+        self._audit.append(
+            "approval.requested",
+            request_id=request.id,
+            origin=request.origin,
+            account=request.account,
+            methods=[m.value for m in request.methods],
+            agent=request.agent.model_dump(),
+        )
+        try:
+            await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
+            waits = [asyncio.create_task(c.wait(request.id, timeout_s)) for c in signed_channels]
+            try:
+                for finished in asyncio.as_completed(waits):
+                    signed_decision = await finished
+                    if signed_decision is not None:
+                        return self.accept(signed_request, signed_decision)
+            finally:
+                for task in waits:
+                    task.cancel()
+            self._audit.append("approval.timeout", request_id=request.id)
+            raise ApprovalTimeout("nobody answered the approval request in time")
+        except ApprovalRejected as e:
+            self._audit.append("approval.rejected", request_id=request.id, why=str(e))
+            raise
+        finally:
+            self._pending -= 1
+            for channel in signed_channels:
+                try:
+                    await channel.cancel(request.id)
+                except Exception:
+                    pass

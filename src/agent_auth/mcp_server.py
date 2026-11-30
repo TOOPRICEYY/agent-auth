@@ -101,6 +101,46 @@ def revoke(name: str) -> str:
         return f"Error: {_err(e)}"
 
 
+@mcp.tool()
+def login(name: str, url: str, account: str | None = None, reason: str = "") -> str:
+    """Sign into a site using credentials the user stored in agent-auth, after
+    they approve on their phone. You never see the password, code or passkey.
+
+    `reason` is shown to the user on the approval screen: say what you are
+    about to do and why, in one sentence. `account` picks between several
+    stored logins for the same site (see list_accounts).
+
+    Results: signed_in (carry on with browse), needs_human (ask the user to
+    finish in the open window, then call complete_sign_in), needs_choice (ask
+    which account), denied (the user said no: do not retry, tell them), failed.
+    """
+    try:
+        r = http.post(
+            f"/sessions/{name}/login",
+            json={"url": url, "account": account, "reason": reason, "client": "mcp"},
+            timeout=200.0,
+        )
+        r.raise_for_status()
+        data = r.json()
+        return f"{data['status']}: {data['detail']}"
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+@mcp.tool()
+def list_accounts(url: str | None = None) -> str:
+    """List stored logins (site, label, available methods). Labels only, no secrets."""
+    try:
+        r = http.get("/accounts", params={"url": url} if url else None)
+        r.raise_for_status()
+        rows = r.json()["accounts"]
+        if not rows:
+            return "No stored accounts. Use sign_in so the user can log in themselves."
+        return "\n".join(f"- {a['origin']} [{a['label']}]: {', '.join(a['methods']) or 'none'}" for a in rows)
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
 def run_mcp() -> None:
     ensure_daemon()
     mcp.run()
