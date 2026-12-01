@@ -88,12 +88,25 @@ def run() -> int:
         # to you, so the agent could edit a standard-library module in it.
         roots = [binary, binary.resolve(), binary.resolve().parent.parent]
         try:
-            base = subprocess.run(
-                [str(binary.resolve().parent / "python"), "-c", "import sys; print(sys.base_prefix)"],
+            # A Python with a prefix of its own is checked whole. The system
+            # Python shares /usr with everything else, so there only Python's
+            # own directories are. Same rule as the installer.
+            probe = (
+                "import sys, sysconfig\n"
+                "base = sys.base_prefix\n"
+                "shared = base in ('/usr', '/usr/local')\n"
+                "ver = 'python%d.%d' % sys.version_info[:2]\n"
+                "paths = {sysconfig.get_path('stdlib'), sysconfig.get_path('platstdlib'),"
+                " sysconfig.get_config_var('DESTSHARED'), base + '/lib/' + ver} if shared else {base}\n"
+                "print('\\n'.join(sorted(p for p in paths if p)))"
+            )
+            found = subprocess.run(
+                [str(binary.resolve().parent / "python"), "-I", "-c", probe],
                 capture_output=True, text=True, timeout=15, env={},
-            ).stdout.strip()
-            if base:
-                roots.append(Path(base))
+            ).stdout.split("\n")
+            if not any(found):
+                problems.append("could not ask the broker's Python where its standard library is")
+            roots += [Path(line) for line in found if line and Path(line).exists()]
         except (OSError, subprocess.SubprocessError):
             problems.append("could not ask the broker's Python where its standard library is")
         where = next((w for w in (_first_writable(r) for r in roots) if w), None)

@@ -57,7 +57,10 @@ Python from Homebrew, pyenv, conda or uv's default location belongs to *you*,
 so an agent running as you could edit a standard-library file and have its
 code run as the service account. The installer therefore accepts an
 interpreter only if you can change nothing in it or above it, and `doctor`
-checks the same thing afterwards. In order, it tries the system Python, a
+checks the same thing afterwards. A Python with a directory of its own is
+checked whole; for the system Python, which shares `/usr` with everything
+else, its program file and its standard-library directories are checked.
+When a candidate is rejected the installer names the file you could change. In order, it tries the system Python, a
 python.org install (root-owned under `/Library/Frameworks` on macOS), and
 then, if there is a `uv` that you cannot modify, downloads a standalone Python
 into `/opt/agent-auth/python`. On a Mac with only Homebrew's Python and

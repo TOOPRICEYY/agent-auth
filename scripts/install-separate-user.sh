@@ -174,14 +174,42 @@ out_of_reach() {  # $1 = a program: the login user can change neither it nor any
     path="$(dirname "$path")"
   done
 }
+# What of an interpreter the broker will actually load. A Python with a prefix
+# of its own (python.org's framework, a standalone build) is checked whole.
+# The system Python shares /usr with everything else, most of which the
+# broker never touches, so there only Python's own directories are checked.
+# The second list is worked out from where the program file is, not from what
+# the interpreter says, so a doctored standard library cannot point elsewhere.
+PROBE='import sys, sysconfig
+base = sys.base_prefix
+shared = base in ("/usr", "/usr/local")
+paths = {sysconfig.get_path("stdlib"), sysconfig.get_path("platstdlib"), sysconfig.get_config_var("DESTSHARED")} if shared else {base}
+print("\n".join(sorted(p for p in paths if p)))'
+loaded_from() {  # $1 = real path of an interpreter; prints the directories to check, one per line
+  as_service "$1" -I -c "$PROBE"
+  local prefix; prefix="$(dirname "$(dirname "$1")")"
+  case "$prefix" in
+    /usr|/usr/local) for d in "$prefix"/lib/python3.*; do [ -d "$d" ] && echo "$d"; done ;;
+    /) ;;
+    *) echo "$prefix" ;;
+  esac
+  return 0
+}
+WHY=""
 usable() {  # $1 = interpreter: out of the login user's reach, and new enough
   # Order matters: it is not run until its own file is known to be out of
   # reach, and then only as the service account.
+  WHY="$LOGIN_USER can replace the program file or a directory above it"
   out_of_reach "$1" || return 1
   local real; real="$(resolve "$1")"
+  WHY="older than 3.11, or it does not start"
   as_service "$real" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null || return 1
-  local base; base="$(as_service "$real" -I -c 'import sys; print(sys.base_prefix)')"
-  [ -z "$(writable_by_login "$base" "$real")" ]
+  local roots found
+  roots="$(loaded_from "$real")" || return 1
+  # shellcheck disable=SC2086
+  found="$(IFS=$'\n'; writable_by_login $roots)"
+  WHY="$LOGIN_USER can modify $found"
+  [ -z "$found" ]
 }
 finish() {  # hand what the service account built to root, with nothing special left on it
   chown -hR root "$1"
@@ -194,7 +222,7 @@ chown root "$PREFIX"; chmod 755 "$PREFIX"
 PYTHON=""
 REJECTED=""
 if [ -n "$PYTHON_OVERRIDE" ] && ! usable "$PYTHON_OVERRIDE"; then
-  echo "--python $PYTHON_OVERRIDE is older than 3.11, or $LOGIN_USER can modify it or its standard library. Refusing." >&2
+  echo "Refusing --python $PYTHON_OVERRIDE: $WHY." >&2
   rmdir "$PREFIX" 2>/dev/null || true
   exit 1
 fi
@@ -206,7 +234,8 @@ for candidate in ${PYTHON_OVERRIDE:+"$PYTHON_OVERRIDE"} \
     "$(in_caller_path python3.13)" "$(in_caller_path python3.12)" "$(in_caller_path python3.11)" "$(in_caller_path python3)"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if usable "$candidate"; then PYTHON="$(resolve "$candidate")"; break; fi
-  REJECTED="$REJECTED $candidate"
+  REJECTED="$REJECTED
+    $candidate: $WHY"
 done
 UV="$(in_caller_path uv)"
 if [ -z "$PYTHON" ] && [ -n "$UV" ]; then
@@ -220,13 +249,13 @@ if [ -z "$PYTHON" ] && [ -n "$UV" ]; then
     candidate="$(find "$PREFIX/python" -path '*/bin/python3.13' \( -type f -o -type l \) | head -1)"
     if [ -n "$candidate" ] && usable "$candidate"; then PYTHON="$(resolve "$candidate")"; fi
   else
-    REJECTED="$REJECTED $UV"
-    echo "    not using $UV to fetch a Python: $LOGIN_USER can modify it, so it will not be run." >&2
+    REJECTED="$REJECTED
+    $UV: $LOGIN_USER can modify it, so it was not run to fetch a Python"
   fi
 fi
 if [ -z "$PYTHON" ]; then
   echo "No Python 3.11+ was found that $LOGIN_USER cannot modify." >&2
-  [ -n "$REJECTED" ] && echo "Looked at, and rejected as too old or writable by $LOGIN_USER:$REJECTED" >&2
+  [ -n "$REJECTED" ] && echo "Looked at and rejected:$REJECTED" >&2
   echo "Install Python from python.org (it installs root-owned under /Library/Frameworks), or name one" >&2
   echo "with --python PATH. Homebrew, pyenv and conda Pythons, and a uv installed by you, belong to you:" >&2
   echo "an agent running as you could change them, so they are neither used nor run here." >&2
@@ -253,7 +282,8 @@ ln -sf "$PREFIX/venv/bin/agent-auth" "$BINARY"
 finish "$PREFIX"
 [ -x "$BINARY" ] || { echo "Install failed: $BINARY is missing." >&2; exit 1; }
 # From here the environment is root-owned, so asking it a question as root is safe.
-FOUND="$(writable_by_login "$PREFIX" "$("$PREFIX/venv/bin/python" -I -c 'import sys; print(sys.base_prefix)')")"
+# shellcheck disable=SC2046
+FOUND="$(IFS=$'\n'; writable_by_login "$PREFIX" $(loaded_from "$PYTHON"))"
 if [ -n "$FOUND" ]; then
   echo "Refusing to continue: $LOGIN_USER can modify $FOUND, which the broker would run." >&2
   rm -rf "$PREFIX"
