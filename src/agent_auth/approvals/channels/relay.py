@@ -55,3 +55,27 @@ class RelayChannel:
 
     async def cancel(self, request_id: str) -> None:
         await self._http.delete(f"/v1/mailboxes/{self._mailbox}/requests/{request_id}")
+
+    # -- hand-off streams (agent_auth/handoff.py) ------------------------------
+    # The relay stores these as opaque strings; they are encrypted end to end.
+
+    async def open_stream(self, stream_id: str, expires_at: int) -> None:
+        r = await self._http.put(f"/v1/mailboxes/{self._mailbox}/streams/{stream_id}", json={"expires_at": expires_at})
+        r.raise_for_status()
+
+    async def close_stream(self, stream_id: str) -> None:
+        await self._http.delete(f"/v1/mailboxes/{self._mailbox}/streams/{stream_id}")
+
+    async def send_down(self, stream_id: str, seq: int, data: str) -> None:
+        r = await self._http.post(
+            f"/v1/mailboxes/{self._mailbox}/streams/{stream_id}/down", json={"seq": seq, "data": data}
+        )
+        r.raise_for_status()
+
+    async def receive_up(self, stream_id: str, wait_s: int = 25) -> list[str] | None:
+        """Input messages in order, or None once the stream is gone."""
+        r = await self._http.get(f"/v1/mailboxes/{self._mailbox}/streams/{stream_id}/up", params={"wait": wait_s})
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return [m["data"] for m in sorted(r.json()["messages"], key=lambda m: m["seq"])]

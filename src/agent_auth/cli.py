@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 import urllib.request
+from pathlib import Path
+
+
+# Commands that touch the vault, the approvers, the policy or the audit log.
+_SERVICE_COMMANDS = {"serve", "pair", "devices", "audit", "vault", "passkey", "sync"}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -14,10 +20,15 @@ def main(argv: list[str] | None = None) -> None:
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("mcp", help="stdio MCP server (default; starts the daemon if needed)")
     sub.add_parser("serve", help="run the daemon in the foreground")
-    sub.add_parser("status", help="ping the daemon")
+    sub.add_parser("status", help="start the daemon if needed, then show its health")
     pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
-    pair.add_argument("--relay", required=True, help="URL of your agent-auth relay")
+    pair.add_argument("--relay", default=None, help="URL of a relay elsewhere (default: the relay installed on this computer)")
     pair.add_argument("--relay-token", default=None, help="relay admin token, if the relay requires one")
+    pair.add_argument(
+        "--start",
+        action="store_true",
+        help="print only the pairing link and return; pairing finishes in the background (used by the Mac app)",
+    )
     dev = sub.add_parser("devices", help="list or remove paired phones")
     dev.add_argument("--remove", metavar="DEVICE_ID", default=None)
     dev.add_argument(
@@ -73,24 +84,89 @@ def main(argv: list[str] | None = None) -> None:
     srm.add_argument("node_id")
     ssub.add_parser("serve", help="run the sync listener in the foreground")
 
+    relay = sub.add_parser("relay", help="the relay on this computer: install it as a service, or check it")
+    relay_sub = relay.add_subparsers(dest="relay_cmd", required=True)
+    relay_install = relay_sub.add_parser("install", help="run the relay at login, with HTTPS through Tailscale")
+    relay_install.add_argument("--url", default=None, help="your own HTTPS address for it, instead of Tailscale")
+    relay_install.add_argument("--port", type=int, default=8787)
+    relay_install.add_argument("--https-port", type=int, default=8443)
+    relay_install.add_argument(
+        "--push", default=None, help="expo, apns, ntfy or none; several with commas (default: apns once a key is given, else expo)"
+    )
+    relay_install.add_argument("--apns-key", type=Path, default=None, help="the AuthKey_<KEY ID>.p8 from your Apple Developer account")
+    relay_install.add_argument("--apns-team", default=None, help="your Apple team id")
+    relay_install.add_argument("--apns-topic", default=None, help="the app's bundle id (default com.gabrielprice.agentauth)")
+    relay_install.add_argument("--apns-key-id", default="", help="only if the .p8 is not named as Apple named it")
+    relay_sub.add_parser("status", help="is it running, and reachable only the way it should be")
+    relay_sub.add_parser("uninstall", help="stop it and remove the service (keeps mailboxes and token)")
+    sub.add_parser("doctor", help="show which isolation level this installation gives, and what weakens it")
+
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
 
+    if cmd == "relay":
+        from agent_auth import ensure_home, relay_service, separate
+
+        installed = separate.load()
+        if args.relay_cmd == "status":
+            # In separate-user mode the configuration is public and the checks
+            # are all things any user can try; no need for the broker's files.
+            home = ensure_home() if installed is None or installed.is_service_process() else None
+            sys.exit(relay_service.status(home or separate.CONFIG_DIR))
+        if args.relay_cmd == "install":
+            sys.exit(
+                relay_service.install_user(
+                    ensure_home(), port=args.port, https_port=args.https_port, url=args.url, push=args.push,
+                    apns_key=args.apns_key, apns_team=args.apns_team, apns_topic=args.apns_topic,
+                    apns_key_id=args.apns_key_id,
+                )
+            )
+        sys.exit(relay_service.uninstall_user(ensure_home()))
+    if cmd == "doctor":
+        from agent_auth.doctor import run as doctor
+
+        sys.exit(doctor())
+
+    # Separate-user mode: everything that reads or changes the broker's own
+    # files has to run as the service user. Hand over through sudo, which asks
+    # for your password; that prompt is what keeps an agent from doing this.
+    if cmd in _SERVICE_COMMANDS:
+        from agent_auth import separate
+
+        installed = separate.load()
+        if installed and not installed.is_service_process():
+            if cmd == "serve":
+                command = ["sudo", "-n", *installed.sudo("serve")[1:]]
+            else:
+                given = list(sys.argv[1:] if argv is None else argv)
+                command = installed.sudo(*given)
+                print(f"This runs as {installed.service_user}: {' '.join(command)}", file=sys.stderr)
+            os.execvp("sudo", command)
+
     if cmd == "serve":
         import uvicorn
-        from agent_auth import PORT
+        from agent_auth import PORT, separate
         from agent_auth.daemon import app
+
+        installed = separate.load()
+        if installed and installed.is_service_process() and not sys.stdout.isatty():
+            # Started in the background by the agent's tools: the log goes in
+            # the service account's own directory, where they cannot reach it.
+            from agent_auth import ensure_home
+
+            fd = os.open(ensure_home() / "daemon.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            os.dup2(fd, 1)
+            os.dup2(fd, 2)
+            os.close(fd)
 
         uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="info")
         return
 
     if cmd == "status":
         from agent_auth import BASE, auth_headers
-        from agent_auth.ensure import _local, daemon_ok
+        from agent_auth.ensure import _local, ensure_daemon
 
-        if not daemon_ok():
-            print("daemon down")
-            sys.exit(1)
+        ensure_daemon()
         with _local.open(urllib.request.Request(f"{BASE}/health", headers=auth_headers())) as r:
             print(json.dumps(json.load(r), indent=2))
         return
@@ -144,7 +220,7 @@ def main(argv: list[str] | None = None) -> None:
                     sys.exit(admin.vault_list())
                 sys.exit(admin.vault_remove(args.url, args.label, args.kind))
             if cmd == "pair":
-                sys.exit(admin.pair(args.relay, args.relay_token))
+                sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))
             if cmd == "devices":
                 if args.grant:
                     sys.exit(admin.grant_keys(args.grant, args.via))

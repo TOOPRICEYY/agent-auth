@@ -228,6 +228,33 @@ struct ComputersView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                Text("Pair with the agent-auth on this Mac").font(.headline)
+                Text(
+                    "Starts a pairing without the Terminal and shows the code for your phone to scan. "
+                        + "If agent-auth runs as its own user, macOS asks for an administrator's password first: "
+                        + "adding an approver is not something a program should be able to do unasked."
+                )
+                .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let link = model.pairingLink {
+                    if let code = LocalPairing.code(for: link) {
+                        Image(nsImage: code).interpolation(.none).resizable().frame(width: 260, height: 260)
+                            .background(Color.white)
+                    }
+                    Text("In the agent-auth app on your phone choose Pair a computer and scan this. It works for five minutes, once.")
+                        .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Pair this Mac instead…") {
+                            model.endLocalPairing()
+                            Task { _ = await model.pair(link: link) }
+                        }
+                        .disabled(model.busy)
+                        Button("Done") { model.endLocalPairing() }
+                    }
+                } else {
+                    Button("Start pairing…") { Task { await model.startLocalPairing() } }.disabled(model.busy)
+                }
+
+                Divider()
                 Text("Pair a computer").font(.headline)
                 Text("Run `agent-auth pair` on the computer and paste the link it prints. Treat the link like a password.")
                     .font(.callout).foregroundColor(.secondary)

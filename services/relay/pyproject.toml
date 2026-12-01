@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Store-and-forward mailbox and push trigger between an agent-auth broker and a phone."
 license = { text = "MIT" }
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.115", "uvicorn>=0.32", "httpx>=0.27"]
+dependencies = ["fastapi>=0.115", "uvicorn>=0.32", "httpx[http2]>=0.27", "cryptography>=42"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

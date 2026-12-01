@@ -462,8 +462,9 @@ Being honest about this matters more than any feature.
 | **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards. Two concrete forms of this need no code change at all, only file access: it can add an approver key of its own to `devices.json`, after which every secret you store *from then on* is also sealed to that key; and it can use `broker_key.pem` to send your phone a correctly signed request whose reply key is its own, so that if you approve it, the released vault keys open for the agent instead of the broker. Neither reaches a secret you never approve after the tampering, and neither can be closed by more cryptography on this side, because whatever the broker can read and sign with, a same-user agent can too. Only level 2 closes them. The full list is in [THREAT_MODEL.md](THREAT_MODEL.md#an-agent-with-a-shell-as-your-os-user-level-1) |
 | **2. Separate OS user** | Daemon, vault and browser profile run as another user (`DavidJDrake/secure-browser`'s pattern) | Back to level 0. This is the configuration to aim for |
 
-It runs at whatever level you run it. Level 2 packaging (a system service and
-a socket the agent's user can reach) is not built yet. On Linux the daemon
+It runs at whatever level you run it. Level 2 is `scripts/install-separate-user.sh`,
+described in `docs/SEPARATE_USER.md`; `agent-auth doctor` says which level an
+installation actually gives and what weakens it. On Linux the daemon
 also marks itself non-dumpable and turns off core dumps, which stops another
 process of the same user from reading its memory through `/proc` or a
 debugger. Note also what approval does *not* cover:
@@ -498,6 +499,7 @@ sites you sign in to is itself sensitive.
 | Daemon token, Host check, memory hardening | Implemented, tested (memory hardening is Linux only) |
 | Mobile app | Screens and logic written, type-checks, pure logic unit-tested. An iOS build is in internal TestFlight testing; no public build. Keys are software keys in the platform keychain behind a biometric, not yet hardware-backed |
 | Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
+| Hand-off streamed to the phone app (separate-user mode) | Broker, relay and phone app written; broker side tested against a real page, crypto tested across both languages. **Phone screen not yet run on a device**; Mac app does not show hand-offs |
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
 | Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings). On a real Mac mini: builds clean, 19 tests pass, the Secure Enclave self-test passes (password prompt; that Mac has no Touch ID), and a Developer ID, hardened-runtime, sandboxed build works. **Pairing and approving on a device not yet tried** |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |

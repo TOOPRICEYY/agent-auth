@@ -4,16 +4,30 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import logging
 import os
 import time
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from agent_auth_relay import admin_channel, push
-from agent_auth_relay.store import MAX_ENVELOPE_BYTES, MAX_PENDING, Mailbox, PendingRequest, Store
+from agent_auth_relay.store import (
+    MAX_ENVELOPE_BYTES,
+    MAX_FRAME_BYTES,
+    MAX_INPUT_BYTES,
+    MAX_PENDING,
+    MAX_QUEUED_INPUT,
+    MAX_STREAM_S,
+    MAX_STREAMS,
+    Mailbox,
+    PendingRequest,
+    Store,
+    Stream,
+)
 
 log = logging.getLogger("agent_auth_relay")
 MAX_WAIT_S = 30
@@ -44,10 +58,68 @@ class DecisionIn(BaseModel):
     envelope: dict
 
 
+class StreamIn(BaseModel):
+    expires_at: int
+
+
+class StreamMessage(BaseModel):
+    seq: int = Field(ge=1)
+    data: str
+
+
+# Tailscale's address ranges. Its WireGuard tunnel encrypts traffic to these
+# and only devices in your tailnet can reach them.
+_TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
+def state_path() -> Path | None:
+    """RELAY_STATE: where the mailbox list is kept. Unset, mailboxes do not survive a restart."""
+    raw = os.environ.get("RELAY_STATE")
+    return Path(raw) if raw else None
+
+
+def load_admin_token() -> str | None:
+    """The token that may create mailboxes.
+
+    RELAY_ADMIN_TOKEN_FILE is preferred to RELAY_ADMIN_TOKEN: a service
+    definition (launchd plist, systemd unit) is readable by every user, and a
+    process's environment by anyone who may inspect the process.
+    """
+    path = os.environ.get("RELAY_ADMIN_TOKEN_FILE")
+    if path:
+        token = Path(path).read_text().strip()
+        if not token:
+            raise SystemExit(f"{path} is empty. Refusing to start with mailbox creation open to anyone.")
+        return token
+    return os.environ.get("RELAY_ADMIN_TOKEN") or None
+
+
+def bind_host() -> str:
+    """The address to listen on. Loopback or a tailnet address, unless you say otherwise in so many words.
+
+    The relay speaks plain HTTP. On loopback (with `tailscale serve` or another
+    HTTPS front on the same machine) or on a tailnet address that is fine. On
+    any other address it would put bearer tokens on the network in the clear,
+    so that takes RELAY_PUBLIC=1: "I have put TLS in front of this myself."
+    """
+    host = os.environ.get("RELAY_HOST", "127.0.0.1")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        raise SystemExit(f"RELAY_HOST={host} is not an IP address.") from None
+    if ip.is_loopback or any(ip in net for net in _TAILNET) or os.environ.get("RELAY_PUBLIC") == "1":
+        return host
+    raise SystemExit(
+        f"Refusing to listen on {host}: it is neither loopback nor a Tailscale address, and the relay "
+        "speaks plain HTTP. Use RELAY_HOST=127.0.0.1 behind `tailscale serve` (or another HTTPS front). "
+        "If TLS is already terminated in front of this address, set RELAY_PUBLIC=1."
+    )
+
+
 def create_app(store: Store | None = None, providers: dict[str, push.PushProvider] | None = None) -> FastAPI:
-    store = store or Store()
+    store = store or Store(state_path())
     providers = providers if providers is not None else push.from_env()
-    admin_token = os.environ.get("RELAY_ADMIN_TOKEN")
+    admin_token = load_admin_token()
     app = FastAPI(title="agent-auth relay")
 
     def bearer(authorization: str | None = Header(default=None)) -> str:
@@ -89,7 +161,11 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
     async def set_push_target(body: PushTargetIn, box: Mailbox = Depends(box_as("device"))):
         if body.provider not in providers:
             raise HTTPException(400, f"push provider {body.provider!r} is not enabled on this relay")
+        why = push.check_target(providers[body.provider], body.target)
+        if why:
+            raise HTTPException(400, why)
         box.push_provider, box.push_target = body.provider, body.target
+        store.save()
         return Response(status_code=204)
 
     @app.post("/v1/mailboxes/{mailbox_id}/pairing", status_code=202)
@@ -164,6 +240,81 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
             return Response(status_code=204)
         return {"envelope": req.decision}
 
+    # -- hand-off streams: opaque, end-to-end encrypted, short-lived ---------
+
+    def stream_of(box: Mailbox, stream_id: str) -> Stream:
+        box.sweep()
+        stream = box.streams.get(stream_id)
+        if stream is None:
+            raise HTTPException(404, "no such stream")
+        return stream
+
+    async def wait_for(event: asyncio.Event, wait: int) -> None:
+        if wait > 0:
+            try:
+                await asyncio.wait_for(event.wait(), timeout=min(wait, MAX_WAIT_S))
+            except asyncio.TimeoutError:
+                pass
+
+    @app.put("/v1/mailboxes/{mailbox_id}/streams/{stream_id}", status_code=204)
+    async def open_stream(stream_id: str, body: StreamIn, box: Mailbox = Depends(box_as("broker"))):
+        box.sweep()
+        if len(stream_id) > 64:
+            raise HTTPException(400, "stream id too long")
+        if stream_id not in box.streams and len(box.streams) >= MAX_STREAMS:
+            raise HTTPException(429, "too many streams")
+        box.streams[stream_id] = Stream(stream_id, min(body.expires_at, time.time() + MAX_STREAM_S))
+        return Response(status_code=204)
+
+    @app.delete("/v1/mailboxes/{mailbox_id}/streams/{stream_id}", status_code=204)
+    async def close_stream(stream_id: str, box: Mailbox = Depends(box_as("broker"))):
+        stream = box.streams.pop(stream_id, None)
+        if stream:  # wake anyone waiting, so they see it is gone
+            stream.down_changed.set()
+            stream.up_changed.set()
+        return Response(status_code=204)
+
+    @app.post("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/down", status_code=202)
+    async def post_down(stream_id: str, body: StreamMessage, box: Mailbox = Depends(box_as("broker"))):
+        if len(body.data) > MAX_FRAME_BYTES:
+            raise HTTPException(413, "frame too large")
+        stream = stream_of(box, stream_id)
+        stream.down = (body.seq, body.data)
+        stream.down_changed.set()
+        stream.down_changed = asyncio.Event()
+        return {"ok": True}
+
+    @app.get("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/down")
+    async def get_down(stream_id: str, after: int = 0, wait: int = 0, box: Mailbox = Depends(box_as("device"))):
+        stream = stream_of(box, stream_id)
+        if stream.down is None or stream.down[0] <= after:
+            await wait_for(stream.down_changed, wait)
+            stream = stream_of(box, stream_id)
+        if stream.down is None or stream.down[0] <= after:
+            return Response(status_code=204)
+        return {"seq": stream.down[0], "data": stream.down[1]}
+
+    @app.post("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/up", status_code=202)
+    async def post_up(stream_id: str, body: StreamMessage, box: Mailbox = Depends(box_as("device"))):
+        if len(body.data) > MAX_INPUT_BYTES:
+            raise HTTPException(413, "input too large")
+        stream = stream_of(box, stream_id)
+        if len(stream.up) >= MAX_QUEUED_INPUT:
+            raise HTTPException(429, "too much input queued")
+        stream.up.append((body.seq, body.data))
+        stream.up_changed.set()
+        stream.up_changed = asyncio.Event()
+        return {"ok": True}
+
+    @app.get("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/up")
+    async def get_up(stream_id: str, wait: int = 0, box: Mailbox = Depends(box_as("broker"))):
+        stream = stream_of(box, stream_id)
+        if not stream.up:
+            await wait_for(stream.up_changed, wait)
+            stream = stream_of(box, stream_id)
+        messages, stream.up = stream.up, []  # delivered once
+        return {"messages": [{"seq": q, "data": d} for q, d in messages]}
+
     admin_channel.register(app, box_as)
     return app
 
@@ -173,7 +324,7 @@ def main() -> None:
 
     uvicorn.run(
         create_app(),
-        host=os.environ.get("RELAY_HOST", "127.0.0.1"),
+        host=bind_host(),
         port=int(os.environ.get("RELAY_PORT", "8787")),
         log_level="info",
     )

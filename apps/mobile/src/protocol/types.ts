@@ -187,3 +187,43 @@ export interface SignedTransferDecision {
   /** Sent with an approval. Without it the computer does not count the new device as an approver. */
   endorsement?: SignedEndorsement;
 }
+
+// -- hand-off: signing in by hand on this phone (agent_auth/handoff.py) -------
+
+export interface HandoffRequest {
+  v: 1;
+  kind: "handoff";
+  id: string;
+  broker_id: string;
+  created_at: number;
+  expires_at: number;
+  /** Where the page starts. Every picture carries where it is now. */
+  origin: string;
+  session: string;
+  reason: string;
+  agent: { client: string; session: string };
+  /** The computer's one-time public key for this hand-off. */
+  stream_key: string;
+}
+
+export interface SignedHandoffRequest {
+  request: HandoffRequest;
+  sig: string;
+}
+
+export interface HandoffDecision {
+  v: 1;
+  kind: "handoff";
+  request_id: string;
+  request_hash: string;
+  verdict: Verdict;
+  device_id: string;
+  decided_at: number;
+  /** This phone's one-time public key. Empty on a deny. */
+  stream_key: string;
+}
+
+export interface SignedHandoffDecision {
+  decision: HandoffDecision;
+  sig: string;
+}

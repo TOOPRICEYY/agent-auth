@@ -20,6 +20,20 @@
     "otp": null
   },
   "sig": "VDr_Mp489ArfOKpTX2oH9tnCTfJwQPMVTL8hWGr8WZlf-Pnh1upRp6r8Yqw2tvqSApZeLIqwqmOJU4RvTUZyYQ",
+  "handoff": {
+    "decision": {
+      "v": 1,
+      "kind": "handoff",
+      "request_id": "hnd_test_0001",
+      "request_hash": "LMB9DxcrHGX51bPALTG8hIHp_UEd3OMfDhpKaLQf8Lo",
+      "verdict": "approve",
+      "device_id": "dev_test",
+      "decided_at": 1800000010,
+      "stream_key": "BEbQYa_OjOLgmpqYzOy3pPeeSv6JkogUpj-384G-KUgVTB6kXSVdnNq82Ce8sjfWXVk4gKGRC_N9fBqx7V3YziA"
+    },
+    "sig": "WmuLaH1ADOKQzTjEKV81OnA9J7ysDbhhntA2sg0sPM5bvdwsQ_uKJpcvINuv-UpWGfZlmiwM233Szr1crKdiwg",
+    "up": "AAAAAAAAAAHJCjpJNnbQyF8n-UnexqhPSNIXtIJIskI2rL1UUNelX6ZJ0js4GszCvkE"
+  },
   "transfer": {
     "decision": {
       "v": 1,
