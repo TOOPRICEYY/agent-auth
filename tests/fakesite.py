@@ -81,6 +81,17 @@ LATE = (
 )
 
 
+# Identifier-first, in place: the name box stays, and the password box is
+# added beside it a few seconds after the name is submitted.
+REVEAL = """<h1>Sign in</h1><form method="post" action="/login" onsubmit="return go()">
+<input name="username" autocomplete="username"><button>Next</button></form>
+<script>function go() {
+  const form = document.forms[0];
+  if (form.password) return true;
+  setTimeout(() => { const p = document.createElement("input"); p.name = "password"; p.type = "password"; form.appendChild(p); }, 2500);
+  return false; }</script>"""
+
+
 class Site:
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
@@ -99,7 +110,7 @@ class Site:
                 self.wfile.write(f"<!doctype html><title>t</title>{body}".encode())
 
             def do_GET(self):
-                pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY, "/signin": PASSKEY_LOGIN, "/app": LATE, "/blank": ""}
+                pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY, "/signin": PASSKEY_LOGIN, "/app": LATE, "/reveal": REVEAL, "/blank": ""}
                 self._send(pages.get(self.path.split("?")[0], "not found"))
 
             def do_POST(self):

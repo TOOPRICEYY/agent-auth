@@ -158,7 +158,32 @@ export interface TransferDecision {
   keys: ReleasedKey[];
 }
 
+/**
+ * This phone's statement that another device is the owner's and may approve
+ * too. Twin of `endorsement()` in agent_auth/approvals/devices.py. Every field
+ * about the new device comes from the scan, never from the computer.
+ */
+export interface Endorsement {
+  v: 1;
+  kind: "approver_endorsement";
+  device_id: string;
+  name: string;
+  public_key: string;
+  enc_public_key: string;
+  device_kind: "phone" | "mac";
+  machine_id: string;
+  endorser_id: string;
+  endorsed_at: number;
+}
+
+export interface SignedEndorsement {
+  endorsement: Endorsement;
+  sig: string;
+}
+
 export interface SignedTransferDecision {
   decision: TransferDecision;
   sig: string;
+  /** Sent with an approval. Without it the computer does not count the new device as an approver. */
+  endorsement?: SignedEndorsement;
 }

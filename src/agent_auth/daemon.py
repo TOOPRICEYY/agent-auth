@@ -190,6 +190,22 @@ ADMIN_CALL_PATH = "/admin/call"
 MAX_ADMIN_CALL_BYTES = 64 * 1024 * 1024
 
 
+def _registry_corrupt(request, exc):
+    """devices.json was altered. Say so instead of failing with a bare 500."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+def _install_handlers() -> None:
+    from agent_auth.approvals.devices import RegistryCorrupt
+
+    app.add_exception_handler(RegistryCorrupt, _registry_corrupt)
+
+
+_install_handlers()
+
+
 @app.middleware("http")
 async def _guard(request: Request, call_next):
     path = request.url.path

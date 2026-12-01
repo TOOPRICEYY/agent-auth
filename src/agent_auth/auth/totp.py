@@ -65,8 +65,29 @@ class TotpMethod:
             # before a fresh code is computed and typed.
             ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
 
+        # A code the site already turned down is never sent again, and there is
+        # one second try at most, with the next code: a clock a little off, or a
+        # code that expired on the way, is cured by that. Anything else is a
+        # wrong seed, and more attempts only count against the account.
+        step = int(time.time() // seed.period)
+        if "totp" in ctx.sent:
+            if ctx.sent.get("totp_tries", 1) >= 2:
+                return StepResult(
+                    StepStatus.NEEDS_HUMAN,
+                    "the site rejected two authenticator codes in a row. No more were sent. The stored seed is "
+                    "probably not this account's, or this computer's clock is wrong",
+                )
+            if step == ctx.sent["totp"]:
+                await ctx.page.wait_for_timeout(int(seconds_left(seed) * 1000) + 500)
+                ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+                if await ctx.page.locator(detect.ONE_TIME_CODE).count() == 0:
+                    return StepResult(StepStatus.ADVANCED, "waited for the site")  # it was only slow
+                step = int(time.time() // seed.period)
+
         box = ctx.page.locator(detect.ONE_TIME_CODE).first
         await box.fill(totp(seed))
+        ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
+        ctx.sent["totp"] = step
         await box.press("Enter")
         await ctx.page.wait_for_timeout(1500)
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")

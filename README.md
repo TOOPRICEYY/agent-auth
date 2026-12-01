@@ -149,9 +149,8 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
    agent-auth vault add https://github.com/login --label work --totp
    ```
 
-5. Restart the daemon so it picks up the pairing (see
-   [the guide](docs/GUIDE.md#restarting-the-daemon)), then ask the agent to
-   `login`. Your phone rings.
+5. Ask the agent to `login`. Your phone rings. (The daemon notices the
+   pairing by itself; no restart.)
 
 Passkeys (including enclave mode, where the key never leaves your phone or Mac), policy, syncing the vault between computers and adding a second
 phone are covered in **[docs/GUIDE.md](docs/GUIDE.md)**.
@@ -207,6 +206,9 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 - Bind each approval to the exact request you read, by hash, with a device
   signature the relay cannot forge. Requests expire after 2 minutes, at most 3
   can be pending, and a Deny blocks that site and account for 10 minutes.
+- Count a device as an approver only if it was the first one paired or an
+  existing phone signed for it after scanning its code. Adding a key to
+  `devices.json` by hand adds nothing.
 
 **It does not:**
 

@@ -36,7 +36,7 @@ from agent_auth.auth.orchestrator import Orchestrator
 from agent_auth.policy.engine import PolicyEngine
 from agent_auth.vault.base import EnclavePasskey
 from agent_auth.vault.local import LocalVault, validate
-from conftest import EnclavePhone, Phone, chromium_path
+from conftest import EnclavePhone, Phone, add_approver, chromium_path
 from fakesite import Site
 from test_approvals import FakeChannel
 
@@ -118,8 +118,8 @@ def test_only_the_holder_can_approve_a_ceremony(tmp_path, audit):
 
     holder, other = EnclavePhone("dev_holder"), EnclavePhone("dev_other")
     devices = DeviceRegistry(tmp_path / "devices.json")
-    for p in (holder, other):
-        devices.add(p.device_id, p.name, p.public_key, p.enc_public_key)
+    devices.add(holder.device_id, holder.name, holder.public_key, holder.enc_public_key)
+    add_approver(devices, holder, other)  # a second approver counts once an existing one signs for it
     service = ApprovalService(broker_id="b", key=signing.generate_private_key(), devices=devices, channels=[], audit=audit)
 
     signed = _ceremony(service, holder="dev_holder", op=WebAuthnOp.CREATE)
@@ -311,8 +311,7 @@ async def test_the_approver_refuses_a_ceremony_for_another_origin(site, page, tm
         request = request.model_copy(update={"webauthn": request.webauthn.model_copy(update={"client_data_json": wa.b64u(lie)})})
         return phone.decide(type(signed)(request=request, sig=signing.sign(approvals._key, request.model_dump(mode="json"))))
 
-    lying = ApprovalService(broker_id="brk_test", key=approvals._key, devices=devices, channels=[], audit=audit)
-    lying._channels = [FakeChannel(tamper)]
+    lying = ApprovalService(broker_id="brk_test", key=approvals._key, devices=devices, channels=[FakeChannel(tamper)], audit=audit)
     orchestrator = Orchestrator(vault=vault, policy=PolicyEngine(), approvals=lying, audit=audit)
     await page.goto(site.origin + "/signin")
     outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)

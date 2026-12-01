@@ -59,7 +59,7 @@ ACCOUNT = "work – “Gabriel”"  # non-ASCII on purpose
 
 
 def main() -> None:
-    for model in (SignedRequest, SignedDecision, SignedTransferRequest, SignedTransferDecision):
+    for model in (SignedRequest, SignedDecision, SignedTransferRequest, SignedTransferDecision):  # the last includes the endorsement
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n")
 
@@ -116,6 +116,8 @@ def main() -> None:
         "name": "New phone",
         "public_key": "BPUBLICKEY",
         "enc_public_key": new_device.enc_public_key,
+        "kind": "phone",
+        "machine_id": "",
     }
     vector = {
         "note": "Every key in this file is a fixed, public test value. Never use them for anything.",

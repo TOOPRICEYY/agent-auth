@@ -93,13 +93,17 @@ public struct PairingDevice: Equatable, Sendable {
         return .object(body)
     }
 
-    /// The code another device scans to learn this Mac's keys directly, for
-    /// the key transfer in `transfer.py`. Twin of `deviceCardUri` in `transfer.ts`.
+    /// The code a phone scans to learn this Mac's keys directly, for the key
+    /// transfer in `transfer.py`. Twin of `deviceCardUri` in `transfer.ts`.
+    ///
+    /// The scan is also what makes this Mac an approver: the phone signs what
+    /// it read here, including `kind` and `machine_id`, and the computer
+    /// counts this Mac only while that signature fits its own record. So a
+    /// computer cannot pass this Mac off as a phone, or as a different machine.
     public func cardURI() throws -> String {
-        let card = JSON.object([
-            "v": .int(1), "device_id": .string(deviceID), "name": .string(name),
-            "public_key": .string(publicKey), "enc_public_key": .string(encPublicKey),
-        ])
+        var body = fields
+        body["v"] = .int(1)
+        let card = JSON.object(body)
         return "agentauth://device#" + B64U.encode(try card.canonicalData())
     }
 }

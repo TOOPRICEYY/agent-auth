@@ -20,6 +20,12 @@ vault. It cannot, because the old phone seals only to the key its camera read
 from the new phone, and no message from the computer can change what is on
 that screen. The broker never sees an item key at any point; it carries boxes
 it cannot open in both directions.
+
+The same scan is what makes the new device an approver at all. Alongside the
+re-sealed keys the old phone signs an endorsement of the device it scanned
+(approvals/devices.py). The broker keeps that signature and counts the new
+device only while it verifies, so adding a line to devices.json by hand adds
+nothing.
 """
 
 from __future__ import annotations
@@ -109,3 +115,31 @@ def accept(
         raise TransferDenied("the transfer was denied on the phone")
     asked = {i.item for i in request.items}
     return {k.item: {"epk": k.epk, "ct": k.ct} for k in decision.keys if k.item in asked}
+
+
+def endorse(
+    signed_request: SignedTransferRequest,
+    signed_decision: SignedTransferDecision,
+    devices: DeviceRegistry,
+) -> Device | None:
+    """Record the old phone's signature for the new device. Call after accept().
+
+    Returns the device as it now counts, or None if the answer carried no
+    endorsement (an older app). Raises TransferRejected if it carried one that
+    does not hold.
+    """
+    signed = signed_decision.endorsement
+    if signed is None:
+        return None
+    request, e = signed_request.request, signed.endorsement
+    if e.endorser_id != signed_decision.decision.device_id or e.device_id != request.new_device.device_id:
+        raise TransferRejected("the endorsement is for a different device than the one asked about")
+    try:
+        # Checks the signature against the device as recorded at pairing: if
+        # the phone scanned something else, this is where it shows.
+        return devices.endorse(e.device_id, e.endorser_id, e.endorsed_at, signed.sig)
+    except ValueError as err:
+        raise TransferRejected(
+            f"{err}. What the phone scanned differs from what was paired with this computer; "
+            "remove the device and pair it again."
+        ) from None
