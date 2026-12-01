@@ -192,6 +192,7 @@ class _Builder:
         self.skipped: list[Skip] = []
         self.notes: list[str] = []
         self._conflicts: set[tuple[str, str, str]] = set()
+        self._conflicted_ids: set[str] = set()
 
     def skip(self, origin: str | None, reason: str) -> None:
         self.skipped.append(Skip(origin or "", reason))
@@ -256,11 +257,14 @@ class _Builder:
                 break
         origin = origin or f"https://{cred.rp_id}"
         label = _label(cred.user_name or username)
+        if cred.credential_id in self._conflicted_ids:
+            return
         for entry in self.entries.values():
             for i, have in enumerate(entry.passkeys):
                 if have.credential_id == cred.credential_id:
                     if have.private_key_pkcs8 != cred.private_key_pkcs8 or have.rp_id != cred.rp_id:
                         del entry.passkeys[i]
+                        self._conflicted_ids.add(cred.credential_id)
                         self.skip(origin, "two different passkeys with the same credential id in the file")
                     elif cred.sign_count > have.sign_count:
                         entry.passkeys[i] = cred  # same key listed twice: keep the higher counter
@@ -508,6 +512,8 @@ def parse_cxf(doc: dict) -> Parsed:
             basic = next((c for c in creds if c.get("type") == "basic-auth"), None)
             totp = next((c for c in creds if c.get("type") == "totp"), None)
             username = value(basic.get("username")) if basic else ""
+            if not username and totp:
+                username = str(totp.get("username") or "")
             otpauth = ""
             if totp and totp.get("secret"):
                 algo = str(totp.get("algorithm") or "sha1").upper()

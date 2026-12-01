@@ -22,7 +22,7 @@ dependencies = [
   "playwright>=1.49",
   "mcp>=1.9",
   "httpx>=0.27",
-  "cryptography>=43",
+  "cryptography>=44",  # 44 adds Argon2id, used for Bitwarden exports
 ]
 
 [project.optional-dependencies]

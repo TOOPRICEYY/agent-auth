@@ -379,3 +379,21 @@ def test_passkey_import_keeps_counter_and_dedupes_by_credential_id(home, tmp_pat
     assert admin.vault_import("-", sites=["github.com"], kinds=["passkey"], ask=answers("import")) == 0
     data = json.loads((home / "vault.json").read_text())
     assert len(data["items"]) == 1 and next(iter(data["items"].values()))["meta"]["sign_count"] == 45
+
+
+def test_a_conflicting_passkey_id_stays_rejected_however_often_it_repeats():
+    a, b = _p256_pkcs8(), _p256_pkcs8()
+    cid = str(uuid.uuid4())
+    parsed = parse(json.dumps(bitwarden_doc([fido_entry(a, cid), fido_entry(b, cid), fido_entry(b, cid)])).encode())
+    assert all(not e.passkeys for e in parsed.entries)
+
+
+def test_cxf_totp_only_items_keep_their_usernames():
+    def item(user, seed):
+        return {"id": user, "title": "x", "scope": {"urls": ["https://example.com"]},
+                "credentials": [{"type": "totp", "secret": seed, "username": user}]}
+
+    doc = {"version": {"major": 1, "minor": 0}, "exporterRpId": "e", "accounts": [
+        {"id": "a", "items": [item("alice", SEED), item("bob", "KRSXG5CTMVRXEZLU")]}]}
+    parsed = parse(json.dumps(doc).encode())
+    assert sorted(e.label for e in parsed.entries) == ["alice", "bob"] and not parsed.skipped
