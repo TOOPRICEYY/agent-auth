@@ -479,11 +479,11 @@ def vault_import(
             export_password = line.rstrip(b"\r\n").decode("utf-8", "replace")
         raw = _read_export(source)
         if export_password is not None:
-            ask_password = lambda: export_password  # noqa: E731
+            ask_password = lambda: export_password
         elif as_json:
             ask_password = None  # the app asks, then runs again with --password-stdin
         else:
-            ask_password = lambda: ask("Export password (hidden): ", True)  # noqa: E731
+            ask_password = lambda: ask("Export password (hidden): ", True)
         parsed = parse(raw, fmt, ask_password)
         del raw
     except NeedsPassword as e:
@@ -493,28 +493,16 @@ def vault_import(
     except OSError as e:
         return fail(f"Could not open the export: {e.strerror}", 2)
 
-    for entry in parsed.entries:
-        if "password" not in kinds:
-            entry.password = None
-        if "totp" not in kinds:
-            entry.totp = None
-        if "passkey" not in kinds:
-            entry.passkeys = []
-    parsed.entries = [e for e in parsed.entries if e.kinds()]
+    from agent_auth.vault import import_store
 
-    have: set[tuple[str, str, str]] = set()
-    have_passkeys: set[str] = set()
+    import_store.keep_kinds(parsed, kinds)
     vault = home = None
+    index = None
     if not parse_only:
         home = ensure_home()
         vault = _vault(home)
-        stored = vault.export()["items"].values()
-        have = {(i["origin"], i["label"], i["kind"]) for i in stored}
-        have_passkeys = {i["meta"].get("credential_id") for i in stored if i["kind"] == "passkey"}
-
-    def already(entry) -> int:
-        n = sum(c.credential_id in have_passkeys for c in entry.passkeys)
-        return n + sum((entry.origin, entry.label, k) in have for k in ("password", "totp") if getattr(entry, k))
+        index = import_store.stored_index(vault)
+    have, have_passkeys = index or (set(), set())
 
     def status(entry) -> list[str]:
         out = []
@@ -531,31 +519,9 @@ def vault_import(
                 out.append(kind)
         return out
 
-    by_origin: dict[str, list] = {}
-    for entry in parsed.entries:
-        by_origin.setdefault(entry.origin, []).append(entry)
-    reasons: dict[str, set[str]] = {}
-    for s in parsed.skipped:
-        reasons.setdefault(s.reason, set()).add(s.origin or "(no web address)")
-    has_passkeys = any(e.passkeys for e in parsed.entries)
-
-    preview = {
-        "format": parsed.format,
-        "sites": [
-            {
-                "origin": origin,
-                "accounts": len(entries),
-                "passwords": sum(e.password is not None for e in entries),
-                "totps": sum(e.totp is not None for e in entries),
-                "passkeys": sum(len(e.passkeys) for e in entries),
-                "already_stored": None if parse_only else sum(already(e) for e in entries),
-            }
-            for origin, entries in sorted(by_origin.items())
-        ],
-        "skipped": [{"reason": r, "origins": sorted(o)} for r, o in sorted(reasons.items())],
-        "notes": parsed.notes,
-        "has_passkeys": has_passkeys,
-    }
+    by_origin = import_store.by_origin(parsed)
+    preview = import_store.preview(parsed, index)
+    has_passkeys = preview["has_passkeys"]
 
     say(f"Read a {parsed.format} export: {len(parsed.entries)} account(s) on {len(by_origin)} site(s).")
     say("Nothing has been imported. Per site (usernames are not shown):\n")
@@ -564,8 +530,8 @@ def vault_import(
         say(f"  {origin}  [{len(entries)} account{'s' if len(entries) > 1 else ''}: {detail}]")
     if parsed.skipped:
         say(f"\nNot importable ({len(parsed.skipped)}):")
-        for reason, origins in sorted(reasons.items()):
-            shown = sorted(origins)
+        for skip in preview["skipped"]:
+            reason, shown = skip["reason"], skip["origins"]
             more = f" and {len(shown) - 8} more" if len(shown) > 8 else ""
             say(f"  {reason}: {', '.join(shown[:8])}{more}")
     for note in parsed.notes:
@@ -618,33 +584,10 @@ def vault_import(
             return fail("Nothing was imported.", 1)
 
     assert vault is not None and home is not None
-    audit_log = AuditLog(home / "audit.jsonl")
-    counts = {"password": 0, "totp": 0, "passkey": 0, "skipped": 0}
     try:
-        for entry in chosen:
-            done = []
-            for kind, value in (("password", entry.password), ("totp", entry.totp)):
-                if value is None:
-                    continue
-                if (entry.origin, entry.label, kind) in have and not replace:
-                    counts["skipped"] += 1
-                    continue
-                (vault.set_password if kind == "password" else vault.set_totp)(entry.origin, entry.label, value)
-                done.append(kind)
-            for cred in entry.passkeys:
-                if cred.credential_id in have_passkeys:
-                    vault.bump_sign_count(cred.credential_id, cred.sign_count)  # never lowers it
-                    counts["skipped"] += 1
-                    continue
-                vault.save_passkey(entry.origin, entry.label, cred)
-                have_passkeys.add(cred.credential_id)
-                done.append("passkey")
-            for kind in done:
-                counts[kind] += 1
-            if done:
-                audit_log.append(
-                    "vault.imported", origin=entry.origin, account=entry.label, kinds=sorted(set(done)), source=parsed.format
-                )
+        counts = import_store.import_entries(
+            vault, AuditLog(home / "audit.jsonl"), chosen, replace=replace, source=parsed.format
+        )
     except NoDevice as e:
         return fail(str(e), 1)
     if as_json:
