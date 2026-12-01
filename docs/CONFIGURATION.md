@@ -1,0 +1,108 @@
+# Configuration reference
+
+- [policy.toml](#policytoml)
+- [Environment variables](#environment-variables)
+- [Files under ~/.agent-auth](#files-under-agent-auth)
+
+## policy.toml
+
+`~/.agent-auth/policy.toml` holds your standing rules per site. You write it;
+no MCP tool can read or change it. The daemon reads it once, so restart the
+daemon after editing (see the [guide](GUIDE.md#restarting-the-daemon)). If the
+file is missing, the defaults below apply.
+
+An unknown key or table (`aprovers`, `[sites."…"]`) is an error, so a typo
+cannot leave a site silently on the looser default.
+
+```toml
+[default]
+approval = "always"
+max_grant_ttl = "1h"
+methods = ["session", "password", "totp", "otp", "passkey", "push_2fa", "human"]
+
+[site."https://github.com"]
+approval = "grant"
+max_grant_ttl = "8h"
+
+[site."https://mybank.example"]
+methods = ["human"]
+
+[site."https://payroll.example"]
+approvers = ["phone"]
+
+[site."https://staging.example"]
+same_machine = true
+
+[site."https://webauthn.io"]
+passkey_button = "Authenticate"
+```
+
+Site keys are URLs and are reduced to their origin, so
+`[site."https://github.com/login"]` applies to `https://github.com`. A
+`[site]` table inherits anything it does not set from `[default]`.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `approval` | `"always"`, `"grant"`, `"never"` | `"always"` | `always`: every login is approved on the phone, and an approval covers that one login. `grant`: the phone also offers "approve for a while", up to `max_grant_ttl`. `never`: no approval is requested. Stored secrets can only be unlocked through an approval, so on such a site password, TOTP and passkey logins cannot proceed; only session reuse and the human hand-off work |
+| `max_grant_ttl` | `"90s"`, `"15m"`, `"8h"`, or seconds | `"1h"` | Longest timed grant offered when `approval = "grant"`. Capped at 8 hours whatever you write |
+| `methods` | list from `session`, `password`, `totp`, `otp`, `passkey`, `push_2fa`, `human` | all | Methods allowed on this site. `["human"]` means never automate: the window is always handed to you |
+| `approvers` | non-empty list from `"phone"`, `"mac"` | both | Which kinds of approver are accepted. Vault keys for this site are not sealed to the other kinds at all |
+| `same_machine` | `true`, `false` | `false` | Whether an approver running on the same computer as the agent is accepted. See below |
+| `passkey_button` | text, up to 80 characters | none | The label of the button that starts a passkey sign-in, for sites the built-in patterns do not recognise |
+
+**Timed grants.** While a grant is live, the released vault keys stay in the
+daemon's memory, and any login to that site and account by any agent session
+goes through without asking. That is what a grant means, and why the default
+is `always`. A grant lasts until it expires or the daemon stops; there is
+no command to end one early yet, so restart the daemon to drop all grants.
+
+**The separate-device rule.** Approval is worth something because it happens
+on a device the agent's computer cannot reach into. So by default an approver
+on the same computer as the agent (today, only a future Mac approver app could
+be) is refused, and the site's vault keys are not sealed to it.
+`same_machine = true` relaxes that for one site, or for all under `[default]`.
+"Same computer" is recognised by a hashed OS machine id that the approver
+declares when pairing. It is a declaration, not proof; the stronger guarantee
+is that the keys are never sealed to it. Details:
+[ARCHITECTURE.md](ARCHITECTURE.md#approvers-phones-macs-and-the-separate-device-rule).
+
+**What policy cannot protect against.** An agent with a shell as your OS user
+can edit this file. See [THREAT_MODEL.md](THREAT_MODEL.md).
+
+## Environment variables
+
+Broker (the `agent-auth` command, the MCP server and the daemon):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENT_AUTH_HOME` | `~/.agent-auth` | Where all state lives |
+| `AGENT_AUTH_PORT` | `19876` | Daemon port on `127.0.0.1` |
+| `AGENT_AUTH_CHANNEL` | try `chrome`, then `msedge`, then bundled Chromium | Browser for session profiles: `chrome`, `msedge`, `chromium` (Playwright's own) |
+| `AGENT_AUTH_CDP` | unset | Attach to a browser you started with `--remote-debugging-port`, e.g. `http://127.0.0.1:9222`. All sessions then share that browser. See the [guide](GUIDE.md#attaching-a-browser-you-started) |
+| `AGENT_AUTH_SYNC_BIND` | the machine's Tailscale IPv4 address | Address for the sync listener. Must be a tailnet or loopback address; anything else is refused |
+
+The MCP server passes its environment to the daemon it starts, so set these in
+your MCP client's server entry (`"env": {...}`) or in the shell that runs
+`agent-auth serve`.
+
+Relay: see [services/relay/README.md](../services/relay/README.md)
+(`RELAY_HOST`, `RELAY_PORT`, `RELAY_ADMIN_TOKEN`, `RELAY_PUSH`, `NTFY_URL`).
+
+## Files under ~/.agent-auth
+
+The directory is created with mode `0700`; secret-bearing files are `0600`.
+That keeps out other OS users. It does not keep out programs running as you.
+
+| File | Contents | Sensitive? |
+|---|---|---|
+| `vault.json` | Encrypted secrets, labels and origins; item keys sealed to your approvers | Ciphertext. Reveals which sites and labels you stored |
+| `policy.toml` | Your per-site rules | Integrity matters: editing it changes what is allowed |
+| `devices.json` | Paired approvers and their public keys | Integrity matters: adding a key here adds an approver |
+| `broker.json`, `broker_key.pem` | Broker id and the key that signs approval requests (plaintext PEM for now) | Yes. See the threat model |
+| `relay.json` | Relay URL, mailbox id, broker token | Yes: lets the holder post requests to your phone |
+| `daemon.token` | Bearer token for the local daemon API | Yes: lets the holder drive your sessions |
+| `profiles/<name>/` | Each session's browser profile, cookies included | Yes: signed-in sessions |
+| `meta.json` | Session names, last URL, timestamps | Low |
+| `audit.jsonl` | Hash-chained event log, no secrets | Reveals activity |
+| `sync.json`, `sync_key.pem`, `peers.json`, `sync_invite.json` | This machine's sync identity and key, linked computers, a pending invite | Yes: integrity of the synced vault |
+| `daemon.log`, `sync.log` | Logs | Low |

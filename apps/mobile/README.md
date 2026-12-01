@@ -9,9 +9,10 @@ npm test            # pure logic: protocol, crypto, pairing
 npx expo start      # needs a development build, see below
 ```
 
-**Not yet run on a device.** It type-checks and its protocol logic is tested
-against the Python broker's vectors, but nobody has launched it. Expect small
-fixes on first run.
+**Status.** It type-checks and its protocol logic is tested against the
+Python broker's vectors. An iOS build is in internal TestFlight testing; there
+is no public App Store or TestFlight build yet, so to use it you build it
+yourself as below. Expect rough edges.
 
 It needs a development build rather than Expo Go, because of the camera, secure
 storage with biometrics and push. Before push works, set an EAS project id
