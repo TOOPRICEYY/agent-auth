@@ -298,8 +298,8 @@ class PolicyEngine:
         try:
             self.replace_with(PolicyEngine.load(path))
             self._broken = None
-        except (ValueError, tomllib.TOMLDecodeError, OSError) as e:
-            self._broken = str(e)
+        except Exception as e:  # any way of being wrong: a setting of the wrong type raises TypeError, not ValueError
+            self._broken = str(e) or type(e).__name__
         return self._broken
 
     def replace_with(self, other: "PolicyEngine") -> None:

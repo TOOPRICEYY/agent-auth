@@ -168,5 +168,9 @@ def test_policy_edits_count_without_a_restart(tmp_path):
     assert "blokced" in (engine.refresh() or "")
     assert engine.blocked("https://bank.example")  # the last valid rules stand
     assert "blokced" in (engine.refresh() or "")  # and it keeps saying so until fixed
+    # Valid TOML, wrong type: still an error, and still one on every later look.
+    path.write_text("[default]\nmethods = 1\n")
+    assert engine.refresh() and engine.refresh()
+    assert engine.blocked("https://bank.example")
     path.write_text("")
     assert engine.refresh() is None and not engine.blocked("https://bank.example")
