@@ -73,7 +73,10 @@ class ApprovalService:
         audit: AuditLog,
         clock: Callable[[], float] = time.time,
         may_approve: Callable[[Device, str], bool] | None = None,
+        locked: Callable[[], bool] | None = None,
     ):
+        # Lockout (agent_auth.policy.lockout): while it returns True, nothing is asked and no grant is used.
+        self._locked = locked or (lambda: False)
         # Policy: which approvers a site accepts (PolicyEngine.may_approve).
         self._may_approve = may_approve or (lambda device, origin: True)
         self.broker_id = broker_id
@@ -103,6 +106,8 @@ class ApprovalService:
         phone released when it was given; if a secret was replaced since, the
         grant no longer opens it and is passed over, so the caller asks again.
         """
+        if self._locked():
+            return None
         now = int(self._clock())
         for grant in self._live():
             if grant.covers(origin, account, method, now) and (items or set()) <= set(grant.keys):
@@ -309,6 +314,9 @@ class ApprovalService:
 
     async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
         """Ask the human and wait. Returns a Grant or raises an ApprovalError."""
+        if self._locked():
+            self._audit.append("approval.locked_out", origin=kwargs.get("origin", ""), account=kwargs.get("account", ""))
+            raise ApprovalDenied("agent-auth is locked from an approver app; every sign-in is refused until it is lifted")
         if not self._channels:
             raise ApprovalUnavailable("no approval channel configured; run `agent-auth pair`")
         signed_channels = [c for c in self._channels if c.signed]

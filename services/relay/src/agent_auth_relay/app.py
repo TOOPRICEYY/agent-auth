@@ -12,7 +12,7 @@ import time
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from agent_auth_relay import push
+from agent_auth_relay import admin_channel, push
 from agent_auth_relay.store import MAX_ENVELOPE_BYTES, MAX_PENDING, Mailbox, PendingRequest, Store
 
 log = logging.getLogger("agent_auth_relay")
@@ -162,6 +162,7 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
             return Response(status_code=204)
         return {"envelope": req.decision}
 
+    admin_channel.register(app, box_as)
     return app
 
 

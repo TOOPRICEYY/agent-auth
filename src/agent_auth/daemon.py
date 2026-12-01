@@ -200,6 +200,26 @@ async def _startup():
     from agent_auth.sync.admin import start_if_linked
 
     asyncio.get_running_loop().run_in_executor(None, start_if_linked, ensure_home())
+    _start_admin_channel()
+
+
+_admin_task: asyncio.Task | None = None
+
+
+def _start_admin_channel() -> None:
+    """Serve the approver apps' admin calls over the relay (protocol/ADMIN.md), if paired through one."""
+    global _admin_task
+    from agent_auth.state import load_relay_config
+
+    relay = load_relay_config(ensure_home())
+    if not relay or _admin_task is not None:
+        return
+    from agent_auth.admin_api import admin_for
+    from agent_auth.admin_api.relay_transport import serve
+
+    _admin_task = asyncio.get_running_loop().create_task(
+        serve(admin_for(_broker()), relay["base_url"], relay["mailbox_id"], relay["broker_token"])
+    )
 
 
 @app.on_event("shutdown")
@@ -546,3 +566,46 @@ async def _enrol_enclave(page, origin: str, body: EnrolIn, holder) -> dict:
         "detail": f"passkey for {passkey.rp_id} created on {holder.name} and recorded as {origin} [{body.account}]",
         "enclave": holder.name,
     }
+
+
+# -- admin ops that need this process's browser state (protocol/ADMIN.md) -----
+
+from agent_auth.admin_api import AdminError, Scope, op  # noqa: E402
+
+_loop_for_admin: asyncio.AbstractEventLoop | None = None
+
+
+@app.on_event("startup")
+async def _remember_loop():
+    global _loop_for_admin
+    _loop_for_admin = asyncio.get_running_loop()
+
+
+@op("sessions.list", Scope.READ, summary="The agent's browser sessions on this computer")
+def _admin_sessions_list(broker, args: dict, ctx) -> dict:
+    data = _meta()
+    return {
+        "sessions": [
+            {
+                "name": n,
+                "url": row.get("url", ""),
+                "last_used": row.get("last_used", ""),
+                "open": n in live,
+                "signing_in": n in headed,
+            }
+            for n, row in data.items()
+        ]
+    }
+
+
+@op("sessions.revoke", Scope.WRITE, summary="Close an agent browser session and delete its sign-ins")
+def _admin_sessions_revoke(broker, args: dict, ctx) -> dict:
+    name = args.get("name")
+    if not isinstance(name, str) or name not in _meta():
+        raise AdminError("not_found", "no such session")
+    if _loop_for_admin is None:
+        raise AdminError("unavailable", "the daemon is not running")
+    # Handlers run off the event loop; closing a browser must happen on it.
+    asyncio.run_coroutine_threadsafe(revoke(name), _loop_for_admin).result(timeout=30)
+    broker.audit.append("session.revoked", session=name, by=ctx.device_id)
+    return {"revoked": name}

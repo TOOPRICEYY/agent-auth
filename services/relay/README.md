@@ -47,3 +47,7 @@ the device's, both issued when the mailbox is created.
 | `POST /v1/mailboxes/{id}/requests/{rid}/decision` | device | Post the signed decision. |
 | `GET /v1/mailboxes/{id}/requests/{rid}/decision?wait=25` | broker | Long-poll for it. 204 if none yet. |
 | `DELETE /v1/mailboxes/{id}/requests/{rid}` | broker | Withdraw a request. |
+| `POST /v1/mailboxes/{id}/admin` | device | Queue a signed admin call (protocol/ADMIN.md). |
+| `GET /v1/mailboxes/{id}/admin?wait=25` | broker | Long-poll for queued admin calls. 204 if none. |
+| `POST /v1/mailboxes/{id}/admin/{cid}/result` | broker | Post the sealed, signed result. |
+| `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device | Long-poll for it; delivered once. |

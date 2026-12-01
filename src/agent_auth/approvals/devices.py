@@ -64,6 +64,16 @@ class DeviceRegistry:
         self._save(devices)
         return device
 
+    def rename(self, device_id: str, name: str) -> Device | None:
+        from dataclasses import replace
+
+        devices = self._load()
+        if device_id not in devices:
+            return None
+        devices[device_id] = replace(devices[device_id], name=name)
+        self._save(devices)
+        return devices[device_id]
+
     def remove(self, device_id: str) -> bool:
         devices = self._load()
         if devices.pop(device_id, None) is None:

@@ -1,0 +1,83 @@
+# Admin API v1
+
+How an approver app (iPhone or Mac) sees and changes its broker: devices,
+grants, audit log, lockout, and (from the Mac thread) vault and policy. One
+envelope, one dispatcher (`agent_auth.admin_api.core.AdminAPI.dispatch`), any
+transport: the relay mailbox (phone and Mac) or the daemon's loopback route (Mac).
+
+## Envelope
+
+```
+SignedAdminCall  { call: AdminCall, sig }
+AdminCall        { v: 1, kind: "admin_call", id, broker_id, device_id, session?,
+                   issued_at, expires_at, reply_key, payload? | (op, args)? }
+SignedAdminResult{ result: AdminResult, sig }
+AdminResult      { v: 1, kind: "admin_result", call_id, broker_id, issued_at, box }
+```
+
+- Signing is the approval protocol's: ECDSA P-256/SHA-256, raw `r||s`,
+  base64url, over the canonical JSON of the inner object. **Absent optional
+  fields are left out**, never sent as null.
+- `payload` is `{op, args}` as canonical JSON, sealed (sealed.py) to the
+  broker's **transport key** with info
+  `{"purpose":"agent-auth/admin-call/v1","call_id":id}`. The relay sees neither
+  the op nor the site names in args.
+- `op`/`args` in the clear are accepted only for `session.open`, whose answer
+  carries the transport key (signed by the broker key the app pinned at pairing).
+- `box` is `{ok: true, data}` or `{ok: false, error: {code, message}}` as
+  canonical JSON, sealed to `reply_key` with info
+  `{"purpose":"agent-auth/admin-result/v1","call_id":id}`. Check the broker's
+  signature and that `call_id` is yours before opening it.
+- Secrets carried in (vault.put, vault.import) are sealed separately to the
+  transport key with info `{"purpose":"agent-auth/admin-secret/v1","call_id":id,"field":name}`.
+- `kind` is required and every model forbids extra fields, so an admin call
+  never parses as a decision or the other way round, although one key signs both.
+
+## Checks (in this order)
+
+broker_id is this broker; `|issued_at - now| <= 120 s`; not expired and
+`expires_at - issued_at <= 300 s`; device paired; signature by the session's
+read key (when `session` is set) or the device key; call id unused (kept until
+it would have expired, across restarts); op known; clear op only for
+session.open; a session may run only `read` ops; the op's device-kind rule.
+
+## Scopes
+
+- **write**: signed with the device key on that very call. The apps only sign
+  after Face ID / Touch ID. Audited as `admin.<op>` with the device id.
+- **read**: may be signed by a read session's key. `session.open {read_key, ttl_s}`
+  (device key, at most 15 minutes, 4 per device) delegates an ephemeral P-256
+  key that the app keeps in memory; reads are signed by it and use it as
+  `reply_key`. Unpairing a device ends its sessions. Sessions live in the
+  daemon's memory and end when it restarts.
+
+## Ops
+
+| Op | Scope | Args | Returns |
+|---|---|---|---|
+| `session.open` | read (device key) | `read_key`, `ttl_s` | `session`, `expires_at`, `transport_key`, `broker_id`, `ops_version` |
+| `session.close` | read | | |
+| `status.get` | read | | version, isolation, lockout, relay, counts, audit intact, `ops` |
+| `devices.list` | read | | `devices[]`: id, name, kind, paired_at, same_computer, holds_vault_keys, is_you |
+| `devices.rename` | write | `device_id`, `name` | |
+| `devices.unpair` | write | `device_id` | refuses the last device holding vault keys |
+| `grants.list` | read | | standing timed approvals |
+| `grants.revoke_all` | write | | count |
+| `sessions.list` | read | | the agent's browser sessions (daemon) |
+| `sessions.revoke` | write | `name` | closes it and deletes its sign-ins |
+| `audit.page` | read | `limit`, `before`, `event_prefix`, `origin` | entries newest first, each with `index` and `hash` |
+| `audit.verify` | read | | `intact`, `good_entries`, `head` |
+| `security.lockout` | write | `hours` (1 to 720) | refuses every sign-in until then and ends all grants; never shortens one |
+| `security.unlock` | write | | |
+| vault.*, policy.*, devices.pair_start, devices.grant_keys, chrome.status | | | Mac thread |
+
+## Relay transport
+
+| Method and path | Caller |
+|---|---|
+| `POST /v1/mailboxes/{id}/admin` `{envelope}` | device |
+| `GET /v1/mailboxes/{id}/admin?wait=25` | broker, returns `{calls: [{id, envelope}]}` |
+| `POST /v1/mailboxes/{id}/admin/{cid}/result` `{envelope}` | broker |
+| `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device, delivered once |
+
+A relay from before this channel answers 404; the app says "update the relay".

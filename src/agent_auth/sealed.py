@@ -106,3 +106,18 @@ def otp_info(request_id: str) -> bytes:
 def item_info(origin: str, account: str, item: str) -> bytes:
     """AAD for the item ciphertext itself, so items cannot be swapped between accounts."""
     return canonical_bytes({"purpose": "agent-auth/vault-item/v1", "origin": origin, "account": account, "item": item})
+
+
+def admin_call_info(call_id: str) -> bytes:
+    """Context for an admin call's {op, args}, sealed to the broker's transport key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-call/v1", "call_id": call_id})
+
+
+def admin_result_info(call_id: str) -> bytes:
+    """Context for an admin result, sealed to the call's reply key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-result/v1", "call_id": call_id})
+
+
+def admin_secret_info(call_id: str, field: str) -> bytes:
+    """Context for a secret an admin call carries in (vault.put, vault.import), sealed to the transport key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-secret/v1", "call_id": call_id, "field": field})
