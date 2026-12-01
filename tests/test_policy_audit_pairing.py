@@ -144,3 +144,20 @@ def test_pairing_offer_roundtrip_and_proof():
     assert not pairing.verify_proof(offer.secret, **{**fields, "public_key": "ATTACKER"}, given=good)
     assert not pairing.verify_proof(offer.secret, **{**fields, "enc_public_key": "ATTACKER"}, given=good)
     assert not pairing.verify_proof(pairing.new_secret(), **fields, given=good)
+
+
+def test_a_running_daemon_follows_relay_json_without_a_restart(tmp_path):
+    from agent_auth import state
+
+    home = tmp_path / "home"
+    home.mkdir()
+    broker = state.load_broker(home)
+    assert broker.approvals._channels == []  # not paired yet
+
+    state.save_relay_config(home, {"base_url": "https://r.example", "mailbox_id": "mbx_1", "broker_token": "rb_1"})
+    first = broker.approvals._channels
+    assert [c.name for c in first] == ["relay"] and first[0]._mailbox == "mbx_1"
+    assert broker.approvals._channels[0] is first[0]  # unchanged file, same connection
+
+    state.save_relay_config(home, {"base_url": "https://r.example", "mailbox_id": "mbx_22", "broker_token": "rb_2"})
+    assert broker.approvals._channels[0]._mailbox == "mbx_22"  # paired again against a new mailbox

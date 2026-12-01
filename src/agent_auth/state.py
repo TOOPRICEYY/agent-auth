@@ -69,6 +69,34 @@ def save_relay_config(home: Path, config: dict) -> None:
     _private(home / "relay.json", json.dumps(config, indent=2).encode())
 
 
+class _CurrentRelay:
+    """The relay channel for relay.json as it is now.
+
+    `agent-auth pair` writes that file while the daemon is running. Reading it
+    again when it changes means a newly paired phone is asked at the next
+    login, with no restart; in separate-user mode a restart would take sudo.
+    """
+
+    def __init__(self, home: Path):
+        self._path = home / "relay.json"
+        self._seen: tuple[int, int] | None = None
+        self._channels: list[ApprovalChannel] = []
+
+    def __call__(self) -> list[ApprovalChannel]:
+        try:
+            st = self._path.stat()
+            now = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            now = None
+        if now != self._seen:
+            self._seen = now
+            relay = load_relay_config(self._path.parent) if now else None
+            self._channels = (
+                [RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"])] if relay else []
+            )
+        return self._channels
+
+
 def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Broker:
     home = home or ensure_home()
     broker_id, key = load_identity(home)
@@ -77,10 +105,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
     policy = PolicyEngine.load(home / "policy.toml")
     vault = vault or LocalVault(home / "vault.json", devices, policy.may_approve)
 
-    channels: list[ApprovalChannel] = []
-    relay = load_relay_config(home)
-    if relay:
-        channels.append(RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]))
+    channels = _CurrentRelay(home)
 
     approvals = ApprovalService(
         broker_id=broker_id,

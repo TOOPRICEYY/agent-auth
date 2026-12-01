@@ -201,7 +201,7 @@ def pair(
             AuditLog(home / "audit.jsonl").append(
                 "device.paired", device=device.device_id, name=device.name, kind=device.kind, same_machine=local
             )
-            print(f"Paired with {device.name} ({device.device_id}, {device.kind}). Restart the daemon to pick it up.")
+            print(f"Paired with {device.name} ({device.device_id}, {device.kind}). The running daemon picks it up by itself.")
             if local:
                 print(
                     "This approver runs on this same computer. It can approve for your other computers.\n"

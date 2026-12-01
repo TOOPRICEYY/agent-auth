@@ -258,7 +258,8 @@ def test_the_broker_talks_to_the_relay_over_loopback(home, running_relay, monkey
     admin.pair(timeout_s=0)
     seen = []
     monkeypatch.setattr(state, "RelayChannel", lambda base, *a, **k: seen.append(base))
-    state.load_broker(home)
+    broker = state.load_broker(home)
+    broker.approvals._channels  # built when first needed, from relay.json as it is then
     assert seen == [f"http://127.0.0.1:{port}"]
 
 
