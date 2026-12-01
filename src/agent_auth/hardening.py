@@ -11,7 +11,9 @@ import ctypes
 import hmac
 import sys
 
-from agent_auth import PORT, daemon_token
+import re
+
+from agent_auth import PORT, admin_token, daemon_token
 
 _PR_SET_DUMPABLE = 4
 
@@ -45,17 +47,28 @@ def allowed_hosts() -> set[str]:
     return {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 
-def check_request(host: str | None, authorization: str | None) -> str | None:
+# Calls that change what the broker holds rather than use it. The agent's
+# token is not enough for these.
+_ADMIN = [("POST", re.compile(r"^/sessions/[^/]+/passkey$"))]
+
+
+def needs_admin(method: str, path: str) -> bool:
+    return any(method.upper() == m and pattern.match(path) for m, pattern in _ADMIN)
+
+
+def check_request(host: str | None, authorization: str | None, *, admin: bool = False) -> str | None:
     """Return None if the request may proceed, else a reason.
 
     Host check: defeats DNS rebinding, where a web page's own domain is
     re-pointed at 127.0.0.1 so the browser treats our API as same-origin. Such
     a request arrives with the attacker's hostname in Host.
-    Token check: defeats every other local caller that is not you.
+    Token check: defeats every other local caller that is not you. An admin
+    call needs the admin token; the agent's token does not open it.
     """
     if (host or "").lower() not in allowed_hosts():
         return "unexpected Host header"
     given = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
-    if not hmac.compare_digest(given.encode(), daemon_token().encode()):
-        return "missing or wrong daemon token"
+    expected = admin_token() if admin else daemon_token()
+    if not hmac.compare_digest(given.encode(), expected.encode()):
+        return "this call needs the administrator token" if admin else "missing or wrong daemon token"
     return None

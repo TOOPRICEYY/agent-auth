@@ -1,6 +1,6 @@
 import { RelayClient } from "@/relay/client";
 import type { Pairing } from "@/storage/pairingStore";
-import type { SignedRequest, SignedTransferRequest } from "@/protocol/types";
+import type { SignedHandoffRequest, SignedRequest, SignedTransferRequest } from "@/protocol/types";
 
 import { classify } from "./classify";
 
@@ -13,6 +13,7 @@ export interface Entry<T> {
 export interface Inbox {
   requests: Entry<SignedRequest>[];
   transfers: Entry<SignedTransferRequest>[];
+  handoffs: Entry<SignedHandoffRequest>[];
   /** Requests a relay offered that failed verification. Shown as a count, never as content. */
   dropped: number;
   /** Paired computers whose relay could not be reached. */
@@ -29,7 +30,7 @@ export const relayFor = (pairing: Pairing): RelayClient =>
  * speak for another.
  */
 export async function fetchInbox(pairings: Pairing[]): Promise<Inbox> {
-  const inbox: Inbox = { requests: [], transfers: [], dropped: 0, unreachable: 0 };
+  const inbox: Inbox = { requests: [], transfers: [], handoffs: [], dropped: 0, unreachable: 0 };
   const now = Math.floor(Date.now() / 1000);
   await Promise.all(
     pairings.map(async (pairing) => {
@@ -45,6 +46,7 @@ export async function fetchInbox(pairings: Pairing[]): Promise<Inbox> {
         const result = classify(item.envelope, broker, pairing.deviceId, now);
         if (result.kind === "approval") inbox.requests.push({ pairing, signed: result.signed });
         else if (result.kind === "transfer") inbox.transfers.push({ pairing, signed: result.signed });
+        else if (result.kind === "handoff") inbox.handoffs.push({ pairing, signed: result.signed });
         else if (result.kind === "dropped") inbox.dropped += 1;
       }
     }),

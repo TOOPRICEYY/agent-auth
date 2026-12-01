@@ -23,15 +23,17 @@ def _err(e: httpx.HTTPStatusError) -> str:
 
 
 @mcp.tool()
-def sign_in(name: str, url: str) -> str:
-    """Open a browser window for the user to sign in to `url`. `name` labels the
-    session, which keeps its own browser profile, separate from the browser the
-    user normally uses, so they sign in here once and it stays signed in.
-    After the signed-in page is visible, call complete_sign_in.
-    Never ask for a password.
+def sign_in(name: str, url: str, reason: str = "") -> str:
+    """Let the user sign in to `url` by hand. `name` labels the session, which
+    keeps its own browser profile, separate from the browser the user normally
+    uses, so they sign in here once and it stays signed in. Usually this opens
+    a window; when the broker runs as its own user, it sends the page to the
+    user's approver app instead, and `reason` (one sentence: what you need the
+    login for) is shown there. After the user says they are signed in, call
+    complete_sign_in. Never ask for a password.
     """
     try:
-        r = http.post(f"/sessions/{name}/sign-in", json={"url": url})
+        r = http.post(f"/sessions/{name}/sign-in", json={"url": url, "reason": reason, "client": "mcp"})
         r.raise_for_status()
         return r.json()["message"]
     except httpx.HTTPStatusError as e:
