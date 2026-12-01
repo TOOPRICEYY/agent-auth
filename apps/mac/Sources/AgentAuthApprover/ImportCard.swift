@@ -141,6 +141,7 @@ struct ImportCard: View {
     @State private var password = ""
     @State private var confirming = false
     @State private var confirmingDelete = false
+    @State private var filter = ""
 
     var body: some View {
         Card(title: "Import from a password manager") {
@@ -158,7 +159,12 @@ struct ImportCard: View {
                 if importer.stage != .idle || !importer.fileName.isEmpty {
                     Button("Start over") { importer.reset() }.disabled(importer.busy)
                 }
-                if importer.busy { ProgressView().controlSize(.small) }
+                if importer.busy {
+                    ProgressView().controlSize(.small)
+                    if case .preview = importer.stage {
+                        Text(verbatim: "Importing \(importer.chosen.count) site(s)…").font(.callout).foregroundColor(.secondary)
+                    }
+                }
                 Spacer()
             }
 
@@ -197,19 +203,7 @@ struct ImportCard: View {
         if preview.sites.isEmpty {
             Text("Nothing in this file can be imported.").foregroundColor(.secondary)
         }
-        ForEach(preview.sites) { site in
-            Toggle(isOn: Binding(
-                get: { importer.chosen.contains(site.origin) },
-                set: { on in
-                    if on { importer.chosen.insert(site.origin) } else { importer.chosen.remove(site.origin) }
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: site.origin)
-                    Text(verbatim: Self.summary(site)).font(.caption).foregroundColor(.secondary)
-                }
-            }
-        }
+        if !preview.sites.isEmpty { sitePicker(preview.sites) }
         if !preview.skipped.isEmpty {
             DisclosureGroup("Not importable (\(preview.skipped.reduce(0) { $0 + $1.origins.count }))") {
                 ForEach(preview.skipped, id: \.reason) { skip in
@@ -240,7 +234,7 @@ struct ImportCard: View {
                 Button("Import with Touch ID") { Task { await importer.importChosen(control) } }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(importer.chosen.sorted().joined(separator: "\n"))
+                Text(verbatim: Self.listed(importer.chosen.sorted()))
             }
     }
 
@@ -272,6 +266,57 @@ struct ImportCard: View {
                     Text("It is not moved to the Trash. This cannot be undone.")
                 }
         }
+    }
+
+    /// Hundreds of sites: a lazy, scrolling list with a filter and bulk selection,
+    /// so a large export (one had 673 sites) stays quick to show and to pick from.
+    @ViewBuilder
+    private func sitePicker(_ sites: [LocalImport.Site]) -> some View {
+        let shown = Self.matching(sites, filter)
+        HStack {
+            TextField("Filter sites", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+            Button(filter.isEmpty ? "Select all" : "Select \(shown.count) shown") {
+                importer.chosen.formUnion(shown.map(\.origin))
+            }
+            .disabled(importer.busy)
+            Button(filter.isEmpty ? "Select none" : "Unselect shown") {
+                if filter.isEmpty { importer.chosen.removeAll() } else { importer.chosen.subtract(shown.map(\.origin)) }
+            }
+            .disabled(importer.busy)
+            Spacer()
+            Text(verbatim: "\(importer.chosen.count) of \(sites.count) selected").font(.callout).foregroundColor(.secondary)
+        }
+        List(shown) { site in
+            Toggle(isOn: Binding(
+                get: { importer.chosen.contains(site.origin) },
+                set: { on in
+                    if on { importer.chosen.insert(site.origin) } else { importer.chosen.remove(site.origin) }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: site.origin)
+                    Text(verbatim: Self.summary(site)).font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .disabled(importer.busy)
+        }
+        .frame(height: min(CGFloat(max(shown.count, 1)) * 44 + 8, 360))
+        .listStyle(.bordered(alternatesRowBackgrounds: true))
+        if shown.isEmpty {
+            Text(verbatim: "No site matches “\(filter)”.").font(.callout).foregroundColor(.secondary)
+        }
+    }
+
+    /// Sites whose address contains the filter (case-insensitive). All of them for an empty filter.
+    static func matching(_ sites: [LocalImport.Site], _ filter: String) -> [LocalImport.Site] {
+        let needle = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        return needle.isEmpty ? sites : sites.filter { $0.origin.lowercased().contains(needle) }
+    }
+
+    /// The confirmation's list: a dialog cannot show hundreds of lines.
+    static func listed(_ origins: [String], limit: Int = 12) -> String {
+        let head = origins.prefix(limit).joined(separator: "\n")
+        return origins.count > limit ? head + "\nand \(origins.count - limit) more" : head
     }
 
     static func summary(_ site: LocalImport.Site) -> String {

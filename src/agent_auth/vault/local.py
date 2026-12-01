@@ -44,6 +44,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -184,6 +185,7 @@ class LocalVault:
         self._path = path
         self._devices = devices
         self._may_approve = may_approve or (lambda device, origin: True)
+        self._held = threading.local()  # this thread's open batch(), if any
 
     def eligible(self, device_id: str, origin: str) -> bool:
         device = self._devices.get(device_id)
@@ -200,8 +202,31 @@ class LocalVault:
         return data
 
     @contextmanager
+    def batch(self):
+        """Many changes, one write: every edit inside goes to one copy, saved once at the end.
+
+        All or nothing: an exception inside saves none of them. Holds the vault's
+        lock throughout, so keep it to work that is only vault writes (an import).
+        Without it, each item rewrites and fsyncs the whole file, and a thousand
+        items take minutes on a Mac.
+        """
+        if getattr(self._held, "data", None) is not None:
+            yield  # already inside one
+            return
+        with self._edit() as data:
+            self._held.data = data
+            try:
+                yield
+            finally:
+                self._held.data = None
+
+    @contextmanager
     def _edit(self):
         """Read-modify-write under a lock, replacing the file atomically."""
+        held = getattr(self._held, "data", None)
+        if held is not None:
+            yield held  # inside batch(): saved when it ends
+            return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         lock = os.open(self._path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
         try:
