@@ -61,6 +61,10 @@ def main(argv: list[str] | None = None) -> None:
         "--kind", action="append", choices=["password", "totp", "passkey"], default=None, help="import only these kinds"
     )
     vimp.add_argument("--dry-run", action="store_true", help="only show what the file contains (origins only)")
+    vimp.add_argument("--json", action="store_true", help="print one JSON object instead of text (for the Mac app)")
+    vimp.add_argument("--parse-only", action="store_true", help="preview without reading the vault (for the Mac app)")
+    vimp.add_argument("--password-stdin", action="store_true", help="first line of stdin is the export's password")
+    vimp.add_argument("--yes", action="store_true", help="skip the typed confirmation (the Mac app confirms instead)")
 
     pk = sub.add_parser("passkey", help="give the agent its own passkey for a site")
     pksub = pk.add_subparsers(dest="passkey_cmd", required=True)
@@ -157,6 +161,10 @@ def main(argv: list[str] | None = None) -> None:
                         replace=args.replace,
                         kinds=args.kind,
                         dry_run=args.dry_run,
+                        as_json=args.json,
+                        parse_only=args.parse_only,
+                        yes=args.yes,
+                        password_stdin=args.password_stdin,
                     )
                 )
             if args.vault_cmd == "list":

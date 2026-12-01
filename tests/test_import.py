@@ -397,3 +397,47 @@ def test_cxf_totp_only_items_keep_their_usernames():
         {"id": "a", "items": [item("alice", SEED), item("bob", "KRSXG5CTMVRXEZLU")]}]}
     parsed = parse(json.dumps(doc).encode())
     assert sorted(e.label for e in parsed.entries) == ["alice", "bob"] and not parsed.skipped
+
+
+# -- what the Mac app uses --------------------------------------------------------
+
+
+def _stdin(monkeypatch, data: bytes):
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data)))
+
+
+def test_parse_only_json_preview_touches_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(agent_auth, "HOME", tmp_path / "never-created")
+    assert admin.vault_import(_write(tmp_path, CHROME), as_json=True, parse_only=True, ask=answers()) == 0
+    out = capsys.readouterr().out
+    result = json.loads(out)
+    assert result["imported"] is None and result["preview"]["format"] == "Chrome/Edge CSV"
+    sites = {s["origin"]: s for s in result["preview"]["sites"]}
+    assert set(sites) == {"https://github.com", "https://gitlab.com"}
+    assert sites["https://github.com"]["passwords"] == 1 and sites["https://github.com"]["already_stored"] is None
+    assert not (tmp_path / "never-created").exists()
+    for secret in (PW1, PW2, "gabriel", "bank-pw-1"):
+        assert secret not in out
+
+
+def test_password_protected_export_over_stdin(tmp_path, monkeypatch, capsys):
+    header = {"encrypted": True, "passwordProtected": True, "salt": "c2FsdA==", "kdfType": 0, "kdfIterations": 600000}
+    enc, mac = bitwarden_keys(header, "pw line")
+    doc = dict(header, encKeyValidation_DO_NOT_EDIT=_bw_encrypt(enc, mac, b"x"),
+               data=_bw_encrypt(enc, mac, json.dumps(bitwarden_doc()).encode()))
+    raw = json.dumps(doc).encode()
+    _stdin(monkeypatch, raw)
+    assert admin.vault_import("-", as_json=True, parse_only=True, ask=answers()) == 3
+    assert json.loads(capsys.readouterr().out)["needs_password"] is True
+    _stdin(monkeypatch, b"pw line\n" + raw)
+    assert admin.vault_import("-", as_json=True, parse_only=True, password_stdin=True, ask=answers()) == 0
+    assert [s["origin"] for s in json.loads(capsys.readouterr().out)["preview"]["sites"]] == ["https://github.com"]
+
+
+def test_json_import_with_app_confirmation(home, tmp_path, monkeypatch, capsys):
+    _stdin(monkeypatch, CHROME.encode())
+    assert admin.vault_import("-", as_json=True, yes=True, sites=["https://gitlab.com"], ask=answers()) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["imported"] == {"passwords": 1, "totps": 0, "passkeys": 0, "already_stored": 0, "sites": ["https://gitlab.com"]}
+    vault = LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"))
+    assert [a.origin for a in vault.accounts()] == ["https://gitlab.com"]

@@ -54,6 +54,10 @@ class ExportError(ValueError):
     """The file could not be read as an export. The message never contains file content."""
 
 
+class NeedsPassword(ExportError):
+    """The export is password-protected and no password was given."""
+
+
 @dataclass
 class Entry:
     """One account to import: everything the file holds for one origin and one username."""
@@ -574,7 +578,11 @@ def parse(data: bytes, fmt: str = "auto", ask_password: Callable[[], str] | None
     """Parse an export held in memory. `ask_password` is called only for a password-protected file."""
     if len(data) > MAX_BYTES:
         raise ExportError("the file is larger than any password export should be")
-    ask = ask_password or (lambda: (_ for _ in ()).throw(ExportError("this export is password-protected")))
+    def ask() -> str:
+        if ask_password is None:
+            raise NeedsPassword("this export is password-protected; its password is needed")
+        return ask_password()
+
     if fmt not in FORMATS:
         raise ExportError(f"unknown format {fmt!r}")
 
