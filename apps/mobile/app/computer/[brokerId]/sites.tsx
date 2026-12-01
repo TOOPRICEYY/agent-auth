@@ -44,6 +44,15 @@ export default function Sites() {
     });
   }
 
+  /** The Chrome extension sends people here when a site has filling off ("Filling is off for …"). */
+  function allowFilling() {
+    Alert.prompt("Allow filling in Chrome", "The address the extension named, e.g. https://signin.costco.com", async (typed) => {
+      const origin = typed?.trim();
+      if (!origin) return;
+      await change(origin.includes("://") ? origin : `https://${origin}`, { fill_in_browser: true }, "Allow filling in Chrome");
+    });
+  }
+
   async function unblock(origin: string) {
     if (await act(`Unblock ${origin}`, "policy.block_remove", { origin })) setUndo(origin);
   }
@@ -75,6 +84,7 @@ export default function Sites() {
       <LinkText onPress={block}>Add a site…</LinkText>
 
       <Heading>Site rules</Heading>
+      <LinkText onPress={allowFilling}>Allow filling on a site…</LinkText>
       {policy.data ? (
         <Row title="Every other site" detail={summary(policy.data.default.effective)} />
       ) : null}
