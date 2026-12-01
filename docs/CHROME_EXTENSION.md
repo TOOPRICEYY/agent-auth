@@ -139,3 +139,11 @@ storage or logged.
 `agent-auth chrome install` writes two files: a host manifest in the
 browser's `NativeMessagingHosts` folder, naming the one extension allowed to
 connect, and a launcher at `~/.agent-auth/chrome-native-host`.
+
+## Testing it
+
+`tests/test_extension_e2e.py` drives a real browser with the extension, the
+native host, the daemon, a relay and a stand-in phone. It needs Chromium or
+Chrome for Testing: Google's own build of Chrome (137 and later) ignores the
+`--load-extension` switch, so the test skips there and says why. In Google
+Chrome the extension is tested by hand: **Load unpacked**, as above.

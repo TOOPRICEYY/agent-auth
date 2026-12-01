@@ -40,7 +40,29 @@ from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
 from agent_auth.vault.local import LocalVault  # noqa: E402
 
 CHROMIUM = chromium_path()
-pytestmark = [pytest.mark.browser, pytest.mark.skipif(CHROMIUM is None, reason="no Chromium to run")]
+
+
+def _why_not() -> str | None:
+    """Why this browser cannot run the test, or None if it can."""
+    if CHROMIUM is None:
+        return "no Chromium to run"
+    try:
+        version = subprocess.run([CHROMIUM, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None  # let the launch say what is wrong
+    # Google's own build of Chrome (137 and later) ignores --load-extension:
+    # an extension gets in only through the store or a person clicking
+    # "Load unpacked". Chromium and Chrome for Testing still take the flag.
+    if version.startswith("Google Chrome") and "for Testing" not in version:
+        return (
+            f"{version} ignores --load-extension, so a test cannot put the extension in. "
+            "Run this with Chromium or Chrome for Testing; in Google Chrome, load it by hand (docs/CHROME_EXTENSION.md)."
+        )
+    return None
+
+
+_SKIP = _why_not()
+pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 EXT_ID = native_host.EXTENSION_ID
 EXT = f"chrome-extension://{EXT_ID}"
 
@@ -216,19 +238,37 @@ class Rig:
         return signed
 
     def close(self):
-        for step in (self.context.close, self._pw.stop, self._daemon.terminate, self.site.close):
+        """Stop whatever was started. Safe on a rig whose setup failed half way."""
+
+        def has(name):
+            return getattr(self, name, None)
+
+        steps = [
+            lambda: has("context") and self.context.close(),
+            # Playwright's sync API keeps an event loop running on this thread
+            # until it is stopped. Left running, every later test that needs a
+            # loop of its own (async tests, other browser tests) fails.
+            lambda: has("_pw") and self._pw.stop(),
+            lambda: has("_daemon") and (self._daemon.terminate(), self._daemon.wait(timeout=10)),
+            lambda: has("site") and self.site.close(),
+            lambda: has("_relay") and setattr(self._relay, "should_exit", True),
+            lambda: has("daemon_log") and self.daemon_log.close(),
+        ]
+        for step in steps:
             try:
                 step()
             except Exception:
                 pass
-        self._daemon.wait(timeout=10)
-        self._relay.should_exit = True
-        self.daemon_log.close()
 
 
 @pytest.fixture(scope="module")
 def rig(tmp_path_factory):
-    r = Rig(tmp_path_factory.mktemp("extension"))
+    r = Rig.__new__(Rig)
+    try:
+        r.__init__(tmp_path_factory.mktemp("extension"))
+    except BaseException:
+        r.close()  # a browser that would not start must not take the rest of the run with it
+        raise
     yield r
     r.close()
 
