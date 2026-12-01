@@ -427,6 +427,7 @@ sites you sign in to is itself sensitive.
 | Daemon token, Host check, memory hardening | Implemented, tested (memory hardening is Linux only) |
 | Mobile app | Screens and logic written, type-checks, pure logic unit-tested. An iOS build is in internal TestFlight testing; no public build. Keys are software keys in the platform keychain behind a biometric, not yet hardware-backed |
 | Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
+| Hand-off streamed to the phone app (separate-user mode) | Broker, relay and phone app written; broker side tested against a real page, crypto tested across both languages. **Phone screen not yet run on a device**; Mac app does not show hand-offs |
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
 | Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings). On a real Mac mini: builds clean, 19 tests pass, the Secure Enclave self-test passes (password prompt; that Mac has no Touch ID), and a Developer ID, hardened-runtime, sandboxed build works. **Pairing and approving on a device not yet tried** |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |

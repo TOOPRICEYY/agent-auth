@@ -22,6 +22,12 @@ from pathlib import Path
 MAX_PENDING = 10
 # Large enough for a key transfer, which carries one sealed key per vault item.
 MAX_ENVELOPE_BYTES = 512 * 1024
+# Hand-off streams (src/agent_auth/handoff.py). The relay sees only ciphertext.
+MAX_STREAMS = 2
+MAX_STREAM_S = 15 * 60
+MAX_FRAME_BYTES = 1024 * 1024
+MAX_INPUT_BYTES = 4096
+MAX_QUEUED_INPUT = 64
 
 
 def _hash(token: str) -> str:
@@ -38,6 +44,20 @@ class PendingRequest:
 
 
 @dataclass
+class Stream:
+    """One hand-off. Down holds only the latest picture: an old one is worth
+    nothing once a newer exists, so a slow phone skips frames rather than
+    queueing them. Up is a short queue, because no tap or keystroke may be lost."""
+
+    id: str
+    expires_at: float
+    down: tuple[int, str] | None = None
+    down_changed: asyncio.Event = field(default_factory=asyncio.Event)
+    up: list[tuple[int, str]] = field(default_factory=list)
+    up_changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass
 class Mailbox:
     id: str
     broker_hash: str
@@ -47,6 +67,7 @@ class Mailbox:
     requests: dict[str, PendingRequest] = field(default_factory=dict)
     pairing: dict | None = None
     paired: asyncio.Event = field(default_factory=asyncio.Event)
+    streams: dict[str, Stream] = field(default_factory=dict)
 
     def role(self, token: str) -> str | None:
         h = _hash(token)
@@ -60,6 +81,8 @@ class Mailbox:
         now = time.time()
         for rid in [rid for rid, r in self.requests.items() if r.expires_at + 60 < now]:
             del self.requests[rid]
+        for sid in [sid for sid, st in self.streams.items() if st.expires_at < now]:
+            del self.streams[sid]
 
     def pending(self) -> list[PendingRequest]:
         self.sweep()

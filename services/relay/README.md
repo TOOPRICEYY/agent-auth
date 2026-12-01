@@ -85,3 +85,14 @@ the device's, both issued when the mailbox is created.
 | `POST /v1/mailboxes/{id}/requests/{rid}/decision` | device | Post the signed decision. |
 | `GET /v1/mailboxes/{id}/requests/{rid}/decision?wait=25` | broker | Long-poll for it. 204 if none yet. |
 | `DELETE /v1/mailboxes/{id}/requests/{rid}` | broker | Withdraw a request. |
+| `PUT /v1/mailboxes/{id}/streams/{sid}` | broker | Open a hand-off stream: `{expires_at}` (at most 15 minutes, 2 per mailbox). |
+| `POST /v1/mailboxes/{id}/streams/{sid}/down` | broker | Replace the latest picture: `{seq, data}`, up to 1 MB. |
+| `GET /v1/mailboxes/{id}/streams/{sid}/down?after=n&wait=20` | device | Long-poll for a picture newer than `n`. 404 once the stream is closed. |
+| `POST /v1/mailboxes/{id}/streams/{sid}/up` | device | Queue one input message: `{seq, data}`, up to 4 KB, 64 queued. |
+| `GET /v1/mailboxes/{id}/streams/{sid}/up?wait=25` | broker | Take every queued input message. |
+| `DELETE /v1/mailboxes/{id}/streams/{sid}` | broker | Close the stream. |
+
+Stream `data` is ciphertext the relay cannot read: both ends derive the keys
+from one-time keys exchanged in a signed hand-off request and decision (see
+`src/agent_auth/handoff.py`). The relay keeps only the newest picture, so a
+slow phone skips frames instead of falling behind.

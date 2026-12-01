@@ -1,5 +1,5 @@
 import type { PairingDevice } from "@/pairing/offer";
-import type { PendingEnvelope, SignedDecision, SignedTransferDecision } from "@/protocol/types";
+import type { PendingEnvelope, SignedDecision, SignedHandoffDecision, SignedTransferDecision } from "@/protocol/types";
 
 /** The phone's side of the relay API (services/relay/README.md). */
 export class RelayClient {
@@ -9,13 +9,13 @@ export class RelayClient {
     private readonly deviceToken: string,
   ) {}
 
-  private async call(method: string, path: string, body?: unknown): Promise<Response> {
+  private async call(method: string, path: string, body?: unknown, allow404 = false): Promise<Response> {
     const response = await fetch(`${this.baseUrl.replace(/\/$/, "")}/v1/mailboxes/${this.mailbox}${path}`, {
       method,
       headers: { Authorization: `Bearer ${this.deviceToken}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`relay answered ${response.status}`);
+    if (!response.ok && !(allow404 && response.status === 404)) throw new Error(`relay answered ${response.status}`);
     return response;
   }
 
@@ -32,7 +32,22 @@ export class RelayClient {
     return ((await response.json()) as { requests: PendingEnvelope[] }).requests;
   }
 
-  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision): Promise<void> {
+  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedHandoffDecision): Promise<void> {
     await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
+  }
+
+  /**
+   * The newest picture after `after`, null if none yet, or "ended" once the
+   * computer has closed the stream. Holds the request open up to `waitS`.
+   */
+  async streamDown(streamId: string, after: number, waitS = 20): Promise<{ seq: number; data: string } | null | "ended"> {
+    const r = await this.call("GET", `/streams/${encodeURIComponent(streamId)}/down?after=${after}&wait=${waitS}`, undefined, true);
+    if (r.status === 404) return "ended";
+    if (r.status === 204) return null;
+    return (await r.json()) as { seq: number; data: string };
+  }
+
+  async streamUp(streamId: string, message: { seq: number; data: string }): Promise<void> {
+    await this.call("POST", `/streams/${encodeURIComponent(streamId)}/up`, message);
   }
 }

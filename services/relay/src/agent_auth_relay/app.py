@@ -15,7 +15,19 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from agent_auth_relay import push
-from agent_auth_relay.store import MAX_ENVELOPE_BYTES, MAX_PENDING, Mailbox, PendingRequest, Store
+from agent_auth_relay.store import (
+    MAX_ENVELOPE_BYTES,
+    MAX_FRAME_BYTES,
+    MAX_INPUT_BYTES,
+    MAX_PENDING,
+    MAX_QUEUED_INPUT,
+    MAX_STREAM_S,
+    MAX_STREAMS,
+    Mailbox,
+    PendingRequest,
+    Store,
+    Stream,
+)
 
 log = logging.getLogger("agent_auth_relay")
 MAX_WAIT_S = 30
@@ -44,6 +56,15 @@ class RequestIn(BaseModel):
 
 class DecisionIn(BaseModel):
     envelope: dict
+
+
+class StreamIn(BaseModel):
+    expires_at: int
+
+
+class StreamMessage(BaseModel):
+    seq: int = Field(ge=1)
+    data: str
 
 
 # Tailscale's address ranges. Its WireGuard tunnel encrypts traffic to these
@@ -216,6 +237,81 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         if req.decision is None:
             return Response(status_code=204)
         return {"envelope": req.decision}
+
+    # -- hand-off streams: opaque, end-to-end encrypted, short-lived ---------
+
+    def stream_of(box: Mailbox, stream_id: str) -> Stream:
+        box.sweep()
+        stream = box.streams.get(stream_id)
+        if stream is None:
+            raise HTTPException(404, "no such stream")
+        return stream
+
+    async def wait_for(event: asyncio.Event, wait: int) -> None:
+        if wait > 0:
+            try:
+                await asyncio.wait_for(event.wait(), timeout=min(wait, MAX_WAIT_S))
+            except asyncio.TimeoutError:
+                pass
+
+    @app.put("/v1/mailboxes/{mailbox_id}/streams/{stream_id}", status_code=204)
+    async def open_stream(stream_id: str, body: StreamIn, box: Mailbox = Depends(box_as("broker"))):
+        box.sweep()
+        if len(stream_id) > 64:
+            raise HTTPException(400, "stream id too long")
+        if stream_id not in box.streams and len(box.streams) >= MAX_STREAMS:
+            raise HTTPException(429, "too many streams")
+        box.streams[stream_id] = Stream(stream_id, min(body.expires_at, time.time() + MAX_STREAM_S))
+        return Response(status_code=204)
+
+    @app.delete("/v1/mailboxes/{mailbox_id}/streams/{stream_id}", status_code=204)
+    async def close_stream(stream_id: str, box: Mailbox = Depends(box_as("broker"))):
+        stream = box.streams.pop(stream_id, None)
+        if stream:  # wake anyone waiting, so they see it is gone
+            stream.down_changed.set()
+            stream.up_changed.set()
+        return Response(status_code=204)
+
+    @app.post("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/down", status_code=202)
+    async def post_down(stream_id: str, body: StreamMessage, box: Mailbox = Depends(box_as("broker"))):
+        if len(body.data) > MAX_FRAME_BYTES:
+            raise HTTPException(413, "frame too large")
+        stream = stream_of(box, stream_id)
+        stream.down = (body.seq, body.data)
+        stream.down_changed.set()
+        stream.down_changed = asyncio.Event()
+        return {"ok": True}
+
+    @app.get("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/down")
+    async def get_down(stream_id: str, after: int = 0, wait: int = 0, box: Mailbox = Depends(box_as("device"))):
+        stream = stream_of(box, stream_id)
+        if stream.down is None or stream.down[0] <= after:
+            await wait_for(stream.down_changed, wait)
+            stream = stream_of(box, stream_id)
+        if stream.down is None or stream.down[0] <= after:
+            return Response(status_code=204)
+        return {"seq": stream.down[0], "data": stream.down[1]}
+
+    @app.post("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/up", status_code=202)
+    async def post_up(stream_id: str, body: StreamMessage, box: Mailbox = Depends(box_as("device"))):
+        if len(body.data) > MAX_INPUT_BYTES:
+            raise HTTPException(413, "input too large")
+        stream = stream_of(box, stream_id)
+        if len(stream.up) >= MAX_QUEUED_INPUT:
+            raise HTTPException(429, "too much input queued")
+        stream.up.append((body.seq, body.data))
+        stream.up_changed.set()
+        stream.up_changed = asyncio.Event()
+        return {"ok": True}
+
+    @app.get("/v1/mailboxes/{mailbox_id}/streams/{stream_id}/up")
+    async def get_up(stream_id: str, wait: int = 0, box: Mailbox = Depends(box_as("broker"))):
+        stream = stream_of(box, stream_id)
+        if not stream.up:
+            await wait_for(stream.up_changed, wait)
+            stream = stream_of(box, stream_id)
+        messages, stream.up = stream.up, []  # delivered once
+        return {"messages": [{"seq": q, "data": d} for q, d in messages]}
 
     return app
 
