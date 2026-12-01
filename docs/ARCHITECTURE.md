@@ -224,6 +224,13 @@ because it holds copies of credentials you can enter again. The file is not
 signed, so someone who can write to it can delete entries or plant their own
 (they cannot read yours).
 
+Imports (`agent-auth vault import`) go through the same path: each login
+from a browser or password-manager export becomes ordinary items, each with
+its own key sealed to the approvers its site accepts. Deduplication happens
+without reading the vault, which the computer cannot do: by origin, account
+and kind for passwords and seeds, and by credential id (kept in clear item
+metadata) for passkeys. Parsers live in `src/agent_auth/vault/importers.py`.
+
 The file keeps items immutable and remembers deletions, so two copies merge
 without conflicts. Sync between machines is built on that.
 

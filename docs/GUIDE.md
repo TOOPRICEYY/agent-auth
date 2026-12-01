@@ -181,6 +181,96 @@ your phone's approval. If you would rather keep the seed only in your own
 authenticator app, do not use `--totp`; the login stops at the code prompt and
 hands the window to you.
 
+## Import from a password manager
+
+Bring logins over from an export instead of typing them one by one:
+
+```bash
+agent-auth vault import ~/Downloads/passwords.csv                       # preview: sites only, imports nothing
+agent-auth vault import ~/Downloads/passwords.csv --site github.com --site gitlab.com
+agent-auth vault import ~/Downloads/passwords.csv --choose              # asked site by site
+agent-auth vault import bitwarden.json --sites-from sites.txt           # one origin per line, # comments allowed
+```
+
+What it reads (detected from the content, not the file name):
+
+| Source | How to export | Passwords | Authenticator seeds | Passkeys |
+|---|---|---|---|---|
+| Chrome, Edge, Brave, Opera | Password manager, Settings, Export passwords (CSV) | yes | no | **no**: not in the export |
+| Firefox | about:logins, ..., Export logins (CSV) | yes | no | **no**: Firefox stores none |
+| Apple Passwords / Safari / iCloud Keychain | Passwords app, File, Export All Passwords to File (CSV) | yes | yes (`OTPAuth` column) | **no**: Apple only hands passkeys to another app through Credential Exchange, never to a file |
+| 1Password | File, Export, 1PUX (or CSV) | yes | yes | **no**: left out of 1PUX and CSV |
+| Bitwarden | Tools, Export vault, `.json` (choose *Password protected*) or `.zip` | yes | yes | **yes**: `fido2Credentials`, with the private key |
+| Bitwarden | Export vault, `.csv` | yes | yes | no |
+| Any tool writing a FIDO Credential Exchange Format (CXF) JSON document | | yes | yes | **yes** |
+
+So the only file route for passkeys today is Bitwarden's JSON or ZIP export.
+Apple passkeys can get there by moving them into Bitwarden with Credential
+Exchange on iOS/macOS 26, then exporting from Bitwarden. Only P-256 (ES256)
+passkeys are accepted, because that is what Chrome's virtual authenticator
+can load; others are listed as not importable.
+
+How it behaves, and why:
+
+- **Nothing is imported until you name the sites.** A bare run is a preview
+  that lists origins and what each has (password, seed, passkeys, already
+  stored), never usernames or secrets. An export usually holds hundreds of
+  sites; importing a site makes it available to the agent, so each one is
+  your explicit choice. After selection you type `import` at the terminal to
+  confirm, so a process without your terminal cannot import on its own.
+- **Each item is stored exactly as `vault add` stores it:** its own key,
+  sealed to the approvers that site's policy accepts. The account label is the
+  username from the export (or `default`), and the phone shows it.
+- **Linked computers get the imports on the next sync,** which runs at the end
+  of the import. Run it on whichever linked computer has the file.
+- **Existing entries are kept.** A password or seed already stored for the
+  same site and username is skipped; `--replace` overwrites it. A passkey
+  already stored (same credential id) is skipped, but its counter is raised if
+  the export's is higher. `--kind password|totp|passkey` (repeatable) limits
+  what is imported.
+- **The file is not trusted to be tidy.** Identical duplicates merge. Two
+  different passwords (or keys) for the same site and username are a conflict:
+  neither is imported and the site is listed, so you can add the right one by
+  hand. App logins (`android://`), browser-internal entries and non-HTTPS
+  sites are skipped and listed with the reason.
+- **Passkey counters are kept** as exported (CXF has none, so 0). See the
+  caveat below.
+- **Password-protected Bitwarden exports are opened in memory.** You are asked
+  for the export password at a hidden prompt; PBKDF2 and Argon2id exports are
+  supported. Prefer this: the file on disk stays encrypted. Exports locked to
+  your Bitwarden account cannot be read by anything but Bitwarden.
+
+Handling the export file, which holds every password in plain text:
+
+- Export straight to a local folder, not iCloud Drive, Dropbox or a synced
+  Downloads folder, and not into a directory Time Machine is about to copy.
+- Nothing from the file is written anywhere but the vault: it is parsed in
+  memory, and the output and audit log name origins only.
+- In separate-user mode, feed the file on stdin so the broker's account never
+  needs permission to read it (your shell opens it, as you):
+
+  ```bash
+  sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth vault import - --choose < ~/Downloads/passwords.csv
+  ```
+
+  Prompts (`--choose`, the confirmation, an export password) are asked on the
+  terminal, not stdin.
+- Delete it as soon as the import is done: `rm -P file` on macOS (then empty
+  the Trash) or `shred -u file` on Linux. On SSDs and copy-on-write file
+  systems overwriting is not guaranteed, so the real protection is not letting
+  the file reach a backup or cloud folder in the first place.
+
+**Imported passkeys are copies of your own.** That differs from
+`agent-auth passkey add`, which gives the agent a separate passkey:
+
+- Revoking the agent means deleting your passkey from the site.
+- The agent's copy counts signatures from the exported counter upward. Your
+  own copy (in iCloud Keychain or Bitwarden, which typically report 0) does
+  not move with it. A site that enforces counters may then see your own
+  device's lower number as a cloned key. Most sites ignore counters for synced
+  passkeys, but some do not. Where a site allows several passkeys, prefer
+  `passkey add`.
+
 ## Give the agent its own passkey
 
 Your own passkeys cannot be used remotely; that is the point of them. Most

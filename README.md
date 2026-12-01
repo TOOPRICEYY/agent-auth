@@ -149,6 +149,11 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
    agent-auth vault add https://github.com/login --label work --totp
    ```
 
+   Already have them in a password manager? `agent-auth vault import <export>`
+   previews a Chrome, Firefox, Apple Passwords, 1Password or Bitwarden export
+   and imports only the sites you name; Bitwarden JSON also brings passkeys.
+   See [Import from a password manager](docs/GUIDE.md#import-from-a-password-manager).
+
 5. Restart the daemon so it picks up the pairing (see
    [the guide](docs/GUIDE.md#restarting-the-daemon)), then ask the agent to
    `login`. Your phone rings.

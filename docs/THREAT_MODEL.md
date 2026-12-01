@@ -196,6 +196,24 @@ the passwords and reset the TOTP seeds stored in the vault.
   computer's (see level 1, item 2). Moving the broker key into the OS keystore
   is planned.
 
+### A password manager export
+
+`agent-auth vault import` reads a file that holds your passwords in plain
+text. agent-auth keeps that exposure as short as it can: the file is parsed in
+memory, nothing from it is logged or cached, output and the audit log name
+origins only, password-protected Bitwarden exports are decrypted in memory,
+and in separate-user mode the file is fed on stdin so the broker's account
+never gets read access to it. What it cannot do is protect the file before and
+after: anything that can read your Downloads folder, your cloud folders or
+your backups while it exists can read every password in it. Export, import and
+delete in one sitting, and keep it out of synced folders.
+
+An import never widens what the agent can reach on its own: a bare run is a
+preview, each site must be named (or picked at a prompt), and the import is
+confirmed by typing at the terminal. Imported passkeys are copies of your own,
+so revoking the agent's copy means revoking yours, and the agent's signature
+counter can diverge from your own device's (see the guide).
+
 ### A linked sync peer
 
 Sync moves only ciphertext, over Tailscale, between computers you linked with

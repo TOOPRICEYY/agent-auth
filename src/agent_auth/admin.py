@@ -362,3 +362,221 @@ def vault_remove(url: str, label: str, kind: str | None) -> int:
         _sync(home)
     print(f"Removed {n} item(s) for {origin} [{label}].")
     return 0 if n else 1
+
+
+# -- vault import ----------------------------------------------------------------
+
+
+def _tty_prompt(prompt: str, *, hidden: bool = False) -> str:
+    """Ask on the terminal itself, never stdin: stdin may be the export being imported."""
+    import getpass
+
+    if hidden:
+        return getpass.getpass(prompt)  # getpass already reads /dev/tty
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(prompt)
+            tty.flush()
+            return tty.readline().strip()
+    except OSError:
+        raise SystemExit("No terminal to ask on. Run this yourself in a terminal.") from None
+
+
+def _read_export(source: str) -> bytes:
+    import os
+    import stat
+
+    from agent_auth.vault.importers import MAX_BYTES, ExportError
+
+    if source == "-":
+        data = sys.stdin.buffer.read(MAX_BYTES + 1)
+    else:
+        fd = os.open(source, os.O_RDONLY)
+        with os.fdopen(fd, "rb") as f:
+            mode = os.fstat(f.fileno()).st_mode
+            if mode & (stat.S_IRGRP | stat.S_IROTH):
+                print(f"Warning: {source} is readable by other accounts on this computer.", file=sys.stderr)
+            data = f.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ExportError("the file is larger than any password export should be")
+    return data
+
+
+_SHRED = (
+    "Delete the export file now. It holds every password in plain text.\n"
+    "  macOS:  rm -P <file>, then empty the Trash; check it is not in iCloud Drive, Time Machine or Downloads sync\n"
+    "  Linux:  shred -u <file>\n"
+    "On SSDs and copy-on-write disks overwriting is not guaranteed, so also delete any copy in cloud folders."
+)
+
+
+def vault_import(
+    source: str,
+    *,
+    fmt: str = "auto",
+    sites: list[str] | None = None,
+    sites_file: str | None = None,
+    choose: bool = False,
+    replace: bool = False,
+    kinds: list[str] | None = None,
+    dry_run: bool = False,
+    ask=None,
+) -> int:
+    """Import logins from a password manager's export, only for sites the person names.
+
+    Nothing is imported by default: a bare run is a preview listing origins.
+    The export is read into memory and nothing from it is written anywhere but
+    the vault, where each item is sealed to your approvers exactly as
+    `vault add` does. `ask(prompt, hidden)` exists for tests; people get the terminal.
+    """
+    from agent_auth.policy.engine import origin_of
+    from agent_auth.vault.importers import ExportError, parse
+    from agent_auth.vault.local import NoDevice
+
+    ask = ask or (lambda prompt, hidden=False: _tty_prompt(prompt, hidden=hidden))
+    kinds = kinds or ["password", "totp", "passkey"]
+    try:
+        parsed = parse(_read_export(source), fmt, lambda: ask("Export password (hidden): ", True))
+    except ExportError as e:
+        print(f"Could not read the export: {e}")
+        return 2
+    except OSError as e:
+        print(f"Could not open the export: {e.strerror}")
+        return 2
+
+    for entry in parsed.entries:
+        if "password" not in kinds:
+            entry.password = None
+        if "totp" not in kinds:
+            entry.totp = None
+        if "passkey" not in kinds:
+            entry.passkeys = []
+    parsed.entries = [e for e in parsed.entries if e.kinds()]
+
+    home = ensure_home()
+    vault = _vault(home)
+    stored = vault.export()["items"].values()
+    have = {(i["origin"], i["label"], i["kind"]) for i in stored}
+    have_passkeys = {i["meta"].get("credential_id") for i in stored if i["kind"] == "passkey"}
+
+    def status(entry) -> list[str]:
+        out = []
+        for kind in entry.kinds():
+            if kind == "passkey":
+                new = sum(c.credential_id not in have_passkeys for c in entry.passkeys)
+                if new:
+                    out.append(f"{new} passkey{'s' if new > 1 else ''}")
+                if new < len(entry.passkeys):
+                    out.append(f"{len(entry.passkeys) - new} passkey(s) already stored")
+            elif (entry.origin, entry.label, kind) in have:
+                out.append(f"{kind} already stored" + (" (will replace)" if replace else " (will skip)"))
+            else:
+                out.append(kind)
+        return out
+
+    by_origin: dict[str, list] = {}
+    for entry in parsed.entries:
+        by_origin.setdefault(entry.origin, []).append(entry)
+
+    print(f"Read a {parsed.format} export: {len(parsed.entries)} account(s) on {len(by_origin)} site(s).")
+    print("Nothing has been imported. Per site (usernames are not shown):\n")
+    for origin, entries in sorted(by_origin.items()):
+        detail = "; ".join(", ".join(status(e)) for e in entries)
+        print(f"  {origin}  [{len(entries)} account{'s' if len(entries) > 1 else ''}: {detail}]")
+    if parsed.skipped:
+        reasons: dict[str, set[str]] = {}
+        for s in parsed.skipped:
+            reasons.setdefault(s.reason, set()).add(s.origin or "(no web address)")
+        print(f"\nNot importable ({len(parsed.skipped)}):")
+        for reason, origins in sorted(reasons.items()):
+            shown = sorted(origins)
+            more = f" and {len(shown) - 8} more" if len(shown) > 8 else ""
+            print(f"  {reason}: {', '.join(shown[:8])}{more}")
+    for note in parsed.notes:
+        print(f"Note: {note}")
+    if any(e.passkeys for e in parsed.entries):
+        print(
+            "\nAbout passkeys: these are copies of your own passkeys, not ones made for the agent. Removing\n"
+            "the agent's access later means removing your passkey from the site. If a site checks signature\n"
+            "counters, using both your copy and the agent's may look like a cloned key. `agent-auth passkey add`\n"
+            "gives the agent a separate passkey instead and is the safer choice where a site allows several."
+        )
+
+    # -- selection: nothing is imported for a site the person did not name ---------
+    selected: set[str] = set()
+    named: list[str] = list(sites or [])
+    if sites_file:
+        with open(sites_file) as f:
+            named += [line.split("#", 1)[0].strip() for line in f]
+    for raw in (n for n in named if n):
+        try:
+            selected.add(origin_of(raw if "://" in raw else "https://" + raw))
+        except ValueError:
+            print(f"\n{raw!r} is not a site address.")
+            return 2
+    unknown = sorted(selected - set(by_origin))
+    if unknown:
+        print(f"\nNot in this export (or not importable): {', '.join(unknown)}. Nothing was imported.")
+        return 2
+    if dry_run or (not selected and not choose):
+        if not dry_run:
+            print(
+                "\nTo import, name the sites: --site https://github.com (repeatable), --sites-from FILE\n"
+                "(one origin per line), or --choose to be asked site by site. Imported sites become\n"
+                "available to the agent, each login still approved on your phone."
+            )
+        return 0
+    if choose:
+        for origin in sorted(by_origin):
+            if origin not in selected and ask(f"Import {origin}? [y/N] ").lower() in ("y", "yes"):
+                selected.add(origin)
+    if not selected:
+        print("No sites chosen. Nothing was imported.")
+        return 0
+
+    chosen = [e for e in parsed.entries if e.origin in selected]
+    answer = ask(
+        f"\nImport {len(chosen)} account(s) for {len(selected)} site(s) into the vault? Type 'import' to confirm: "
+    )
+    if answer != "import":
+        print("Nothing was imported.")
+        return 1
+
+    audit_log = AuditLog(home / "audit.jsonl")
+    counts = {"password": 0, "totp": 0, "passkey": 0, "skipped": 0}
+    try:
+        for entry in chosen:
+            done = []
+            for kind, value in (("password", entry.password), ("totp", entry.totp)):
+                if value is None:
+                    continue
+                if (entry.origin, entry.label, kind) in have and not replace:
+                    counts["skipped"] += 1
+                    continue
+                (vault.set_password if kind == "password" else vault.set_totp)(entry.origin, entry.label, value)
+                done.append(kind)
+            for cred in entry.passkeys:
+                if cred.credential_id in have_passkeys:
+                    vault.bump_sign_count(cred.credential_id, cred.sign_count)  # never lowers it
+                    counts["skipped"] += 1
+                    continue
+                vault.save_passkey(entry.origin, entry.label, cred)
+                have_passkeys.add(cred.credential_id)
+                done.append("passkey")
+            for kind in done:
+                counts[kind] += 1
+            if done:
+                audit_log.append(
+                    "vault.imported", origin=entry.origin, account=entry.label, kinds=sorted(set(done)), source=parsed.format
+                )
+    except NoDevice as e:
+        print(e)
+        return 1
+    _sync(home)
+    print(
+        f"\nImported {counts['password']} password(s), {counts['totp']} authenticator seed(s) and "
+        f"{counts['passkey']} passkey(s); {counts['skipped']} already stored and left as they were.\n"
+        "Each is sealed to your approvers; linked computers receive them on the next sync.\n"
+    )
+    print(_SHRED)
+    return 0
