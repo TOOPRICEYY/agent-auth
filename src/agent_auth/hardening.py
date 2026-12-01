@@ -45,7 +45,7 @@ def allowed_hosts() -> set[str]:
     return {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
 
-def check_request(host: str | None, authorization: str | None) -> str | None:
+def check_request(host: str | None, authorization: str | None, *, signed_call: bool = False) -> str | None:
     """Return None if the request may proceed, else a reason.
 
     Host check: defeats DNS rebinding, where a web page's own domain is
@@ -55,6 +55,8 @@ def check_request(host: str | None, authorization: str | None) -> str | None:
     """
     if (host or "").lower() not in allowed_hosts():
         return "unexpected Host header"
+    if signed_call:
+        return None  # authenticated by the device signature inside the call, not by a token
     given = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
     if not hmac.compare_digest(given.encode(), daemon_token().encode()):
         return "missing or wrong daemon token"

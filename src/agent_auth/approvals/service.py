@@ -91,6 +91,8 @@ class ApprovalService:
         # One-time private keys, one per outstanding request, never written to disk.
         self._reply_keys: dict[str, ec.EllipticCurvePrivateKey] = {}
         self._pending = 0
+        # Requests on their way to an approver now, for the admin apps' "waiting" list.
+        self._inflight: dict[str, ApprovalRequest] = {}
 
     # -- grants ---------------------------------------------------------
 
@@ -144,6 +146,31 @@ class ApprovalService:
             }
             for g in self._live()
         ]
+
+    def waiting(self) -> list[dict]:
+        """Requests sent to the approvers and not yet answered. Labels only."""
+        now = int(self._clock())
+        return [
+            {
+                "request_id": r.id,
+                "origin": r.origin,
+                "account": r.account,
+                "methods": [m.value for m in r.methods],
+                "agent": r.agent.model_dump(),
+                "reason": r.reason,
+                "seconds_left": max(0, r.expires_at - now),
+            }
+            for r in self._inflight.values()
+        ]
+
+    def revoke(self, origin: str, account: str | None = None) -> int:
+        """End the standing grants for one site (and account), now."""
+        kept = [g for g in self._grants if not (g.origin == origin and (account is None or g.account == account))]
+        n = len(self._grants) - len(kept)
+        self._grants = kept
+        if n:
+            self._audit.append("grants.revoked", count=n, origin=origin, **({"account": account} if account else {}))
+        return n
 
     def revoke_all(self) -> int:
         """End every standing grant now. The released keys go with them."""
@@ -335,6 +362,7 @@ class ApprovalService:
             raise ApprovalUnavailable("too many approval requests are already waiting")
 
         self._pending += 1
+        self._inflight[request.id] = request
         self._audit.append(
             "approval.requested",
             request_id=request.id,
@@ -361,6 +389,7 @@ class ApprovalService:
             raise
         finally:
             self._pending -= 1
+            self._inflight.pop(request.id, None)
             self._reply_keys.pop(request.id, None)
             for channel in signed_channels:
                 try:

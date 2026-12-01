@@ -182,12 +182,71 @@ async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# The admin apps' endpoint. It takes no bearer token: every call carries its
+# own signature from a paired device's key, checked by the dispatcher, so a
+# token the login user (and so the agent) could read would add nothing.
+ADMIN_CALL_PATH = "/admin/call"
+# An import carries a whole password-manager export, sealed; nothing else comes close.
+MAX_ADMIN_CALL_BYTES = 32 * 1024 * 1024
+
+
 @app.middleware("http")
 async def _guard(request: Request, call_next):
-    problem = check_request(request.headers.get("host"), request.headers.get("authorization"))
+    path = request.url.path
+    if path == ADMIN_CALL_PATH and request.method == "POST":
+        problem = check_request(request.headers.get("host"), None, signed_call=True)
+    else:
+        problem = check_request(request.headers.get("host"), request.headers.get("authorization"))
     if problem:
         return JSONResponse({"detail": problem}, status_code=401)
+    if path not in ("/health", ADMIN_CALL_PATH):
+        from agent_auth.policy.lockout import Lockout
+
+        # The whole agent API, not only new logins: a lockout also stops the
+        # agent browsing with sessions it already has.
+        if Lockout(HOME / "lockout.json").locked():
+            return JSONResponse(
+                {
+                    "detail": "The user has stopped the agent from using agent-auth (lockout from their approver app). "
+                    "Do not retry; tell the user.",
+                    "locked_out": True,
+                },
+                status_code=423,
+            )
     return await call_next(request)
+
+
+def _refuse_blocked(url: str) -> None:
+    """The person's "never let the agent ask" list. Refused before anything rings a phone."""
+    from agent_auth.policy.engine import origin_of
+
+    try:
+        origin = origin_of(url)
+    except ValueError:
+        return  # the endpoint itself reports a bad URL
+    if _broker().policy.blocked(origin):
+        raise HTTPException(403, f"The user does not let the agent ask for {origin}. Do not retry; tell the user.")
+
+
+@app.post(ADMIN_CALL_PATH)
+async def admin_call(request: Request):
+    """A signed call from an approver app on this computer: the same envelope as over the relay.
+
+    Loopback only (the daemon listens on 127.0.0.1 and checks Host). The
+    answer is sealed to the caller's reply key and signed by the broker, so a
+    program squatting on this port while the daemon is down learns nothing
+    and cannot forge a reply the app would accept.
+    """
+    from agent_auth.admin_api import AdminError, admin_for
+
+    body = await request.body()
+    if len(body) > MAX_ADMIN_CALL_BYTES:
+        raise HTTPException(413, "call too large")
+    try:
+        result = await asyncio.to_thread(admin_for(_broker()).dispatch, body, "local")
+    except AdminError as e:
+        raise HTTPException(400, e.message) from e
+    return JSONResponse(content=json.loads(result) if isinstance(result, (str, bytes)) else result)
 
 
 @app.on_event("startup")
@@ -310,6 +369,7 @@ async def list_sessions():
 @app.post("/sessions/{name}/sign-in")
 async def sign_in(name: str, body: SignInIn):
     name = _check_name(name)
+    _refuse_blocked(body.url)
     ctx = await _ctx_for(name, headless=False)
     page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
     await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
@@ -357,6 +417,8 @@ async def browse(name: str, body: BrowseIn):
     url = body.url or (meta.get(name) or {}).get("url")
     if not url:
         raise HTTPException(400, "pass url, or sign_in first so a default url is stored")
+    if _broker_state is not None or (HOME / "policy.toml").exists():
+        _refuse_blocked(url)
     if name in live:
         ctx = live[name]
     elif system_ctx is not None:
@@ -434,6 +496,7 @@ async def login(name: str, body: LoginIn):
     from agent_auth.vault.base import Account
 
     name = _check_name(name)
+    _refuse_blocked(body.url)
     try:
         origin = origin_of(body.url)
     except ValueError as e:
