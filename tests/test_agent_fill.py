@@ -1,0 +1,331 @@
+"""The agent asking for a fill in the person's own Chrome: what it can start, and what stops it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+import agent_auth
+from agent_auth import PORT, native_host
+from agent_auth.approvals import agent_fill, fill
+from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
+from agent_auth.approvals.fill import FillDenied, FillRejected
+from agent_auth.approvals.models import Method, SignedFillDecision, SignedFillRequest, Verdict
+from agent_auth.policy.engine import PolicyEngine
+from conftest import phone_decide_fill
+from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, Extension, _policy, ask, extension, vault  # noqa: F401
+
+REASON = "Signing in to read your invoices."
+
+
+def approving(phone, extension, **kw):
+    return Channel(lambda signed: phone_decide_fill(phone, signed, extension.pin, **kw))
+
+
+def fills_desk(devices, audit, channel, on_never=None):
+    return fill.BrowserFills(
+        broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[channel], audit=audit, may_approve=ANYONE,
+        on_never=on_never,
+    )
+
+
+# -- what the phone is told, and what it must say back ----------------------------------
+
+
+def test_the_request_says_the_agent_asked_and_that_is_signed(vault, extension, phone, devices):
+    signed = ask(vault, extension, asked_by="agent", reason=REASON, tab_title="Sign in")
+    body = signed.request.model_dump(mode="json")
+    assert (body["asked_by"], body["reason"], body["tab_title"]) == ("agent", REASON, "Sign in")
+    # Relabelled as the person's own request on the way, the broker's signature no longer fits.
+    assert not fill.signing.verify(
+        fill.signing.public_key_b64u(BROKER_KEY), {**body, "asked_by": "person"}, signed.sig
+    )
+    # And an answer made for the relabelled request does not fit the real one.
+    relabelled = SignedFillRequest(request={**body, "asked_by": "person"}, sig=signed.sig)
+    with pytest.raises(FillRejected, match="contents"):
+        fill.accept(signed, phone_decide_fill(phone, relabelled, extension.pin), devices, ANYONE)
+
+
+def test_an_approval_counts_only_from_a_phone_that_showed_the_agent_asked(vault, extension, phone, devices):
+    signed = ask(vault, extension, asked_by="agent", reason=REASON)
+    decision = fill.accept(signed, phone_decide_fill(phone, signed, extension.pin), devices, ANYONE)
+    assert decision.asked_by == "agent"
+    # An app from before the agent could ask shows "You asked Chrome to fill". Its approval is not one.
+    with pytest.raises(FillRejected, match="too old"):
+        fill.accept(signed, phone_decide_fill(phone, signed, extension.pin, old_app=True), devices, ANYONE)
+    # Its Deny still is.
+    with pytest.raises(FillDenied):
+        fill.accept(signed, phone_decide_fill(phone, signed, extension.pin, Verdict.DENY, old_app=True), devices, ANYONE)
+
+
+def test_answers_to_a_persons_request_are_byte_for_byte_what_they_were(vault, extension, phone, devices):
+    signed = ask(vault, extension)
+    answer = phone_decide_fill(phone, signed, extension.pin)
+    assert {"asked_by", "never_for_agent"}.isdisjoint(fill.wire(answer.decision))
+    # Through JSON, as it arrives from the relay: the defaults pydantic fills in are not what was signed.
+    arrived = SignedFillDecision.model_validate_json(json.dumps({"decision": fill.wire(answer.decision), "sig": answer.sig}))
+    assert fill.accept(signed, arrived, devices, ANYONE).verdict is Verdict.APPROVE
+    # A person's request answered as if the agent had asked is refused too.
+    odd = answer.decision.model_copy(update={"asked_by": "agent"})
+    odd.asked_by = "agent"
+    signed_odd = SignedFillDecision(decision=odd, sig=fill.signing.sign(phone.key, fill.wire(odd)))
+    with pytest.raises(FillRejected, match="too old"):
+        fill.accept(signed, signed_odd, devices, ANYONE)
+
+
+async def test_deny_and_never_closes_the_site_only_for_the_agents_own_requests(devices, audit, phone, vault, extension):
+    closed = []
+    channel = approving(phone, extension, verdict=Verdict.DENY, never=True)
+    fills = fills_desk(devices, audit, channel, on_never=closed.append)
+    args = dict(origin=ORIGIN, account="work", methods=[Method.PASSWORD], keys=[])
+    with pytest.raises(FillDenied):
+        await fills.fill(browser=extension.ask(), asked_by="agent", reason=REASON, **args)
+    assert closed == [ORIGIN]
+    entry = [e for e in audit.tail(200) if e["event"] == "fill.denied"][-1]
+    assert entry["asked_by"] == "agent" and entry["never_for_agent"] is True
+    assert [e["asked_by"] for e in audit.tail(200) if e["event"] == "fill.requested"] == ["agent"]
+    # The same flag on an answer to the person's own request closes nothing: it is not theirs to be closed out of.
+    fills._cooldown.clear()
+    with pytest.raises(FillDenied):
+        await fills.fill(browser=extension.ask(), **args)
+    assert closed == [ORIGIN]
+
+
+# -- the desk between the agent and the extension -----------------------------------------
+
+
+@pytest.fixture
+def wishes(tmp_path, audit, monkeypatch):
+    monkeypatch.setattr(agent_fill, "COLLECT_S", 0.6)
+    return AgentFills(tmp_path / "agent-fill-blocked.json", audit)
+
+
+WISH = dict(origin=ORIGIN, url=ORIGIN + "/", account="work", methods=["password"], reason=REASON)
+
+
+async def test_with_no_extension_listening_the_agent_is_told_so_quickly(wishes):
+    ended = await wishes.ask(**WISH)
+    assert ended["status"] == "unavailable" and "not connected" in ended["detail"]
+
+
+async def test_one_wish_at_a_time_handed_out_once_and_claimed_only_as_wished(wishes):
+    asking = asyncio.create_task(wishes.ask(**WISH))
+    wish = await wishes.next(2)
+    assert wish.public() == {"id": wish.id, "origin": ORIGIN, "url": ORIGIN + "/", "account": "work", "methods": ["password"]}
+    assert "reason" not in wish.public()  # the extension has no use for it; the phone gets it from the broker
+    assert await wishes.next(0.05) is None  # not handed to a second listener
+    with pytest.raises(AgentFillRefused, match="one at a time"):
+        await wishes.ask(**{**WISH, "account": "spare"})
+    # The fill the extension then asks for must be the one wished: same site, account and kinds.
+    for other in (("nope", ORIGIN, "work", ["password"]), (wish.id, "https://evil.example", "work", ["password"]),
+                  (wish.id, ORIGIN, "spare", ["password"]), (wish.id, ORIGIN, "work", ["password", "totp"])):
+        with pytest.raises(AgentFillRefused):
+            wishes.claim(*other)
+    assert wishes.claim(wish.id, ORIGIN, "work", ["password"]) is wish
+    with pytest.raises(AgentFillRefused):
+        wishes.claim(wish.id, ORIGIN, "work", ["password"])  # one phone request per wish
+    assert wishes.finish(wish.id, "filled", "Filled the password and submitted the form.")
+    assert await asking == {"status": "filled", "detail": "Filled the password and submitted the form."}
+    assert not wishes.finish(wish.id, "filled", "again")
+
+
+async def test_a_deny_quiets_the_agent_on_that_site_and_never_closes_it(wishes, audit):
+    asking = asyncio.create_task(wishes.ask(**WISH))
+    wish = await wishes.next(2)
+    wishes.finish(wish.id, "denied", "the fill was denied on the phone")
+    assert (await asking)["status"] == "denied"
+    with pytest.raises(AgentFillRefused, match="denied a moment ago"):
+        await wishes.ask(**WISH)
+
+    wishes.block(ORIGIN)
+    with pytest.raises(AgentFillRefused, match="may not ask"):
+        await wishes.ask(**WISH)
+    assert wishes.blocked_sites() == [ORIGIN]
+    assert wishes.unblock(ORIGIN) and not wishes.unblock(ORIGIN)
+    events = [e["event"] for e in audit.tail(200)]
+    assert {"agent_fill.asked", "agent_fill.ended", "agent_fill.blocked", "agent_fill.unblocked"} <= set(events)
+
+
+# -- through the daemon, as the agent and the extension each see it ------------------------------
+
+
+@pytest.fixture
+async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
+    monkeypatch.setattr(agent_auth, "HOME", tmp_path / "home")
+    monkeypatch.setattr(agent_fill, "COLLECT_S", 0.6)
+    from agent_auth import daemon
+
+    r = SimpleNamespace(phone_says={}, tmp=tmp_path)
+    r.channel = Channel(lambda signed: phone_decide_fill(phone, signed, extension.pin, **r.phone_says))
+    r.wishes = AgentFills(tmp_path / "agent-fill-blocked.json", audit)
+
+    def load(text=f'[site."{ORIGIN}"]\nfill_in_browser = true\n'):
+        r.broker = SimpleNamespace(
+            policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
+            fills=fills_desk(devices, audit, r.channel, on_never=r.wishes.block), agent_fills=r.wishes,
+        )
+
+    r.load = load
+    load()
+    monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
+    transport = httpx.ASGITransport(app=daemon.app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url=f"http://127.0.0.1:{PORT}", headers=agent_auth.auth_headers()
+    ) as client:
+        r.http = client
+
+        def agent(**body):
+            return asyncio.create_task(client.post("/browser/agent-fill", json={"url": f"{ORIGIN}/login", "reason": REASON, **body}))
+
+        async def collect():
+            return (await client.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
+
+        async def fill_for(wish, **over):
+            body = {"url": wish["url"], "account": wish["account"], "methods": wish["methods"],
+                    "browser": extension.ask().model_dump(), "agent_request": wish["id"], "tab_title": "Sign in – Example"}
+            return (await client.post("/browser/fill", json={**body, **over})).json()
+
+        r.agent, r.collect, r.fill_for = agent, collect, fill_for
+        yield r
+
+
+async def test_the_whole_path_and_the_agent_learns_only_how_it_ended(rig):
+    asking = rig.agent()
+    wish = await rig.collect()
+    assert wish["origin"] == ORIGIN and wish["account"] == "work" and wish["methods"] == ["password"]
+    answer = await rig.fill_for(wish)
+    assert answer["status"] == "approved"
+    # What the phone was shown: the agent asked, in the agent's words, on the page Chrome named.
+    request = rig.channel.delivered[-1].request
+    assert (request.asked_by, request.reason, request.tab_title) == ("agent", REASON, "Sign in – Example")
+    # The extension can check the phone's MAC over exactly what the daemon passed on.
+    assert answer["decision"]["asked_by"] == "agent"
+    done = await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "filled", "detail": "Filled the password and submitted the form."})
+    assert done.json()["known"] is True
+    ended = (await asking).json()
+    assert ended == {"status": "filled", "detail": "Filled the password and submitted the form."}
+    assert "correct horse" not in json.dumps(ended) + json.dumps(wish)
+
+
+async def test_the_reason_on_the_phone_is_the_agents_not_whatever_the_extension_is_sent(rig):
+    asking = rig.agent()
+    wish = await rig.collect()
+    await rig.fill_for(wish, reason="You asked for this.", asked_by="person")  # unknown fields are simply not read
+    request = rig.channel.delivered[-1].request
+    assert (request.asked_by, request.reason) == ("agent", REASON)
+    asking.cancel()
+
+
+async def test_where_the_owner_said_no_the_phone_never_rings(rig):
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_fill = false\n')
+    off = (await rig.agent()).json()
+    assert off["status"] == "off" and "agent_fill = false" in off["detail"]
+    rig.load("")  # filling in Chrome not enabled for the site at all
+    assert (await rig.agent()).json()["status"] == "off"
+    rig.load()
+    assert (await rig.agent(account="nobody")).json()["status"] == "refused"
+    assert (await rig.agent(fill="passkey")).status_code == 400
+    assert (await rig.agent(url="http://example.com/")).status_code == 400
+    assert rig.channel.delivered == []
+    assert await rig.collect() is None  # and nothing was left for the extension either
+
+
+async def test_the_wrong_tab_in_front_ends_it_without_the_phone(rig):
+    asking = rig.agent()
+    wish = await rig.collect()
+    # The extension found another site in front: it reports that and never asks for the fill.
+    await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "wrong_tab", "detail": "not on that site"})
+    assert (await asking).json()["status"] == "wrong_tab"
+    assert rig.channel.delivered == []
+    # A fill that names the agent's request for another site, or no request at all, is refused, also without the phone.
+    stale = await rig.fill_for(wish)
+    assert stale["status"] == "refused"
+    assert rig.channel.delivered == []
+    # The extension cannot report a Deny that the phone did not sign.
+    assert (await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "denied"})).status_code == 400
+
+
+async def test_a_deny_reaches_the_agent_and_never_closes_the_site_until_reopened(rig, monkeypatch, capsys):
+    rig.phone_says.update(verdict=Verdict.DENY, never=True)
+    asking = rig.agent()
+    wish = await rig.collect()
+    assert (await rig.fill_for(wish))["status"] == "denied"
+    assert (await asking).json()["status"] == "denied"
+    again = (await rig.agent()).json()
+    assert again["status"] == "refused" and "may not ask" in again["detail"]
+    assert len(rig.channel.delivered) == 1
+    # The person can still fill there themselves.
+    rig.phone_says.clear()
+    rig.broker.fills._cooldown.clear()
+    mine = await rig.http.post("/browser/fill", json={"url": f"{ORIGIN}/", "account": "work", "methods": ["password"], "browser": Extension().ask().model_dump()})
+    assert mine.json()["status"] == "approved" and rig.channel.delivered[-1].request.asked_by == "person"
+
+    # Reopened from the computer.
+    from agent_auth import cli
+
+    monkeypatch.setattr(agent_auth, "ensure_home", lambda: rig.tmp)
+    cli.main(["chrome", "agent"])
+    assert ORIGIN in capsys.readouterr().out
+    cli.main(["chrome", "agent", "--allow", ORIGIN + "/"])
+    assert "may ask" in capsys.readouterr().out and rig.wishes.blocked_sites() == []
+
+
+async def test_an_old_phone_app_cannot_approve_for_the_agent(rig):
+    rig.phone_says.update(old_app=True)
+    asking = rig.agent()
+    wish = await rig.collect()
+    assert (await rig.fill_for(wish))["status"] == "rejected"
+    ended = (await asking).json()
+    assert ended["status"] == "rejected" and "update" in ended["detail"]
+
+
+def test_the_agent_may_ask_wherever_filling_is_on_unless_the_site_says_otherwise(tmp_path):
+    policy = PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = true\n[site."https://bank.example"]\nfill_in_browser = true\nagent_fill = false\n'))
+    assert policy.for_origin(ORIGIN).agent_fill is True
+    assert policy.for_origin("https://bank.example").agent_fill is False
+    # On by default does not switch filling on: a site nobody named still has none.
+    assert policy.for_origin("https://other.example").fill_in_browser is False
+
+
+def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
+    calls = []
+
+    class Http:
+        def get(self, path, **kw):
+            calls.append(("GET", path, kw.get("params")))
+            return httpx.Response(200, json={"status": "ok", "wish": None})
+
+        def post(self, path, **kw):
+            calls.append(("POST", path, kw.get("json")))
+            return httpx.Response(200, json={"status": "ok", "known": True})
+
+    assert native_host.handle({"type": "agent_next"}, Http()) == {"status": "ok", "wish": None}
+    native_host.handle({"type": "agent_done", "request": "w1", "status": "filled", "detail": "x" * 999}, Http())
+    native_host.handle({"type": "fill", "url": ORIGIN, "account": "a", "methods": ["password"], "browser": {}, "agent_request": "w1", "tab_title": "t" * 999, "reason": "mine"}, Http())
+    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25})
+    assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 300
+    sent = calls[2][2]
+    assert sent["agent_request"] == "w1" and len(sent["tab_title"]) == 120 and "reason" not in sent
+
+
+def test_the_apps_own_answer_to_an_agents_request_is_accepted(tmp_path):
+    """protocol/testvectors: the request the broker signs for the agent, and what the phone app answers."""
+    from agent_auth.approvals.devices import DeviceRegistry
+
+    vectors = Path(__file__).parent.parent / "protocol" / "testvectors"
+    broker = json.loads((vectors / "broker-v1.json").read_text())
+    device = json.loads((vectors / "device-v1.json").read_text())
+    registry = DeviceRegistry(tmp_path / "devices.json")
+    registry.add("dev_test", "Test phone", device["device_public_key"], broker["pairing"]["device"]["enc_public_key"])
+    signed = SignedFillRequest(request=broker["fill"]["agent_request"], sig=broker["fill"]["agent_sig"])
+    assert signed.request.asked_by == "agent"
+    answer = SignedFillDecision.model_validate(device["fill_agent"])
+    decision = fill.accept(signed, answer, registry, ANYONE, now=signed.request.created_at + 10)
+    assert decision.asked_by == "agent" and decision.never_for_agent is False
+    # The app's answer to the person's own request carries neither field.
+    assert {"asked_by", "never_for_agent"}.isdisjoint(device["fill"]["decision"])

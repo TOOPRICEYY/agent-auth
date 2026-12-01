@@ -227,6 +227,12 @@ class FillRequest(BaseModel):
     browser: FillBrowser
     wants_otp: bool = False
     keys: list[WrappedKey] = Field(default_factory=list)
+    asked_by: Literal["person", "agent"] = Field(
+        default="person",
+        description="person: someone clicked in the extension. agent: the agent asked, and nobody at the browser did.",
+    )
+    reason: str = Field(default="", max_length=200, description="The agent's own words. Unverified.")
+    tab_title: str = Field(default="", max_length=120, description="The tab's title as Chrome reports it. Set by the page.")
 
 
 class SignedFillRequest(BaseModel):
@@ -251,6 +257,19 @@ class FillDecision(BaseModel):
         default="",
         description="HMAC-SHA256 under the secret the phone scanned from the extension. Proves to the extension "
         "that its own phone wrote these keys, since anyone can seal to a public key.",
+    )
+    # The next two are sent only in answer to a request the agent started, so a
+    # phone app from before they existed still signs exactly what it always
+    # did. Use fill.wire() for the bytes a phone signed, never model_dump().
+    asked_by: Literal["person", "agent"] = Field(
+        default="person",
+        description="Echo of request.asked_by: the phone's signed word that its screen said who asked. "
+        "An approval of an agent's request without it is refused, which is what stops an app too old "
+        "to show the difference from approving one as if the person had asked.",
+    )
+    never_for_agent: bool = Field(
+        default=False,
+        description="With a deny: stop the agent asking for fills on this site at all, until the owner allows it again.",
     )
 
 

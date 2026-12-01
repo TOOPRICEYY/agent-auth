@@ -8,8 +8,10 @@ extension listed in the host manifest's `allowed_origins`, which
 This process checks the caller again, since the manifest lives in a folder you
 (and so anything running as you) can write.
 
-It relays two questions and nothing else: which accounts may be filled on a
-page, and "fill this one". What comes back for a fill is ciphertext the daemon
+It relays three things and nothing else: which accounts may be filled on a
+page, "fill this one", and the wait for a fill the agent asked for (a site
+and an account label; see agent_auth/approvals/agent_fill.py). What comes
+back for a fill is ciphertext the daemon
 itself cannot read (see agent_auth/approvals/fill.py). Message contents are
 never logged.
 """
@@ -80,7 +82,16 @@ def handle(message: dict, http: httpx.Client) -> dict:
             r = http.get("/browser/accounts", params={"url": str(message.get("url", ""))})
         elif kind == "fill":
             body = {k: message.get(k) for k in ("url", "account", "methods", "browser")}
+            if message.get("agent_request") is not None:
+                body["agent_request"] = str(message["agent_request"])
+                body["tab_title"] = str(message.get("tab_title") or "")[:120]
             r = http.post("/browser/fill", json=body, timeout=FILL_WAIT_S)
+        elif kind == "agent_next":
+            r = http.get("/browser/agent-fill/next", params={"wait": 25}, timeout=40.0)
+        elif kind == "agent_done":
+            body = {"id": str(message.get("request", "")), "status": str(message.get("status", "")),
+                    "detail": str(message.get("detail") or "")[:300]}
+            r = http.post("/browser/agent-fill/done", json=body)
         else:
             return {"status": "error", "detail": "unknown message type"}
     except httpx.HTTPError:

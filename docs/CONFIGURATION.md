@@ -71,8 +71,10 @@ is that the keys are never sealed to it. Details:
 extension ask to fill that site's stored login into your own browser, after an
 approval on your phone. It is off unless set, for a site or under `[default]`.
 Only a password, an authenticator code or a typed code can be filled, and only
-the methods the site's `methods` allow. See
-[CHROME_EXTENSION.md](CHROME_EXTENSION.md).
+the methods the site's `methods` allow. Where it is on, the agent may also ask
+for a fill of the tab in front (you approve each on the phone, which says the
+agent asked); `agent_fill = false` keeps a site to fills you start yourself.
+See [CHROME_EXTENSION.md](CHROME_EXTENSION.md).
 
 **What policy cannot protect against.** An agent with a shell as your OS user
 can edit this file. See [THREAT_MODEL.md](THREAT_MODEL.md).

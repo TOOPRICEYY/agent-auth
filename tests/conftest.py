@@ -84,7 +84,7 @@ class Phone:
 
 def phone_decide_fill(
     phone: Phone, signed_request, pin: bytes, verdict: Verdict = Verdict.APPROVE, *, otp: str | None = None,
-    pinned_key: str | None = None, decided_at: int | None = None,
+    pinned_key: str | None = None, decided_at: int | None = None, never: bool = False, old_app: bool = False,
 ):
     """What the app does for a browser fill: re-seal the item keys to the Chrome it pinned, and MAC the answer.
 
@@ -121,11 +121,14 @@ def phone_decide_fill(
         decided_at=decided_at if decided_at is not None else int(time.time()),
         keys=keys,
         otp=sealed_otp,
+        # Sent only for a request the agent started, as the app does. `old_app`
+        # is an app from before the agent could ask: it sends neither.
+        **({"asked_by": "agent", "never_for_agent": never} if request.asked_by == "agent" and not old_app else {}),
     )
     from agent_auth.approvals.canonical import b64u_encode
 
     decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())
-    return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, decision.model_dump(mode="json")))
+    return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, fill.wire(decision)))
 
 
 @pytest.fixture

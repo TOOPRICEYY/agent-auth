@@ -10,6 +10,7 @@ import { OpenError, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from ".
 import { fillKeyInfo, fillOtpInfo } from "../crypto/sealed";
 import {
   FillMismatch,
+  askedByAgent,
   browserCardUri,
   browserMatches,
   buildFillDecision,
@@ -22,7 +23,7 @@ import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalString, sha256B64u } from "../protocol/canonical";
-import type { SignedFillRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
+import type { FillRequest, SignedFillRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
 import {
   TransferMismatch,
   buildTransferDecision,
@@ -77,6 +78,7 @@ describe("interop with the Python broker", () => {
       ...out,
       transfer: { decision: built.decision, sig: signObject(DEVICE_SK, built.decision) },
       fill: fillAnswer(),
+      fill_agent: agentFillAnswer(),
     };
     const file = new URL("device-v1.json", VECTORS);
     if (process.env.GEN_VECTORS === "1" || !existsSync(file)) {
@@ -285,6 +287,46 @@ function fillAnswer() {
   const decision = buildFillDecision(fill.request, "dev_test", "approve", LIVE, chrome, releaser());
   return { decision, sig: signObject(DEVICE_SK, decision) };
 }
+
+// The same fill, but started by the agent with nobody at the browser.
+const agentFill: SignedFillRequest = { request: broker.fill.agent_request as FillRequest, sig: broker.fill.agent_sig };
+
+function agentFillAnswer() {
+  const decision = buildFillDecision(agentFill.request, "dev_test", "approve", LIVE, chrome, releaser());
+  return { decision, sig: signObject(DEVICE_SK, decision) };
+}
+
+describe("a fill the agent asked for", () => {
+  it("is recognised as the agent's, and only when the broker signed it so", () => {
+    expect(checkFill(agentFill, brokerKey, LIVE)).toBeNull();
+    expect(askedByAgent(agentFill.request)).toBe(true);
+    expect(askedByAgent(fill.request)).toBe(false);
+    // Who asked is under the broker's signature: it cannot be relabelled on the way.
+    const relabelled = { ...agentFill, request: { ...agentFill.request, asked_by: "person" as const } };
+    expect(checkFill(relabelled, brokerKey, LIVE)).toBe("bad_signature");
+    expect(checkFill({ ...agentFill, request: { ...agentFill.request, reason: "You asked." } }, brokerKey, LIVE)).toBe("bad_signature");
+  });
+
+  it("answers with its signed word that the screen said the agent asked", () => {
+    const { decision } = agentFillAnswer();
+    expect(decision.asked_by).toBe("agent");
+    expect(decision.never_for_agent).toBe(false);
+    // The extension's MAC covers it too.
+    const mac = (d: typeof decision) => b64uEncode(hmac(sha256, b64uDecode(chrome.pin), macInput(d)));
+    const { asked_by: _, ...unsaid } = decision;
+    expect(mac(unsaid as typeof decision)).not.toBe(decision.browser_mac);
+  });
+
+  it("can deny for good, and never says so with an approval or for a person's request", () => {
+    const never = buildFillDecision(agentFill.request, "dev_test", "deny", LIVE, undefined, undefined, undefined, true);
+    expect([never.verdict, never.never_for_agent, never.asked_by, never.keys]).toEqual(["deny", true, "agent", []]);
+    const approve = buildFillDecision(agentFill.request, "dev_test", "approve", LIVE, chrome, releaser(), undefined, true);
+    expect(approve.never_for_agent).toBe(false);
+    // An answer to a person's request is exactly what it was before the agent could ask.
+    const mine = buildFillDecision(fill.request, "dev_test", "deny", LIVE, undefined, undefined, undefined, true);
+    expect("asked_by" in mine || "never_for_agent" in mine).toBe(false);
+  });
+});
 
 describe("filling a login into Chrome", () => {
   it("accepts a fill the broker signed and keeps it apart from every other kind", () => {

@@ -1,4 +1,4 @@
-// The two functions that run inside a web page. Each is passed to
+// The functions that run inside a web page. Each is passed to
 // chrome.scripting.executeScript, which sends its source text, so they must
 // stand alone: no imports, no variables from outside their own braces.
 
@@ -8,13 +8,36 @@ export function frameOrigin() {
 }
 
 /**
+ * What is on this frame's page, asked before the phone is rung for a fill the
+ * agent started, so a request that could not be carried out safely costs no
+ * approval. Returns counts and yes/no only; reads no field's value.
+ */
+export function probeFrame(origin) {
+  if (location.origin !== origin) return null;
+  const usable = (el) => {
+    const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none" && !el.disabled && !el.readOnly;
+  };
+  const inputs = [...document.querySelectorAll("input")].filter(usable);
+  const password = inputs.find((el) => el.type === "password" && !/one-time-code/.test(el.autocomplete));
+  return { inputs: inputs.length, password: Boolean(password), passwordInForm: Boolean(password?.form) };
+}
+
+/**
  * Put values into this frame's form fields. Runs only in frames the
  * background script already matched to the approved origin; it checks again
  * here, because a frame can navigate between the two steps.
  *
  * `what` may hold { username, password, code }. Returns which were filled.
+ *
+ * `how.submit` is for a fill the agent asked for. The agent can read the page,
+ * so the less time a password sits in it the better: the form holding what
+ * was filled is submitted in the same breath, and a password field that is
+ * not inside a form (nothing to submit, so it would just sit there) is not
+ * filled at all; `refused` then says so.
  */
-export function fillFrame(origin, what) {
+export function fillFrame(origin, what, how = {}) {
   if (location.origin !== origin) return { filled: [] };
   const usable = (el) => {
     const box = el.getBoundingClientRect();
@@ -37,9 +60,12 @@ export function fillFrame(origin, what) {
   const filled = [];
 
   const password = inputs.find((el) => el.type === "password" && !/one-time-code/.test(el.autocomplete));
+  if (how.submit && what.password !== undefined && password && !password.form) return { filled: [], refused: "no_form" };
+  let toSubmit = null;
   if (what.password !== undefined && password) {
     put(password, what.password);
     filled.push("password");
+    toSubmit = password.form;
   }
   if (what.username) {
     const candidates = inputs.filter((el) => texty(el) && (!password || !password.form || el.form === password.form));
@@ -75,7 +101,16 @@ export function fillFrame(origin, what) {
     if (field) {
       put(field, what.code);
       filled.push("code");
+      toSubmit ??= field.form;
     }
   }
-  return { filled };
+  let submitted = false;
+  if (how.submit && toSubmit) {
+    // As pressing Enter in the field would: the page's own checks and its
+    // submit handler run. After this function has returned, so its answer
+    // gets back before the page starts to leave.
+    setTimeout(() => toSubmit.requestSubmit(), 0);
+    submitted = true;
+  }
+  return { filled, submitted };
 }

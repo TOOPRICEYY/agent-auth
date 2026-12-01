@@ -158,6 +158,15 @@ export interface FillRequest {
   browser: FillBrowser;
   wants_otp: boolean;
   keys: WrappedKey[];
+  /**
+   * Who started it. "agent": nobody at the browser clicked; the agent asked.
+   * Absent from brokers that predate this, which only ever meant "person".
+   */
+  asked_by?: "person" | "agent";
+  /** The agent's own words. Unverified: show it as a claim. */
+  reason?: string;
+  /** The tab's title as Chrome reports it. Written by the web page: show it as such. */
+  tab_title?: string;
 }
 
 export interface SignedFillRequest {
@@ -176,6 +185,13 @@ export interface FillDecision {
   keys: ReleasedKey[];
   otp: SealedText | null;
   browser_mac: string;
+  /**
+   * Sent only in answer to a request the agent started: this phone's signed
+   * word that its screen said so. The broker refuses an approval without it.
+   */
+  asked_by?: "agent";
+  /** With a deny of an agent's request: the agent may not ask on this site again. */
+  never_for_agent?: boolean;
 }
 
 export interface SignedFillDecision {

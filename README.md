@@ -245,7 +245,7 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `policy.toml`, environment variables, files under `~/.agent-auth` |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design choices and why, and the real-versus-stub table |
-| [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md) | Filling a stored login into your own Chrome, approved on your phone: setup, design, limits |
+| [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md) | Filling a stored login into your own Chrome, approved on your phone, whether you click or the agent asks: setup, design, limits |
 | [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md); pairing and approval not yet tried on a device |
 | [protocol/README.md](protocol/README.md) | The signed wire messages and test vectors |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developing, testing, and the rules for security-sensitive changes |

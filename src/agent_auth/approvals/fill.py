@@ -92,9 +92,22 @@ def check_browser(browser: FillBrowser) -> None:
         raise FillRejected("the extension's key or nonce is malformed")
 
 
+_AGENT_ONLY = frozenset({"asked_by", "never_for_agent"})
+
+
+def wire(decision: FillDecision) -> dict:
+    """The decision as the phone sent it, which is what it signed and MACed.
+
+    The two agent-only fields are on the wire only when the phone put them
+    there; filling in their defaults would change the bytes under the
+    signature of every phone that did not.
+    """
+    return decision.model_dump(mode="json", exclude=set(_AGENT_ONLY - decision.model_fields_set))
+
+
 def mac_input(decision: FillDecision | dict) -> bytes:
     """What `browser_mac` covers: the whole decision except the MAC itself."""
-    body = decision.model_dump(mode="json") if isinstance(decision, FillDecision) else dict(decision)
+    body = wire(decision) if isinstance(decision, FillDecision) else dict(decision)
     body.pop("browser_mac", None)
     return canonical_bytes({"purpose": "agent-auth/fill-mac/v1", "decision": body})
 
@@ -109,6 +122,9 @@ def build_request(
     browser: FillBrowser,
     keys: list[WrappedKey],
     now: int | None = None,
+    asked_by: str = "person",
+    reason: str = "",
+    tab_title: str = "",
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -123,6 +139,9 @@ def build_request(
         browser=browser,
         wants_otp=Method.OTP in methods,
         keys=keys,
+        asked_by=asked_by,
+        reason=reason[:200],
+        tab_title=tab_title[:120],
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -145,7 +164,7 @@ def accept(
     device = devices.get(decision.device_id)
     if device is None:
         raise FillRejected("answer from an unknown device")
-    if not signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
+    if not signing.verify(device.public_key, wire(decision), signed_decision.sig):
         raise FillRejected("bad signature")
     if not may_approve(device, request.origin):
         raise FillRejected("policy does not accept this approver for this site")
@@ -157,6 +176,10 @@ def accept(
         raise FillRejected("answer arrived after the request expired")
     if decision.verdict is Verdict.DENY:
         raise FillDenied("the fill was denied on the phone")
+    if decision.asked_by != request.asked_by:
+        # A phone that approved an agent's request without saying it knew the
+        # agent asked showed its owner the wrong screen.
+        raise FillRejected("the phone app is too old to show that the agent asked; update it")
     needed = {k.item for k in request.keys if k.device_id == device.device_id}
     if needed - {k.item for k in decision.keys}:
         raise FillRejected("the phone did not release every key this fill needs")
@@ -180,7 +203,9 @@ class BrowserFills:
         audit: AuditLog,
         may_approve: Callable[[Device, str], bool],
         clock: Callable[[], float] = time.time,
+        on_never: Callable[[str], None] | None = None,
     ):
+        self._on_never = on_never  # the owner said: the agent may not ask on this site again
         self._broker_id = broker_id
         self._key = key
         self._devices = devices
@@ -201,6 +226,9 @@ class BrowserFills:
         browser: FillBrowser,
         keys: list[WrappedKey],
         timeout_s: float = FILL_TTL_S,
+        asked_by: str = "person",
+        reason: str = "",
+        tab_title: str = "",
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -225,6 +253,9 @@ class BrowserFills:
             browser=browser,
             keys=keys,
             now=now,
+            asked_by=asked_by,
+            reason=reason,
+            tab_title=tab_title,
         )
         request = signed.request
         self._audit.append(
@@ -233,6 +264,7 @@ class BrowserFills:
             origin=origin,
             account=account,
             methods=[m.value for m in methods],
+            asked_by=asked_by,
         )
         try:
             await asyncio.gather(*(c.deliver(signed) for c in self._channels))
@@ -251,10 +283,20 @@ class BrowserFills:
                         decision = accept(signed, answer, self._devices, self._may_approve, int(self._clock()))
                     except FillDenied:
                         self._cooldown[(origin, account)] = int(self._clock()) + DENY_COOLDOWN_S
-                        self._audit.append("fill.denied", request_id=request.id, origin=origin)
+                        # accept() checked the signature before it looked at the
+                        # verdict, so this flag is the owner's own.
+                        never = asked_by == "agent" and answer.decision.never_for_agent
+                        self._audit.append("fill.denied", request_id=request.id, origin=origin, asked_by=asked_by, never_for_agent=never)
+                        if never and self._on_never:
+                            self._on_never(origin)
                         raise
                     self._audit.append(
-                        "fill.approved", request_id=request.id, origin=origin, account=account, device=decision.device_id
+                        "fill.approved",
+                        request_id=request.id,
+                        origin=origin,
+                        account=account,
+                        device=decision.device_id,
+                        asked_by=asked_by,
                     )
                     return signed, decision
             finally:

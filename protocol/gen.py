@@ -143,7 +143,16 @@ def main() -> None:
             WrappedKey(item="itm_test", device_id="dev_test", epk=wrapped.epk, ct=wrapped.ct),
             WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
         ],
+    )
+    agent_fill = fill.model_copy(
+        update={
+            "id": "fill_test_0002",
+            "asked_by": "agent",
+            "reason": "Signing in to read your invoices.",
+            "tab_title": "Sign in – Example",
+        }
     ).model_dump(mode="json")
+    fill = fill.model_dump(mode="json")
     login = {"username": "gabriel", "password": "hunter2 – “quoted” 日本"}
     item_nonce = bytes(range(100, 112))
     item_ct = item_nonce + AESGCM(ITEM_KEY).encrypt(
@@ -174,6 +183,8 @@ def main() -> None:
             + b64u_encode(json.dumps(browser_card, separators=(",", ":"), ensure_ascii=False).encode()),
             "items": [{"item": "itm_test", "kind": "password", "ct": b64u_encode(item_ct)}],
             "login": login,
+            "agent_request": agent_fill,
+            "agent_sig": signing.sign(TEST_KEY, agent_fill),
         },
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
     }

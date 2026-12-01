@@ -505,13 +505,18 @@ class FillIn(BaseModel):
     account: str
     methods: list[str]
     browser: dict
+    # Set when the extension is acting on a request the agent left (see
+    # /browser/agent-fill). The reason shown on the phone is the one the broker
+    # holds for that request, never one sent here.
+    agent_request: str | None = None
+    tab_title: str = ""
 
 
 @app.post("/browser/fill")
 async def browser_fill(body: FillIn):
     from pydantic import ValidationError
 
-    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, wire
     from agent_auth.approvals.models import FillBrowser, Method
 
     origin, site = _fill_site(body.url)
@@ -538,24 +543,130 @@ async def browser_fill(body: FillIn):
         or (Method.TOTP in stored and not account.has_totp)
     ):
         return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]"}
+    wish = None
+    if body.agent_request is not None:
+        from agent_auth.approvals.agent_fill import AgentFillRefused
+
+        if not site.agent_fill:
+            return {"status": "off", "detail": f"the agent may not ask for fills on {origin}"}
+        try:
+            wish = broker.agent_fills.claim(body.agent_request, origin, body.account, [m.value for m in methods])
+        except AgentFillRefused as e:
+            return {"status": "refused", "detail": str(e)}
+
+    def ended(status: str, detail: str) -> dict:
+        # The agent hears how its request ended from here when the phone said
+        # no; after an approval, from the extension once it has filled.
+        if wish is not None:
+            broker.agent_fills.finish(wish.id, status, detail)
+        return {"status": status, "detail": detail}
+
     keys = vault.key_requests(origin, body.account, stored) if stored else []
     items = vault.ciphertexts(origin, body.account, stored) if stored else []
     try:
         signed, decision = await broker.fills.fill(
-            origin=origin, account=body.account, methods=methods, browser=browser, keys=keys
+            origin=origin,
+            account=body.account,
+            methods=methods,
+            browser=browser,
+            keys=keys,
+            asked_by="agent" if wish else "person",
+            reason=wish.reason if wish else "",
+            tab_title=body.tab_title if wish else "",
         )
     except FillDenied as e:
-        return {"status": "denied", "detail": str(e)}
+        return ended("denied", str(e))
     except FillRejected as e:
-        return {"status": "rejected", "detail": str(e)}
+        return ended("rejected", str(e))
     except FillError as e:
-        return {"status": "unavailable", "detail": str(e)}
+        return ended("unavailable", str(e))
     return {
         "status": "approved",
         "request": signed.request.model_dump(mode="json"),
-        "decision": decision.model_dump(mode="json"),
+        # As the phone sent it: the extension checks a MAC over these bytes.
+        "decision": wire(decision),
         "items": items,
     }
+
+
+# The agent asking for a fill in the person's own Chrome. The agent names a
+# site; the extension, which is listening, fills the tab in front if and only
+# if Chrome says that tab is on that site, after the phone approves. What the
+# agent gets back is how it ended, in words. See approvals/agent_fill.py.
+
+_AGENT_FILL_KINDS = {"password": "password", "code": "totp", "phone_code": "otp"}
+_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed"}
+
+
+class AgentFillIn(BaseModel):
+    url: str
+    account: str | None = None
+    fill: str = "password"
+    reason: str = ""
+
+
+@app.post("/browser/agent-fill")
+async def browser_agent_fill(body: AgentFillIn):
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    where = f'[site."{origin}"] in the agent-auth policy file'
+    if not site.fill_in_browser:
+        return {"status": "off", "detail": f"Filling in Chrome is off for {origin}. The owner allows it with "
+                f"fill_in_browser = true under {where}. Do not retry; tell the user."}
+    if not site.agent_fill:
+        return {"status": "off", "detail": f"The owner set agent_fill = false under {where}: the agent may not ask "
+                "for fills on this site. Do not retry; tell the user."}
+    if body.fill not in _AGENT_FILL_KINDS:
+        raise HTTPException(400, "fill must be one of: password, code, phone_code")
+    method = Method(_AGENT_FILL_KINDS[body.fill])
+    if not site.allows(method):
+        return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
+    if method is Method.OTP:
+        labels = [a.label for a in broker.vault.accounts(origin)]
+        account = body.account or (labels[0] if len(labels) == 1 else "code only")
+    else:
+        have = "has_password" if method is Method.PASSWORD else "has_totp"
+        labels = [a.label for a in broker.vault.accounts(origin) if getattr(a, have)]
+        if body.account is not None and body.account not in labels:
+            return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]"}
+        if body.account is None and len(labels) != 1:
+            return {
+                "status": "refused",
+                "detail": f"nothing of that kind is stored for {origin}"
+                if not labels
+                else f"several accounts are stored for {origin}; name one of: {', '.join(labels)}",
+            }
+        account = body.account or labels[0]
+    try:
+        return await broker.agent_fills.ask(
+            origin=origin, url=origin + "/", account=account, methods=[method.value], reason=body.reason
+        )
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+
+@app.get("/browser/agent-fill/next")
+async def browser_agent_fill_next(wait: float = 25.0):
+    """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
+    wish = await _broker().agent_fills.next(max(0.0, min(wait, 25.0)))
+    return {"status": "ok", "wish": wish.public() if wish else None}
+
+
+class AgentFillDone(BaseModel):
+    id: str
+    status: str
+    detail: str = ""
+
+
+@app.post("/browser/agent-fill/done")
+async def browser_agent_fill_done(body: AgentFillDone):
+    """The extension saying how an agent's request ended. Words for the agent; nothing depends on them."""
+    if body.status not in _AGENT_DONE:
+        raise HTTPException(400, "unknown status")
+    return {"status": "ok", "known": _broker().agent_fills.finish(body.id, body.status, body.detail)}
 
 
 class EnrolIn(BaseModel):

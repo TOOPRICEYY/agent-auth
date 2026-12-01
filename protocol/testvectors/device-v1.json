@@ -44,7 +44,7 @@
       "v": 1,
       "kind": "browser_fill",
       "request_id": "fill_test_0001",
-      "request_hash": "HC_E9PL2JSWZs4f2qsLa5CBAq_hun6RYjj5KOh76fLk",
+      "request_hash": "LQEqLFG_qBUe4CArdyEi9oSgtEtlQv_oOHOLuF5jHF4",
       "verdict": "approve",
       "device_id": "dev_test",
       "decided_at": 1800000010,
@@ -56,8 +56,31 @@
         }
       ],
       "otp": null,
-      "browser_mac": "grGXu97vHUYJ_bRja3pJtgyz4tTymD60FCJmcSkKjbY"
+      "browser_mac": "zSWOQJMJzIJsQXJeoFf5A_0izu6zuvy9W2v_pWSrMUg"
     },
-    "sig": "9GxdYumVi4o-O9H8UtmvXY9Tl8P2HsgsAU9YMpT1OVFHOu2Foa2tiWIbcZhCbbvMkeWmXdukgpb7TGiyyKpxZQ"
+    "sig": "KsWeP902JmAJZHAz_-z7OTmqV0QhHjPfv6QkRNZ_XeRvgEJeBzZJeJs_PjT6TA1Sy6111kApOBrgnpz5Bsti7A"
+  },
+  "fill_agent": {
+    "decision": {
+      "v": 1,
+      "kind": "browser_fill",
+      "request_id": "fill_test_0002",
+      "request_hash": "ANjwADi7ZGoDlrv_sLxa0ilzW8YsGbMyiizxQRWgku0",
+      "verdict": "approve",
+      "device_id": "dev_test",
+      "decided_at": 1800000010,
+      "keys": [
+        {
+          "item": "itm_test",
+          "epk": "BKKOONyrFom5wvQTFBk5QW_qncyOatdqihNCK7TBHm4yaVsaDRQAM-fg6qVjT7Xm02vu3LxnrT7rWot_R3pZv9o",
+          "ct": "JygpKissLS4vMDEyX7Jl-ZVMoV-RrZs6nqyuO8yXsoRxKwzXjYNqIrCahHWJY6q_V8ow4gYZg-aLDLbF"
+        }
+      ],
+      "otp": null,
+      "asked_by": "agent",
+      "never_for_agent": false,
+      "browser_mac": "kyMSmaqy3AuaG9o2Ku6_OLbkBtQgRVLumHbAxwIqV2g"
+    },
+    "sig": "vP0OToT_yh3nSkkQnRceiaJlgg-QKiZn8AMUKL9a-VpUlG85ADDyb11KP8T51Y4E3tHBfz-9gdkmWDJdf_tHGw"
   }
 }

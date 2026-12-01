@@ -108,3 +108,61 @@ def test_password_and_code_together_on_one_page(browser):
 def test_a_page_with_only_a_name_box_gets_only_the_name(browser):
     filled, values, _ = fill(browser, '<form><input name="identifier" type="email"></form>', LOGIN)
     assert filled == ["username"] and values == {"identifier": "gabriel"}
+
+
+# -- a fill the agent asked for: submitted at once, and only from a form ----------------------
+
+
+def agent_fill(browser, html: str, what: dict):
+    """Run fillFrame as an agent's fill does. Returns (its answer, what the page saw submitted, the field values)."""
+    page = browser.new_page()
+    page.route("**/*", lambda route: route.fulfill(body=f"<!doctype html><body>{html}", content_type="text/html"))
+    page.goto(f"{ORIGIN}/signin")
+    page.evaluate(
+        """() => { window.sent = []; document.addEventListener("submit", (e) => {
+             e.preventDefault(); window.sent.push(Object.fromEntries(new FormData(e.target))); }); }"""
+    )
+    probe = page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", ORIGIN)
+    answer = page.evaluate(f"([origin, what]) => {{ {SOURCE}; return fillFrame(origin, what, {{ submit: true }}); }}", [ORIGIN, what])
+    page.wait_for_timeout(100)  # the submit is queued behind the answer
+    sent = page.evaluate("window.sent")
+    values = page.evaluate("Object.fromEntries([...document.querySelectorAll('input')].map(el => [el.name, el.value]))")
+    page.close()
+    return probe, answer, sent, values
+
+
+def test_an_agents_fill_submits_the_form_in_the_same_step(browser):
+    html = '<form id="search"><input name="q"></form><form><input name="user"><input name="pass" type="password"></form>'
+    probe, answer, sent, _ = agent_fill(browser, html, LOGIN)
+    assert probe == {"inputs": 3, "password": True, "passwordInForm": True}
+    assert sorted(answer["filled"]) == ["password", "username"] and answer["submitted"] is True
+    # The sign-in form, once, with what was filled; not the other form on the page.
+    assert sent == [{"user": "gabriel", "pass": "pw-123"}]
+
+
+def test_an_agents_fill_leaves_a_password_field_outside_a_form_empty(browser):
+    html = '<input name="user"><input name="pass" type="password"><button>Go</button>'
+    probe, answer, sent, values = agent_fill(browser, html, LOGIN)
+    assert probe["password"] is True and probe["passwordInForm"] is False
+    # Nothing to submit means the password would sit in the page for the agent to read: so nothing, not even the name.
+    assert answer == {"filled": [], "refused": "no_form"}
+    assert sent == [] and values == {"user": "", "pass": ""}
+    # A person's own fill of the same page is unchanged.
+    filled, values, _ = fill(browser, html, LOGIN)
+    assert filled == ["password", "username"] and values["pass"] == "pw-123"
+
+
+def test_an_agents_code_is_submitted_when_it_has_a_form_and_only_then(browser):
+    _, answer, sent, _ = agent_fill(browser, '<form><input name="otp" autocomplete="one-time-code"></form>', {"code": "123456"})
+    assert answer["filled"] == ["code"] and answer["submitted"] is True and sent == [{"otp": "123456"}]
+    _, answer, sent, values = agent_fill(browser, '<input name="otp" autocomplete="one-time-code">', {"code": "123456"})
+    assert answer["filled"] == ["code"] and answer["submitted"] is False and sent == [] and values == {"otp": "123456"}
+
+
+def test_the_look_before_asking_reads_no_values_and_nothing_elsewhere(browser):
+    page = browser.new_page()
+    page.route("**/*", lambda route: route.fulfill(body='<!doctype html><body><input name="user" value="typed by someone">', content_type="text/html"))
+    page.goto(f"{ORIGIN}/signin")
+    assert page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", ORIGIN) == {"inputs": 1, "password": False, "passwordInForm": False}
+    assert page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", "https://other.example") is None
+    page.close()

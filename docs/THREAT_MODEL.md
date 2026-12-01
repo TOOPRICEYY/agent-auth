@@ -224,8 +224,19 @@ The companion extension ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)) puts a
 stored login into the browser you use yourself, for sites where you set
 `fill_in_browser = true`. What that changes:
 
-- **For an agent with MCP tools only (level 0): nothing.** No tool starts a
-  fill, and a fill answers to the extension, not to the agent.
+- **For an agent with MCP tools only (level 0): it can ask, and nothing
+  more.** `fill_in_my_browser` names a site; the extension acts only on the
+  tab in front, only if Chrome says that tab is on that site, and only after
+  the phone approves a request that says the agent asked. The answer goes to
+  the extension, and the agent hears how it ended. On by default where
+  `fill_in_browser` is on; `agent_fill = false` per site, the phone's "never
+  for this site", or withholding the extension's site access turns it off.
+- **For an agent that also drives that Chrome: the password, once you approve.**
+  This is the one place an approval can put a secret where the agent can read
+  it. The agent can read the page it is on, so a password filled at its
+  request is readable to it until the form is sent, which the extension does
+  in the same step. This was chosen knowingly, for machines where nobody is
+  at the keyboard. Where it is not acceptable, set `agent_fill = false`.
 - **For a web page: nothing new to ask with.** Pages cannot message the
   extension. A secret is filled only into frames of the origin Chrome itself
   reports for the tab, which is the origin the phone showed and the stored

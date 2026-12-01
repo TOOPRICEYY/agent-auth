@@ -47,6 +47,60 @@ When the code is asked for on a later page, open the menu again there and
 choose **Fill the code**. The same goes for sites that ask for the username
 first and the password on the next page.
 
+## Letting the agent ask
+
+An agent that drives your Chrome (through a browsing extension of its own, for
+example) can reach a sign-in page with nobody at the keyboard. It can then ask
+for the fill itself, with the MCP tool `fill_in_my_browser(url, fill, account,
+reason)`. You still approve each one on your phone, and that is all you do.
+
+It is **on by default wherever `fill_in_browser = true`**, and needs one thing
+from you first: on the extension's options page, under **Let the agent ask**,
+choose the sites (or every site). Chrome lets an extension touch a page nobody
+clicked on only with that grant, so without it the agent cannot ask at all.
+
+What happens when it asks:
+
+1. The agent names a site, what to fill (`password`, `code` for an
+   authenticator code, or `phone_code` for one you type on the phone) and a
+   reason. It does not name a tab, a frame or an address to open.
+2. The extension looks at **the tab in front** in the window you last used. If
+   Chrome's own record of that tab is not the site named, it stops: your phone
+   is not asked and the agent is told "wrong tab". The same if the page has no
+   field to fill, or its password field is not inside a form.
+3. Your phone shows **Requested by the agent, not by you**, the site and
+   account, the agent's reason marked as unverified, the page's title, and four
+   digits. The same digits are on the extension's toolbar button.
+4. On Approve, the extension fills the fields and **submits the form in the
+   same step**. Nothing is kept afterwards: a code asked for on the next page
+   is a new request and a new approval.
+5. The agent is told how it ended, in words: filled, denied, wrong tab. Never a
+   value.
+
+Ways to say no:
+
+| Where | What it does |
+|---|---|
+| **Deny** on the phone | Nothing is filled. The agent cannot ask again on that site for a minute. |
+| **Deny, and never let the agent ask on this site** on the phone | As Deny, and the broker refuses the agent on that site from then on. You can still fill there yourself. `agent-auth chrome agent` lists such sites; `agent-auth chrome agent --allow https://example.com` reopens one. |
+| `agent_fill = false` under the site in the policy file | The agent cannot ask on that site; the phone never rings. |
+| Remove the site under **Let the agent ask** | The extension stops acting for the agent there. |
+
+**What you are trusting when you approve one.** The agent that asked is
+driving that browser. It can read the page it is on, so it can read a password
+that was just put into that page, in the moment before the form is sent, and
+it is signed in afterwards either way. Submitting at once makes that moment
+short; it does not remove it. A fill you start yourself has the same property
+for any agent that is watching the tab. If the agent must never be able to
+read a site's password, do not allow agent fills there: let agent-auth sign in
+inside its own browser instead, where the agent never sees the page while the
+secret is in it.
+
+An older phone app, from before this existed, would show an agent's request as
+"You asked Chrome to fill". The broker therefore accepts an approval of an
+agent's request only if the phone's signed answer says its screen named the
+agent; an old app's approval is refused with a message to update it.
+
 ## How it works
 
     extension  -> broker   "fill work@github.com", with the extension's public
@@ -122,6 +176,9 @@ storage or logged.
 - **Someone who photographs the code on the options page** can make this
   browser accept a login they chose (they still cannot read yours). Use
   **Make a new key** there if that happens.
+- **An agent you let ask can read what it had filled.** See "Letting the
+  agent ask" above. The phone approval decides whether; it cannot make the
+  page unreadable to what drives the browser.
 - **Sign-in forms inside a frame from another site** are not filled.
 - **Codes split across several boxes** (one digit each) are not filled yet.
 

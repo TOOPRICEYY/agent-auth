@@ -35,6 +35,7 @@ from agent_auth import native_host, state  # noqa: E402
 from agent_auth.approvals import signing  # noqa: E402
 from agent_auth.approvals.canonical import b64u_encode  # noqa: E402
 from agent_auth.approvals.devices import DeviceRegistry  # noqa: E402
+from agent_auth.approvals.fill import wire as fill_wire  # noqa: E402
 from agent_auth.approvals.models import SignedFillRequest, Verdict  # noqa: E402
 from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
 from agent_auth.vault.local import LocalVault  # noqa: E402
@@ -149,6 +150,7 @@ class Rig:
                 return False
 
         until(up, 60, "the daemon")
+        self.daemon = daemon  # the agent's way in: what the MCP tool calls
 
         # -- Chromium with the extension and the native messaging host
         ext = tmp / "extension"
@@ -232,10 +234,31 @@ class Rig:
         answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict)
         r = self.relay.post(
             f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
-            json={"envelope": answer.model_dump(mode="json")},
+            # Exactly the fields the phone signed, as the app sends them.
+            json={"envelope": {"decision": fill_wire(answer.decision), "sig": answer.sig}},
         )
         assert r.status_code == 202
         return signed
+
+    # -- the agent
+
+    def agent_asks(self, origin: str | None = None, **body) -> dict:
+        """Start what `fill_in_my_browser` starts, and return a holder that gets the agent's answer when it comes."""
+        got: dict = {}
+
+        def run():
+            r = self.daemon.post(
+                "/browser/agent-fill",
+                json={"url": f"{origin or self.site.origin}/login", "account": "work", "reason": "Reading your invoices.", **body},
+                timeout=60,
+            )
+            got.update(r.json())
+
+        threading.Thread(target=run, daemon=True).start()
+        return got
+
+    def badge(self, tab: int) -> str:
+        return self.ext_page.evaluate("id => chrome.action.getBadgeText({ tabId: id })", tab)
 
     def close(self):
         """Stop whatever was started. Safe on a rig whose setup failed half way."""
@@ -304,7 +327,7 @@ def test_a_login_is_filled_after_the_phone_approves_and_the_code_follows(rig):
     assert seen.request.browser.code == started["code"] and len(started["code"]) == 4
 
     done = rig.outcome(tab)
-    assert done["status"] == "done" and "Filled the password and username" in done["detail"]
+    assert done["status"] == "done" and "Filled the password and username" in done["detail"], done["detail"]
     assert rig.page.input_value("input[name=username]") == USERNAME
     assert rig.page.input_value("input[name=password]") == PASSWORD
     # The authenticator code had no field on this page. It waits, briefly, for the next one.
@@ -442,3 +465,74 @@ def test_a_waiting_password_is_dropped_when_the_tab_leaves_the_site(rig):
     rig.page.goto(f"{rig.site.origin}/login")
     assert "run out" in rig.send({"type": "fillHeld", "tabId": tab})["error"]
     assert rig.page.input_value("input[name=password]") == ""
+
+
+# -- the agent asking, with nobody clicking anything --------------------------------------------
+
+
+def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
+    rig.site.posts.clear()
+    rig.page.goto(f"{rig.site.origin}/login")
+    rig.page.bring_to_front()
+    tab = rig.tab()
+    answer = rig.agent_asks()
+    seen = rig.phone_answers(before=lambda: until(lambda: rig.badge(tab), what="the digits on the toolbar button"))
+    # The phone was told who asked, in whose words, about which page; and the digits are the ones Chrome shows.
+    assert (seen.request.asked_by, seen.request.reason) == ("agent", "Reading your invoices.")
+    assert (seen.request.origin, seen.request.account, seen.request.methods) == (rig.site.origin, "work", ["password"])
+    assert seen.request.tab_title == "Sign in" or seen.request.tab_title  # whatever the page calls itself, as Chrome reports it
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "filled" and "submitted the form" in answer["detail"]
+    assert PASSWORD not in json.dumps(answer) and USERNAME not in json.dumps(answer)
+    # Submitted in the same step: the site has the login and the tab has moved on.
+    rig.page.wait_for_url("**/login/totp")
+    assert [path for path, _ in rig.site.posts] == ["/login"]
+    assert rig.badge(tab) == ""
+    # Nothing waits in the extension afterwards: the code is its own request and its own approval.
+    assert rig.send({"type": "progress", "tabId": tab})["held"] is None
+    rig.send({"type": "seen", "tabId": tab})
+
+    answer = rig.agent_asks(fill="code")
+    seen = rig.phone_answers()
+    assert seen.request.methods == ["totp"] and seen.request.asked_by == "agent"
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "filled"
+    rig.page.wait_for_url("**/home")
+    rig.send({"type": "seen", "tabId": tab})
+
+
+def test_the_agent_cannot_have_a_tab_filled_that_is_not_in_front_or_not_on_that_site(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    # Another site's page is in front; the site the agent names is open behind it.
+    front = rig.context.new_page()
+    front.goto(f"{rig.other_origin}/login")
+    front.bring_to_front()
+    answer = rig.agent_asks()
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "wrong_tab" and rig.pending() == []
+    for page in (rig.page, front):
+        assert page.input_value("input[name=password]") == ""
+    # Naming the site that is in front does not help where the owner has not allowed filling.
+    answer = rig.agent_asks(origin=rig.other_origin)
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "off" and rig.pending() == []
+    # One of the extension's own pages in front: no site at all.
+    rig.ext_page.bring_to_front()
+    answer = rig.agent_asks()
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "wrong_tab" and rig.pending() == []
+    front.close()
+
+
+def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    rig.page.bring_to_front()
+    answer = rig.agent_asks()
+    rig.phone_answers(Verdict.DENY)
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "denied"
+    assert rig.page.input_value("input[name=password]") == ""
+    again = rig.agent_asks()
+    until(lambda: again, what="the agent's answer")
+    assert again["status"] == "refused" and "Do not retry" in again["detail"] and rig.pending() == []
+    rig.send({"type": "seen", "tabId": rig.tab()})

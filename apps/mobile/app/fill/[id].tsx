@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { fetchInbox, relayFor } from "@/approvals/inbox";
-import { type BrowserCard, browserMatches, buildFillDecision, fillWhat, parseBrowserCard } from "@/fill/fill";
+import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, fillWhat, parseBrowserCard } from "@/fill/fill";
 import type { FillRequest, Verdict } from "@/protocol/types";
 import { findBrowser, pinBrowser } from "@/storage/browserStore";
 import { loadIdentity } from "@/storage/identity";
@@ -16,7 +16,7 @@ type State =
   | { kind: "loading" }
   | { kind: "gone" }
   | { kind: "ready"; pairing: Pairing; request: FillRequest; pinned: BrowserCard | null }
-  | { kind: "sent"; verdict: Verdict };
+  | { kind: "sent"; verdict: Verdict; never?: boolean };
 
 /**
  * Fill a login into the person's own Chrome.
@@ -27,6 +27,12 @@ type State =
  * match. And the pin: keys are sealed only to an extension this camera has
  * scanned. The first fill from a new Chrome asks for that scan; a scan that
  * does not match the request is a dead end.
+ *
+ * A request can also come from the agent, with nobody at the browser having
+ * clicked. That is a different question ("may the agent have this typed for
+ * it?") and the screen says so before anything else, in the warning colours,
+ * with the agent's reason marked as the agent's own words. Deny then has a
+ * second form that ends it for the site.
  */
 export default function FillScreen() {
   const theme = useTheme();
@@ -84,7 +90,7 @@ export default function FillScreen() {
     }
   }
 
-  async function send(verdict: Verdict) {
+  async function send(verdict: Verdict, never = false) {
     if (state.kind !== "ready") return;
     setBusy(true);
     setError(null);
@@ -102,11 +108,12 @@ export default function FillScreen() {
           pinned ?? undefined,
           { open: k.open, random: Crypto.getRandomBytes },
           otp,
+          never,
         );
         return { decision, sig: k.sign(decision) };
       });
       await relayFor(pairing).decide(request.id, signed);
-      setState({ kind: "sent", verdict });
+      setState({ kind: "sent", verdict, never });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not send your answer.");
     } finally {
@@ -127,6 +134,11 @@ export default function FillScreen() {
     return (
       <View style={styles.centered}>
         <Text style={[styles.title, { color: theme.text }]}>{state.verdict === "approve" ? "Sent to Chrome" : "Denied"}</Text>
+        {state.never ? (
+          <Text style={[styles.body, { color: theme.muted }]}>
+            The agent will not be able to ask on this site again. To undo that, on the computer: agent-auth chrome agent
+          </Text>
+        ) : null}
         <Button color={theme.accent} label="Done" onPress={() => router.replace("/")} />
       </View>
     );
@@ -154,10 +166,34 @@ export default function FillScreen() {
   }
 
   const needsCode = request.wants_otp && !/^\d{4,10}$/.test(otp);
+  const agent = askedByAgent(request);
 
   return (
     <ScrollView contentContainerStyle={styles.scroll}>
-      <Text style={[styles.label, { color: theme.muted }]}>You asked Chrome to fill</Text>
+      {agent ? (
+        <View style={[styles.card, { backgroundColor: theme.warnBg, borderColor: theme.deny }]}>
+          <Text style={[styles.body, styles.left, styles.bold, { color: theme.warnText }]}>
+            Requested by the agent, not by you.
+          </Text>
+          <Text style={[styles.small, { color: theme.warnText }]}>
+            Nobody clicked in Chrome. The agent can read the page it fills, so approve only if you want it signed in
+            here now.
+          </Text>
+          <Text style={[styles.label, { color: theme.warnText }]}>The agent says (unverified)</Text>
+          <Text style={[styles.body, styles.left, { color: theme.warnText }]} selectable>
+            {request.reason?.trim() ? `“${request.reason.trim()}”` : "It gave no reason."}
+          </Text>
+          {request.tab_title?.trim() ? (
+            <>
+              <Text style={[styles.label, { color: theme.warnText }]}>The page calls itself</Text>
+              <Text style={[styles.small, { color: theme.warnText }]} numberOfLines={2}>
+                {request.tab_title.trim()}
+              </Text>
+            </>
+          ) : null}
+        </View>
+      ) : null}
+      <Text style={[styles.label, { color: theme.muted }]}>{agent ? "The agent asked Chrome to fill" : "You asked Chrome to fill"}</Text>
       <Text style={[styles.origin, { color: theme.text }]} selectable>
         {request.origin}
       </Text>
@@ -170,13 +206,16 @@ export default function FillScreen() {
         <Text style={[styles.label, { color: theme.muted }]}>Chrome should be showing</Text>
         <Text style={[styles.code, { color: theme.text }]}>{request.browser.code}</Text>
         <Text style={[styles.small, { color: theme.muted }]}>
-          If it shows different digits, or you did not just ask, deny. Something else on the computer asked.
+          {agent
+            ? "They are on the agent-auth button in Chrome's toolbar. If it shows different digits, deny."
+            : "If it shows different digits, or you did not just ask, deny. Something else on the computer asked."}
         </Text>
       </View>
 
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <Text style={[styles.body, styles.left, { color: theme.text }]}>
-          Chrome will get {fillWhat(request)} for this site, and fill it into that page only.
+          Chrome will get {fillWhat(request)} for this site, and fill it into that page only
+          {agent ? ", then submit the form at once." : "."}
         </Text>
         <Text style={[styles.small, { color: theme.muted }]}>
           It is sealed to {pinned ? pinned.name : "the extension"} on its way, so the computer passing it on cannot
@@ -233,6 +272,15 @@ export default function FillScreen() {
         <Button color={theme.approve} label="Fill in Chrome" disabled={busy || needsCode} onPress={() => send("approve")} />
       ) : null}
       <Button color={theme.deny} outline label="Deny" disabled={busy} onPress={() => send("deny")} />
+      {agent ? (
+        <Button
+          color={theme.deny}
+          outline
+          label="Deny, and never let the agent ask on this site"
+          disabled={busy}
+          onPress={() => send("deny", true)}
+        />
+      ) : null}
     </ScrollView>
   );
 }

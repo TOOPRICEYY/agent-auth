@@ -1,0 +1,184 @@
+"""The agent asking for a fill in your own Chrome.
+
+Until now a fill started with a person clicking the extension. Here the agent
+starts one: "fill the login on the page I am on". What keeps that from being a
+way to pour secrets wherever the agent likes:
+
+  * The agent names a site and nothing else. It does not choose a tab or a
+    frame. The extension fills only the tab in front, and only if Chrome's own
+    record of that tab's address is the site named; otherwise nothing happens.
+  * Every one is approved on the phone, which says the agent asked and shows
+    the agent's reason as the agent's (unverified) words.
+  * One at a time, quiet for a minute after a Deny, and the owner can end it
+    for a site from the phone ("never for this site"), which is remembered
+    here until they allow it again.
+
+What it does not keep: the agent drives that browser and can read the page.
+A password filled at its request can be read by it before the form is sent.
+The form is submitted at once to make that window small; it cannot be closed.
+
+This file holds the waiting request (a "wish") between the agent's call and
+the extension collecting it. It never holds a secret.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from agent_auth.audit.log import AuditLog
+
+WISH_TTL_S = 150  # the phone's two minutes, and time for the extension to collect it
+COLLECT_S = 30  # an extension that is listening collects within its poll; longer means nobody is
+DENY_COOLDOWN_S = 60
+
+
+@dataclass
+class Wish:
+    id: str
+    origin: str
+    url: str
+    account: str
+    methods: list[str]
+    reason: str
+    expires_at: float
+    collected: bool = False
+    claimed: bool = False
+    outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+    def public(self) -> dict:
+        return {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
+
+
+class AgentFillRefused(Exception):
+    pass
+
+
+class AgentFills:
+    def __init__(self, blocked_path: Path, audit: AuditLog, clock: Callable[[], float] = time.time):
+        self._path = blocked_path
+        self._audit = audit
+        self._clock = clock
+        self._wish: Wish | None = None
+        self._arrived = asyncio.Event()
+        self._cooldown: dict[str, float] = {}
+        self._listening_at = 0.0
+
+    # -- sites the owner closed from the phone
+
+    def _blocked(self) -> list[str]:
+        try:
+            return list(json.loads(self._path.read_text()))
+        except (OSError, ValueError):
+            return []
+
+    def blocked(self, origin: str) -> bool:
+        return origin in self._blocked()
+
+    def block(self, origin: str) -> None:
+        sites = sorted({*self._blocked(), origin})
+        self._path.write_text(json.dumps(sites, indent=2))
+        self._path.chmod(0o600)
+        self._audit.append("agent_fill.blocked", origin=origin)
+
+    def unblock(self, origin: str) -> bool:
+        sites = self._blocked()
+        if origin not in sites:
+            return False
+        self._path.write_text(json.dumps([s for s in sites if s != origin], indent=2))
+        self._audit.append("agent_fill.unblocked", origin=origin)
+        return True
+
+    def blocked_sites(self) -> list[str]:
+        return self._blocked()
+
+    # -- the agent's side
+
+    async def ask(self, *, origin: str, url: str, account: str, methods: list[str], reason: str) -> dict:
+        """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
+        now = self._clock()
+        if self.blocked(origin):
+            raise AgentFillRefused(
+                f"the owner has said the agent may not ask for fills on {origin}. Do not ask again; tell them."
+            )
+        if now < self._cooldown.get(origin, 0):
+            raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
+        if self._wish is not None and not self._wish.outcome.done():
+            raise AgentFillRefused("another fill is already waiting; one at a time")
+        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + WISH_TTL_S)
+        self._wish = wish
+        self._arrived.set()
+        self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods)
+        try:
+            try:
+                # Nobody collecting it soon means no extension is connected;
+                # say so now instead of after two minutes.
+                waited = 0.0
+                while not wish.collected and waited < COLLECT_S:
+                    await asyncio.sleep(0.2)
+                    waited += 0.2
+                    if wish.outcome.done():
+                        break
+                if not wish.collected and not wish.outcome.done():
+                    return self._end(wish, "unavailable", "the agent-auth extension in Chrome is not connected. "
+                                     "The user must have it installed, linked to their phone, and Chrome open.")
+                return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), WISH_TTL_S))
+            except asyncio.TimeoutError:
+                return self._end(wish, "unavailable", "nothing came back from the browser in time")
+        finally:
+            if not wish.outcome.done():
+                wish.outcome.cancel()
+            if self._wish is wish:
+                self._wish = None
+
+    def _end(self, wish: Wish, status: str, detail: str) -> dict:
+        if status == "denied":
+            self._cooldown[wish.origin] = self._clock() + DENY_COOLDOWN_S
+        self._audit.append("agent_fill.ended", wish=wish.id, origin=wish.origin, status=status)
+        return {"status": status, "detail": detail}
+
+    # -- the extension's side
+
+    async def next(self, wait_s: float) -> Wish | None:
+        """The wish to act on, if one arrives within `wait_s`. Each is handed out once."""
+        deadline = self._clock() + wait_s
+        while True:
+            wish = self._wish
+            if wish and not wish.collected and not wish.outcome.done() and self._clock() < wish.expires_at:
+                wish.collected = True
+                return wish
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return None
+            self._arrived.clear()
+            try:
+                await asyncio.wait_for(self._arrived.wait(), remaining)
+            except asyncio.TimeoutError:
+                return None
+
+    def claim(self, wish_id: str, origin: str, account: str, methods: list[str]) -> Wish:
+        """The fill the extension is now asking for must be the one the agent wished: same site, account, kinds."""
+        wish = self._wish
+        if (
+            wish is None
+            or wish.id != wish_id
+            or wish.claimed
+            or wish.outcome.done()
+            or self._clock() >= wish.expires_at
+            or (wish.origin, wish.account, sorted(wish.methods)) != (origin, account, sorted(methods))
+        ):
+            raise AgentFillRefused("no such request from the agent is waiting")
+        wish.claimed = True
+        return wish
+
+    def finish(self, wish_id: str, status: str, detail: str) -> bool:
+        wish = self._wish
+        if wish is None or wish.id != wish_id or wish.outcome.done():
+            return False
+        wish.outcome.set_result({"status": status[:20], "detail": detail[:300]})
+        return True

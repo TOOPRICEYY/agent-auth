@@ -20,10 +20,15 @@
 //      script's memory for at most HOLD_MS, tied to the tab and origin, and
 //      is dropped on use, on timeout, or when the tab leaves the site.
 //      Nothing secret is written to storage or logged.
+//   5. Who asked? Usually you, by clicking. The agent may ask too (the last
+//      section of this file), and then the rules tighten: it names a site and
+//      nothing else, only the tab in front is filled and only if Chrome says
+//      it is on that site, the phone is told the agent asked, the form is
+//      submitted at once, and nothing is held afterwards.
 
 import { ensureKeys } from "./keys.js";
 import { AnswerError, b64uEncode, newAsk, openAnswer, totpCode } from "./lib.js";
-import { fillFrame, frameOrigin } from "./page.js";
+import { fillFrame, frameOrigin, probeFrame } from "./page.js";
 
 const HOST = "com.agentauth.fill";
 const HOLD_MS = 60_000;
@@ -85,14 +90,19 @@ async function originOf(tabId) {
   return url.protocol === "https:" || local ? { origin: url.origin, url: url.origin + "/" } : null;
 }
 
-async function fillTab(tabId, origin, what) {
+/** The documents in this tab that are the approved origin's own. Throws if the tab itself has left it. */
+async function framesOf(tabId, origin) {
   const now = await originOf(tabId);
   if (now?.origin !== origin) throw new Error("The tab moved to another site while you were approving. Nothing was filled.");
   // Ask every reachable frame which origin it is, and send values only to
   // the documents that match. A frame from anywhere else never receives them,
   // not even into this extension's isolated script there.
   const frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameOrigin });
-  const documentIds = frames.filter((f) => f.result === origin && f.documentId).map((f) => f.documentId);
+  return frames.filter((f) => f.result === origin && f.documentId).map((f) => f.documentId);
+}
+
+async function fillTab(tabId, origin, what) {
+  const documentIds = await framesOf(tabId, origin);
   if (documentIds.length === 0) return [];
   const results = await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: fillFrame, args: [origin, what] });
   return [...new Set(results.flatMap((r) => r.result?.filled ?? []))];
@@ -281,6 +291,212 @@ function forget() {
   if (job?.status !== "waiting") job = null;
   return {};
 }
+
+// -- the agent asking ----------------------------------------------------------------------
+//
+// The agent, through the broker, may leave a request: "fill <account> on
+// <site>". This script collects it over a native-messaging port it keeps
+// open, and carries it out under rules stricter than a click's, because
+// nobody at this browser chose the moment:
+//
+//   * Only where you allowed it: Chrome lets an extension touch a page nobody
+//     clicked on only with site access, which you grant on the options page.
+//     No grant, no listening.
+//   * Only the tab in front, and only if Chrome's record of it is the site
+//     named. The request cannot name a tab, a frame or a URL to open.
+//   * The phone is asked first and told the agent asked; the four digits are
+//     on this extension's toolbar badge meanwhile.
+//   * The form is submitted in the same step and nothing is kept afterwards,
+//     so each page that needs something is its own approval.
+//
+// The agent learns how it ended, in words, and never a value. It does drive
+// this browser, though, and can read a page it is on: see the docs.
+
+const PATTERNS = ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"];
+const RETRY_MS = 5_000;
+let agentPort = null;
+
+const mayTouch = (origin) => {
+  const u = new URL(origin);
+  return chrome.permissions.contains({ origins: [`${u.protocol}//${u.hostname}/*`] });
+};
+
+async function anyGrant() {
+  const granted = (await chrome.permissions.getAll()).origins ?? [];
+  return granted.length > 0;
+}
+
+function badge(tabId, text) {
+  // Best effort: the tab may be gone by the time the badge is cleared.
+  chrome.action.setBadgeBackgroundColor({ tabId, color: "#b3261e" }).catch(() => {});
+  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  chrome.action
+    .setTitle({ tabId, title: text ? `The agent asked to fill a login here. Your phone should show ${text}.` : "agent-auth" })
+    .catch(() => {});
+}
+
+function validWish(wish) {
+  return (
+    wish &&
+    typeof wish.id === "string" &&
+    typeof wish.origin === "string" &&
+    typeof wish.account === "string" &&
+    Array.isArray(wish.methods) &&
+    wish.methods.length > 0 &&
+    wish.methods.every((m) => ["password", "totp", "otp"].includes(m))
+  );
+}
+
+async function agentFill(wish) {
+  if (!validWish(wish)) return;
+  const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
+  if (job?.status === "waiting") return done("failed", "Another fill is waiting for the phone in this browser.");
+  if (!(await mayTouch(wish.origin))) {
+    return done("not_allowed", "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page.");
+  }
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const site = tab?.id === undefined ? null : await originOf(tab.id);
+  if (!site || site.origin !== wish.origin) {
+    return done("wrong_tab", "The tab in front in Chrome is not on that site, so the phone was not asked and nothing was filled.");
+  }
+  const tabId = tab.id;
+  const wantsPassword = wish.methods.includes("password");
+  let seen;
+  try {
+    const documentIds = await framesOf(tabId, site.origin);
+    const probes = documentIds.length
+      ? await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: probeFrame, args: [site.origin] })
+      : [];
+    seen = probes.map((p) => p.result).filter(Boolean);
+  } catch (e) {
+    return done("failed", e.message);
+  }
+  if (seen.every((p) => p.inputs === 0)) return done("nothing_filled", "There is no field to fill on that page. The phone was not asked.");
+  if (wantsPassword && seen.some((p) => p.password && !p.passwordInForm) && !seen.some((p) => p.passwordInForm)) {
+    return done("failed", "The password field on that page is not inside a form, so it could not be submitted at once. The user can fill it from the extension's menu. The phone was not asked.");
+  }
+
+  const keys = await ensureKeys();
+  const ask = newAsk();
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true };
+  job = mine;
+  badge(tabId, ask.code);
+  try {
+    const answer = await callHost({
+      type: "fill",
+      url: site.url,
+      account: wish.account,
+      methods: wish.methods,
+      browser: { enc_public_key: b64uEncode(keys.publicPoint), nonce: ask.nonce, code: ask.code },
+      agent_request: wish.id,
+      tab_title: String(tab.title ?? "").slice(0, 120),
+    });
+    if (answer.status !== "approved") {
+      // The broker has already told the agent; this is for the menu.
+      Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to fill this page. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
+      return;
+    }
+    const opened = await openAnswer(
+      answer,
+      { origin: site.origin, account: wish.account, methods: wish.methods, nonce: ask.nonce, code: ask.code },
+      keys,
+      Math.floor(Date.now() / 1000),
+    );
+    const what = {};
+    if (opened.login) {
+      what.username = opened.login.username;
+      what.password = opened.login.password;
+    }
+    if (opened.totp) what.code = await totpCode(opened.totp, Math.floor(Date.now() / 1000));
+    if (opened.otp) what.code = opened.otp;
+    const documentIds = await framesOf(tabId, site.origin);
+    const results = documentIds.length
+      ? await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: fillFrame, args: [site.origin, what, { submit: true }] })
+      : [];
+    const filled = [...new Set(results.flatMap((r) => r.result?.filled ?? []))];
+    const submitted = results.some((r) => r.result?.submitted);
+    const noForm = results.some((r) => r.result?.refused === "no_form");
+    let said;
+    if (filled.length === 0) {
+      said = noForm
+        ? "Nothing was filled: the password field is not inside a form."
+        : "Approved, but there was no field for it on the page any more. Nothing was filled.";
+    } else {
+      said = `Filled the ${filled.join(" and ")}` + (submitted ? " and submitted the form." : ". There was no form to submit.");
+      if (wantsPassword && !filled.includes("password")) {
+        said += " The page had no password field yet: once it shows one, ask again (the user approves again).";
+      }
+    }
+    Object.assign(mine, { status: "done", detail: `The agent asked. ${said}` });
+    await done(filled.length ? "filled" : "nothing_filled", said);
+  } catch (e) {
+    const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);
+    Object.assign(mine, { status: "failed", detail: `The agent asked to fill this page. Nothing was filled: ${why}.` });
+    await done("failed", `Nothing was filled: ${why}.`);
+  } finally {
+    badge(tabId, "");
+  }
+}
+
+function hangUp() {
+  const port = agentPort;
+  agentPort = null;
+  try {
+    port?.disconnect();
+  } catch {
+    // already gone
+  }
+}
+
+/** Keep one port open and ask it, over and over, whether the agent wants anything. */
+async function listen() {
+  if (!(await anyGrant())) return hangUp();
+  if (agentPort) return;
+  let port;
+  try {
+    port = chrome.runtime.connectNative(HOST);
+  } catch {
+    return; // not installed yet; the alarm tries again
+  }
+  agentPort = port;
+  const askNext = () => {
+    if (agentPort !== port) return;
+    try {
+      port.postMessage({ type: "agent_next" });
+    } catch {
+      if (agentPort === port) agentPort = null;
+    }
+  };
+  port.onMessage.addListener(async (answer) => {
+    if (agentPort !== port) return;
+    if (answer?.status !== "ok") return void setTimeout(askNext, RETRY_MS); // broker not running; do not spin
+    if (answer.wish) {
+      try {
+        await agentFill(answer.wish);
+      } catch {
+        // one bad request must not end the listening
+      }
+    }
+    askNext();
+  });
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    if (agentPort === port) agentPort = null;
+  });
+  askNext();
+}
+
+// The open port keeps this worker running. Should Chrome stop it anyway, or
+// the broker restart, the alarm starts the listening again within a minute.
+chrome.alarms.create("agent-listen", { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "agent-listen") listen();
+});
+chrome.runtime.onStartup.addListener(listen);
+chrome.runtime.onInstalled.addListener(listen);
+chrome.permissions.onAdded.addListener(listen);
+chrome.permissions.onRemoved.addListener(listen);
+listen();
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Only this extension's own pages. With no content scripts there is no

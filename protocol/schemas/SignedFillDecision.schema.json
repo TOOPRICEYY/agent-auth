@@ -3,6 +3,16 @@
     "FillDecision": {
       "additionalProperties": false,
       "properties": {
+        "asked_by": {
+          "default": "person",
+          "description": "Echo of request.asked_by: the phone's signed word that its screen said who asked. An approval of an agent's request without it is refused, which is what stops an app too old to show the difference from approving one as if the person had asked.",
+          "enum": [
+            "person",
+            "agent"
+          ],
+          "title": "Asked By",
+          "type": "string"
+        },
         "browser_mac": {
           "default": "",
           "description": "HMAC-SHA256 under the secret the phone scanned from the extension. Proves to the extension that its own phone wrote these keys, since anyone can seal to a public key.",
@@ -29,6 +39,12 @@
           "const": "browser_fill",
           "title": "Kind",
           "type": "string"
+        },
+        "never_for_agent": {
+          "default": false,
+          "description": "With a deny: stop the agent asking for fills on this site at all, until the owner allows it again.",
+          "title": "Never For Agent",
+          "type": "boolean"
         },
         "otp": {
           "anyOf": [
