@@ -32,6 +32,11 @@ export function browserCardUri(card: BrowserCard): string {
   return PREFIX + b64uEncode(utf8(JSON.stringify(body)));
 }
 
+/** Whether a scanned code is the Chrome extension's, before trying to read it. */
+export function isBrowserCard(uri: string): boolean {
+  return uri.startsWith(PREFIX);
+}
+
 export function parseBrowserCard(uri: string): BrowserCard {
   if (!uri.startsWith(PREFIX)) throw new Error("That is not the agent-auth code from Chrome's extension.");
   let body: Record<string, unknown>;

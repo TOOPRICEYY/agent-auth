@@ -18,6 +18,7 @@ import {
   fillWhat,
   macInput,
   parseBrowserCard,
+  isBrowserCard,
 } from "../fill/fill";
 import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
@@ -459,5 +460,12 @@ describe("a session hand-over", () => {
     const deny = buildSessionDecision(session.request, "dev_test", "deny", LIVE, undefined, undefined, true);
     expect([deny.verdict, deny.never_for_agent, deny.keys, deny.browser_mac]).toEqual(["deny", true, [], ""]);
     expect(sessionAnswer().decision.never_for_agent).toBe(false);
+  });
+});
+
+describe("the Chrome extension's code in the pair scanner", () => {
+  it("is told apart from a pairing code before either is read", () => {
+    expect(isBrowserCard(broker.fill.browser_card)).toBe(true);
+    expect(isBrowserCard(broker.transfer.new_device_card)).toBe(false);
   });
 });
