@@ -21,7 +21,12 @@ function show(...nodes) {
 
 function waiting(job) {
   show(
-    el("p", { textContent: `Approve on your phone to fill “${job.account}”.` }),
+    el("p", {
+      className: job.agent ? "warn" : "",
+      textContent: job.agent
+        ? `The agent asked to ${job.session ? "sign this browser in as" : "fill"} “${job.account}” here. Approve on your phone only if you expected that.`
+        : `Approve on your phone to fill “${job.account}”.`,
+    }),
     el("p", { className: "muted", textContent: "Your phone should show these digits. If it shows others, deny." }),
     el("p", { className: "code", textContent: job.code }),
     el("p", { className: "muted", textContent: "First time with this browser? Your phone will ask to scan its code: use “Link your phone” below." }),

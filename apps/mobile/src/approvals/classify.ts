@@ -1,5 +1,6 @@
 import { checkFill } from "../fill/fill";
-import type { SignedFillRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
+import type { SignedFillRequest, SignedRequest, SignedSessionRequest, SignedTransferRequest } from "../protocol/types";
+import { checkSession } from "../session/session";
 import { checkTransfer } from "../transfer/transfer";
 
 import { checkRequest } from "./decide";
@@ -8,6 +9,7 @@ export type Classified =
   | { kind: "approval"; signed: SignedRequest }
   | { kind: "transfer"; signed: SignedTransferRequest }
   | { kind: "fill"; signed: SignedFillRequest }
+  | { kind: "session"; signed: SignedSessionRequest }
   /** Expired, or meant for another phone. Nothing to show, nothing wrong. */
   | { kind: "ignore" }
   /** Failed verification. Counted, never displayed. */
@@ -31,6 +33,12 @@ export function classify(
       const signed = envelope as SignedFillRequest;
       const problem = checkFill(signed, broker, nowS);
       if (problem === null) return { kind: "fill", signed };
+      return problem === "expired" ? { kind: "ignore" } : { kind: "dropped" };
+    }
+    if (request.kind === "browser_session") {
+      const signed = envelope as SignedSessionRequest;
+      const problem = checkSession(signed, broker, nowS);
+      if (problem === null) return { kind: "session", signed };
       return problem === "expired" ? { kind: "ignore" } : { kind: "dropped" };
     }
     if ("kind" in request) {

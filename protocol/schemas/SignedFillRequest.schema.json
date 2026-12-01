@@ -35,6 +35,16 @@
           "title": "Account",
           "type": "string"
         },
+        "asked_by": {
+          "default": "person",
+          "description": "person: someone clicked in the extension. agent: the agent asked, and nobody at the browser did.",
+          "enum": [
+            "person",
+            "agent"
+          ],
+          "title": "Asked By",
+          "type": "string"
+        },
         "broker_id": {
           "title": "Broker Id",
           "type": "string"
@@ -77,6 +87,20 @@
         "origin": {
           "description": "The tab's origin, read by the extension from Chrome, not from the page.",
           "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "The agent's own words. Unverified.",
+          "maxLength": 200,
+          "title": "Reason",
+          "type": "string"
+        },
+        "tab_title": {
+          "default": "",
+          "description": "The tab's title as Chrome reports it. Set by the page.",
+          "maxLength": 120,
+          "title": "Tab Title",
           "type": "string"
         },
         "v": {

@@ -81,7 +81,7 @@ export interface PendingEnvelope {
   id: string;
   expires_at: number;
   /** Unverified, and of either kind. See approvals/classify.ts. */
-  envelope: SignedRequest | SignedTransferRequest | SignedFillRequest;
+  envelope: SignedRequest | SignedTransferRequest | SignedFillRequest | SignedSessionRequest;
 }
 
 // -- key transfer: giving a second phone the vault keys --------------------------
@@ -158,6 +158,15 @@ export interface FillRequest {
   browser: FillBrowser;
   wants_otp: boolean;
   keys: WrappedKey[];
+  /**
+   * Who started it. "agent": nobody at the browser clicked; the agent asked.
+   * Absent from brokers that predate this, which only ever meant "person".
+   */
+  asked_by?: "person" | "agent";
+  /** The agent's own words. Unverified: show it as a claim. */
+  reason?: string;
+  /** The tab's title as Chrome reports it. Written by the web page: show it as such. */
+  tab_title?: string;
 }
 
 export interface SignedFillRequest {
@@ -176,9 +185,66 @@ export interface FillDecision {
   keys: ReleasedKey[];
   otp: SealedText | null;
   browser_mac: string;
+  /**
+   * Sent only in answer to a request the agent started: this phone's signed
+   * word that its screen said so. The broker refuses an approval without it.
+   */
+  asked_by?: "agent";
+  /** With a deny of an agent's request: the agent may not ask on this site again. */
+  never_for_agent?: boolean;
 }
 
 export interface SignedFillDecision {
   decision: FillDecision;
+  sig: string;
+}
+
+// Session hand-over: sign the person's own Chrome in without the password going
+// there. Twin of the Session* models in agent_auth/approvals/models.py.
+
+export interface SessionRequest {
+  v: 1;
+  kind: "browser_session";
+  id: string;
+  broker_id: string;
+  created_at: number;
+  expires_at: number;
+  origin: string;
+  account: string;
+  /** What the broker will use to sign in inside its own browser. */
+  methods: Method[];
+  browser: FillBrowser;
+  /** One-time key of the broker's. Released item keys are sealed to it. */
+  reply_key: string;
+  /** One-time key the broker seals the session from. Signed here so the extension can check it. */
+  sender_key: string;
+  keys: WrappedKey[];
+  asked_by: "person" | "agent";
+  /** The agent's own words. Unverified: show it as a claim. */
+  reason: string;
+  /** The tab's title as Chrome reports it. Written by the web page. */
+  tab_title: string;
+}
+
+export interface SignedSessionRequest {
+  request: SessionRequest;
+  sig: string;
+}
+
+export interface SessionDecision {
+  v: 1;
+  kind: "browser_session";
+  request_id: string;
+  request_hash: string;
+  verdict: Verdict;
+  device_id: string;
+  decided_at: number;
+  keys: ReleasedKey[];
+  browser_mac: string;
+  never_for_agent: boolean;
+}
+
+export interface SignedSessionDecision {
+  decision: SessionDecision;
   sig: string;
 }

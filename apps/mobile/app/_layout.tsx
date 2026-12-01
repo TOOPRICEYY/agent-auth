@@ -33,6 +33,7 @@ export default function RootLayout() {
         <Stack.Screen name="approval/[id]" options={{ title: "Sign-in request" }} />
         <Stack.Screen name="transfer/[id]" options={{ title: "Add a phone" }} />
         <Stack.Screen name="fill/[id]" options={{ title: "Fill in Chrome" }} />
+        <Stack.Screen name="session/[id]" options={{ title: "Sign in Chrome" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
       </Stack>
     </>

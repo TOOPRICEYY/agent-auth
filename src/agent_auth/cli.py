@@ -84,6 +84,8 @@ def main(argv: list[str] | None = None) -> None:
         help="only if you load the extension under an ID other than its built-in one",
     )
     csub.add_parser("path", help="print the folder to choose under chrome://extensions, Load unpacked")
+    cagent = csub.add_parser("agent", help="sites where you told the agent, from your phone, never to ask for a fill")
+    cagent.add_argument("--allow", metavar="SITE", help="let the agent ask on this site again, e.g. https://example.com")
 
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
@@ -94,6 +96,22 @@ def main(argv: list[str] | None = None) -> None:
         folder = native_host.extension_dir()
         if args.chrome_cmd == "path":
             print(folder)
+            return
+        if args.chrome_cmd == "agent":
+            from agent_auth import ensure_home
+            from agent_auth.approvals.agent_fill import AgentFills
+            from agent_auth.audit.log import AuditLog
+
+            home = ensure_home()
+            desk = AgentFills(home / "agent-fill-blocked.json", AuditLog(home / "audit.jsonl"))
+            if args.allow:
+                site = args.allow.rstrip("/")
+                print(f"The agent may ask on {site} again." if desk.unblock(site) else f"{site} was not on the list.")
+                return
+            sites = desk.blocked_sites()
+            print("The agent may not ask for fills on:" if sites else "No site is closed to the agent from your phone.")
+            for site in sites:
+                print(f"  {site}    (reopen with: agent-auth chrome agent --allow {site})")
             return
         ids = args.extension_id or [native_host.EXTENSION_ID]
         if any(not (len(i) == 32 and set(i) <= set("abcdefghijklmnop")) for i in ids):
@@ -110,6 +128,10 @@ def main(argv: list[str] | None = None) -> None:
         print("Filling is off for every site until you allow it. In the policy file, for each site:")
         print('  [site."https://example.com"]')
         print("  fill_in_browser = true")
+        print()
+        print("On those sites the agent may also ask for a fill (you approve each on your phone, which says")
+        print("the agent asked). To stop that for a site, add agent_fill = false beside it. For it to work at")
+        print("all, switch on 'Let the agent ask' on the extension's options page.")
         return
 
     if cmd == "serve":

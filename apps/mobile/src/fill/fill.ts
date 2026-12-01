@@ -73,6 +73,9 @@ export function checkFill(
   return null;
 }
 
+/** True when nobody at the browser asked: the agent did. Anything but "agent" is a person. */
+export const askedByAgent = (request: FillRequest): boolean => request.asked_by === "agent";
+
 /** For the screen: what will be put into Chrome, in words. */
 export function fillWhat(request: FillRequest): string {
   const parts: string[] = [];
@@ -106,6 +109,8 @@ export function buildFillDecision(
   pinned?: BrowserCard,
   releaser?: Releaser,
   otp?: string,
+  /** With a deny of an agent's request: tell the broker the agent may not ask on this site again. */
+  neverForAgent = false,
 ): FillDecision {
   const approve = verdict === "approve";
   const keys: ReleasedKey[] = [];
@@ -140,6 +145,9 @@ export function buildFillDecision(
     decided_at: nowS,
     keys,
     otp: sealedOtp,
+    // Only for a request the agent started, so answers to everything else
+    // are byte for byte what they were before the agent could ask.
+    ...(askedByAgent(request) ? { asked_by: "agent" as const, never_for_agent: !approve && neverForAgent } : {}),
   };
   const mac = pinned ? b64uEncode(hmac(sha256, b64uDecode(pinned.pin), macInput(body))) : "";
   return { ...body, browser_mac: mac };

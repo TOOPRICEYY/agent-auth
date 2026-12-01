@@ -30,7 +30,10 @@ from agent_auth.approvals.models import (
     SignedFillDecision,
     SignedFillRequest,
     NewDevice,
+    SessionRequest,
     SignedRequest,
+    SignedSessionDecision,
+    SignedSessionRequest,
     SignedTransferDecision,
     SignedTransferRequest,
     TransferItem,
@@ -56,6 +59,7 @@ NEW_DEVICE_RAW, NEW_DEVICE = _fixed(61)  # a second phone's encryption key
 _, EPHEMERAL = _fixed(201)
 BROWSER_RAW, BROWSER = _fixed(31)  # the Chrome extension's encryption key
 BROWSER_PIN = bytes(range(90, 122))
+_, SENDER = _fixed(11)  # the one-time key a session is sealed from
 ITEM_KEY = bytes(range(32, 64))
 ORIGIN = "https://github.com"
 ACCOUNT = "work – “Gabriel”"  # non-ASCII on purpose
@@ -69,6 +73,8 @@ def main() -> None:
         SignedTransferDecision,
         SignedFillRequest,
         SignedFillDecision,
+        SignedSessionRequest,
+        SignedSessionDecision,
     ):
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n")
@@ -143,7 +149,54 @@ def main() -> None:
             WrappedKey(item="itm_test", device_id="dev_test", epk=wrapped.epk, ct=wrapped.ct),
             WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
         ],
+    )
+    agent_fill = fill.model_copy(
+        update={
+            "id": "fill_test_0002",
+            "asked_by": "agent",
+            "reason": "Signing in to read your invoices.",
+            "tab_title": "Sign in – Example",
+        }
     ).model_dump(mode="json")
+    fill = fill.model_dump(mode="json")
+    session = SessionRequest(
+        kind="browser_session",
+        id="sess_test_0001",
+        broker_id="brk_test",
+        created_at=1_800_000_000,
+        expires_at=1_800_000_120,
+        origin=ORIGIN,
+        account=ACCOUNT,
+        methods=[Method.PASSWORD, Method.TOTP],
+        browser=FillBrowser(**fill["browser"]),
+        reply_key=signing.public_key_b64u(REPLY),
+        sender_key=signing.public_key_b64u(SENDER),
+        keys=[
+            WrappedKey(item="itm_test", device_id="dev_test", epk=wrapped.epk, ct=wrapped.ct),
+            WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
+        ],
+        asked_by="agent",
+        reason="Signing in to read your invoices.",
+        tab_title="Sign in – Example",
+    ).model_dump(mode="json")
+    session_body = {
+        "v": 1,
+        "origin": ORIGIN,
+        "landed": ORIGIN + "/home",
+        "cookies": [
+            {"name": "sid", "value": "s3ss10n – é", "domain": "github.com", "path": "/", "expires": -1,
+             "httpOnly": True, "secure": True, "sameSite": "Lax"},
+            {"name": "org", "value": "1", "domain": ".github.com", "path": "/", "expires": 1900000000,
+             "httpOnly": False, "secure": True, "sameSite": "None"},
+        ],
+    }
+    session_box = sealed._seal(
+        session["browser"]["enc_public_key"],
+        json.dumps(session_body, separators=(",", ":"), ensure_ascii=False).encode(),
+        sealed.session_info(session["id"], ORIGIN),
+        SENDER,
+        bytes(range(40, 52)),
+    )
     login = {"username": "gabriel", "password": "hunter2 – “quoted” 日本"}
     item_nonce = bytes(range(100, 112))
     item_ct = item_nonce + AESGCM(ITEM_KEY).encrypt(
@@ -174,6 +227,14 @@ def main() -> None:
             + b64u_encode(json.dumps(browser_card, separators=(",", ":"), ensure_ascii=False).encode()),
             "items": [{"item": "itm_test", "kind": "password", "ct": b64u_encode(item_ct)}],
             "login": login,
+            "agent_request": agent_fill,
+            "agent_sig": signing.sign(TEST_KEY, agent_fill),
+        },
+        "session": {
+            "request": session,
+            "sig": signing.sign(TEST_KEY, session),
+            "box": session_box.model_dump(),
+            "body": session_body,
         },
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
     }

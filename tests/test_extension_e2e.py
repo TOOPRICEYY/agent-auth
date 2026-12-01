@@ -28,14 +28,15 @@ import pytest
 
 relay_app = pytest.importorskip("agent_auth_relay.app")
 
-from conftest import Phone, chromium_path, phone_decide_fill  # noqa: E402
+from conftest import Phone, chromium_path, phone_decide_fill, phone_decide_session, playwright_browsers_for  # noqa: E402
 from fakesite import PASSWORD, SEED, USERNAME, Site  # noqa: E402
 
 from agent_auth import native_host, state  # noqa: E402
 from agent_auth.approvals import signing  # noqa: E402
 from agent_auth.approvals.canonical import b64u_encode  # noqa: E402
 from agent_auth.approvals.devices import DeviceRegistry  # noqa: E402
-from agent_auth.approvals.models import SignedFillRequest, Verdict  # noqa: E402
+from agent_auth.approvals.fill import wire as fill_wire  # noqa: E402
+from agent_auth.approvals.models import SignedFillRequest, SignedRequest, SignedSessionRequest, Verdict  # noqa: E402
 from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
 from agent_auth.vault.local import LocalVault  # noqa: E402
 
@@ -112,6 +113,7 @@ class Rig:
         devices = DeviceRegistry(self.home / "devices.json")
         devices.add(self.phone.device_id, self.phone.name, self.phone.public_key, self.phone.enc_public_key)
         vault = LocalVault(self.home / "vault.json", devices)
+        self.vault = vault  # the daemon reads the same file
         for label in ("work", "spare"):
             vault.set_password(self.site.origin, label, PasswordLogin(USERNAME, Secret(PASSWORD)))
         vault.set_totp(self.site.origin, "work", SEED)
@@ -129,10 +131,14 @@ class Rig:
             **os.environ,
             "AGENT_AUTH_HOME": str(self.home),
             "AGENT_AUTH_PORT": str(port),
+            # The broker's own browser, for a session hand-over: Playwright's Chromium.
+            "AGENT_AUTH_CHANNEL": "chromium",
+            **playwright_browsers_for(tmp),
             "NO_PROXY": "127.0.0.1,localhost",
             "no_proxy": "127.0.0.1,localhost",
         }
         # The token every local caller presents. Normally made on first use; made here so the test holds it too.
+        (self.home / ".chromium").write_text("ok\n")  # already installed; do not fetch it again
         token = secrets.token_urlsafe(32)
         (self.home / "daemon.token").write_text(token)
         (self.home / "daemon.token").chmod(0o600)
@@ -149,12 +155,14 @@ class Rig:
                 return False
 
         until(up, 60, "the daemon")
+        self.daemon = daemon  # the agent's way in: what the MCP tool calls
 
         # -- Chromium with the extension and the native messaging host
         ext = tmp / "extension"
         shutil.copytree(native_host.extension_dir(), ext)
         manifest = json.loads((ext / "manifest.json").read_text())
         manifest["host_permissions"] = ["http://localhost/*", "http://127.0.0.1/*"]
+        manifest["permissions"] = [*manifest["permissions"], "cookies"]  # granted on the options page in real use
         (ext / "manifest.json").write_text(json.dumps(manifest))
         profile = tmp / "profile"
         launcher = tmp / "native-host"
@@ -232,10 +240,60 @@ class Rig:
         answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict)
         r = self.relay.post(
             f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
+            # Exactly the fields the phone signed, as the app sends them.
+            json={"envelope": {"decision": fill_wire(answer.decision), "sig": answer.sig}},
+        )
+        assert r.status_code == 202
+        return signed
+
+    # -- the agent
+
+    def agent_asks(self, origin: str | None = None, **body) -> dict:
+        """Start what `fill_in_my_browser` starts, and return a holder that gets the agent's answer when it comes."""
+        got: dict = {}
+
+        def run():
+            r = self.daemon.post(
+                "/browser/agent-fill",
+                json={"url": f"{origin or self.site.origin}/login", "account": "work", "reason": "Reading your invoices.", **body},
+                timeout=60,
+            )
+            got.update(r.json())
+
+        threading.Thread(target=run, daemon=True).start()
+        return got
+
+    def agent_signs_in(self, **body) -> dict:
+        """Start what `sign_in_my_browser` starts."""
+        got: dict = {}
+
+        def run():
+            r = self.daemon.post(
+                "/browser/agent-session",
+                json={"url": f"{self.site.origin}/account", "account": "work", "reason": "Reading your invoices.", **body},
+                timeout=200,
+            )
+            got.update(r.json())
+
+        threading.Thread(target=run, daemon=True).start()
+        return got
+
+    def phone_answers_session(self, verdict=Verdict.APPROVE, *, pin: bytes | None = None):
+        signed = until(lambda: (p := self.relay.get(f"/v1/mailboxes/{self.mailbox}/requests").json()["requests"]) and p[0]["envelope"],
+                       what="a request on the phone")
+        signed = SignedSessionRequest.model_validate(signed)
+        assert signing.verify(self.broker_public, signed.request.model_dump(mode="json"), signed.sig)
+        assert signed.request.browser.enc_public_key == self.browser_key
+        answer = phone_decide_session(self.phone, signed, pin or self.pin, verdict)
+        r = self.relay.post(
+            f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
             json={"envelope": answer.model_dump(mode="json")},
         )
         assert r.status_code == 202
         return signed
+
+    def badge(self, tab: int) -> str:
+        return self.ext_page.evaluate("id => chrome.action.getBadgeText({ tabId: id })", tab)
 
     def close(self):
         """Stop whatever was started. Safe on a rig whose setup failed half way."""
@@ -304,7 +362,7 @@ def test_a_login_is_filled_after_the_phone_approves_and_the_code_follows(rig):
     assert seen.request.browser.code == started["code"] and len(started["code"]) == 4
 
     done = rig.outcome(tab)
-    assert done["status"] == "done" and "Filled the password and username" in done["detail"]
+    assert done["status"] == "done" and "Filled the password and username" in done["detail"], done["detail"]
     assert rig.page.input_value("input[name=username]") == USERNAME
     assert rig.page.input_value("input[name=password]") == PASSWORD
     # The authenticator code had no field on this page. It waits, briefly, for the next one.
@@ -442,3 +500,203 @@ def test_a_waiting_password_is_dropped_when_the_tab_leaves_the_site(rig):
     rig.page.goto(f"{rig.site.origin}/login")
     assert "run out" in rig.send({"type": "fillHeld", "tabId": tab})["error"]
     assert rig.page.input_value("input[name=password]") == ""
+
+
+# -- the agent asking, with nobody clicking anything --------------------------------------------
+
+
+def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
+    rig.site.posts.clear()
+    rig.page.goto(f"{rig.site.origin}/login")
+    rig.page.bring_to_front()
+    tab = rig.tab()
+    answer = rig.agent_asks()
+    seen = rig.phone_answers(before=lambda: until(lambda: rig.badge(tab), what="the digits on the toolbar button"))
+    # The phone was told who asked, in whose words, about which page; and the digits are the ones Chrome shows.
+    assert (seen.request.asked_by, seen.request.reason) == ("agent", "Reading your invoices.")
+    assert (seen.request.origin, seen.request.account, seen.request.methods) == (rig.site.origin, "work", ["password"])
+    assert seen.request.tab_title == "Sign in" or seen.request.tab_title  # whatever the page calls itself, as Chrome reports it
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "filled" and "submitted the form" in answer["detail"]
+    assert PASSWORD not in json.dumps(answer) and USERNAME not in json.dumps(answer)
+    # Submitted in the same step: the site has the login and the tab has moved on.
+    rig.page.wait_for_url("**/login/totp")
+    assert [path for path, _ in rig.site.posts] == ["/login"]
+    assert rig.badge(tab) == ""
+    # Nothing waits in the extension afterwards: the code is its own request and its own approval.
+    assert rig.send({"type": "progress", "tabId": tab})["held"] is None
+    rig.send({"type": "seen", "tabId": tab})
+
+    answer = rig.agent_asks(fill="code")
+    seen = rig.phone_answers()
+    assert seen.request.methods == ["totp"] and seen.request.asked_by == "agent"
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "filled"
+    rig.page.wait_for_url("**/home")
+    rig.send({"type": "seen", "tabId": tab})
+
+
+def test_the_agent_cannot_have_a_tab_filled_that_is_not_in_front_or_not_on_that_site(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    # Another site's page is in front; the site the agent names is open behind it.
+    front = rig.context.new_page()
+    front.goto(f"{rig.other_origin}/login")
+    front.bring_to_front()
+    answer = rig.agent_asks()
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "wrong_tab" and rig.pending() == []
+    for page in (rig.page, front):
+        assert page.input_value("input[name=password]") == ""
+    # Naming the site that is in front does not help where the owner has not allowed filling.
+    answer = rig.agent_asks(origin=rig.other_origin)
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "off" and rig.pending() == []
+    # One of the extension's own pages in front: no site at all.
+    rig.ext_page.bring_to_front()
+    answer = rig.agent_asks()
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "wrong_tab" and rig.pending() == []
+    front.close()
+
+
+def test_nothing_is_filled_if_another_tab_came_to_the_front_while_the_phone_was_asked(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    rig.page.bring_to_front()
+    other = rig.context.new_page()
+    other.goto(f"{rig.site.origin}/blank")
+    rig.page.bring_to_front()
+    answer = rig.agent_asks()
+    rig.phone_answers(before=other.bring_to_front)
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "failed" and "no longer the one in front" in answer["detail"]
+    assert rig.page.input_value("input[name=password]") == ""
+    rig.send({"type": "seen", "tabId": rig.tab()})
+    other.close()
+    rig.page.bring_to_front()
+
+
+def test_the_agent_has_chrome_signed_in_by_session_hand_over(rig):
+    rig.site.posts.clear()
+    rig.site.require_session = True
+    rig.context.clear_cookies()  # signed out: earlier tests signed this browser in by filling
+    try:
+        rig.page.goto(f"{rig.site.origin}/account")  # behind the login: this browser has no session yet
+        assert rig.page.locator("input[type=password]").count() == 1
+        rig.page.bring_to_front()
+        tab = rig.tab()
+        rig.page.evaluate("""() => { window.typed = []; for (const el of document.querySelectorAll("input"))
+                                       el.addEventListener("input", () => window.typed.push(el.name)); }""")
+        answer = rig.agent_signs_in()
+        seen = rig.phone_answers_session()
+        # What the phone was shown: a hand-over the agent asked for, of this site and account, and what the broker uses.
+        assert (seen.request.kind, seen.request.asked_by, seen.request.origin) == ("browser_session", "agent", rig.site.origin)
+        assert seen.request.account == "work" and [m.value for m in seen.request.methods] == ["password", "totp"]
+        until(lambda: answer, 90, "the agent's answer")
+        assert answer["status"] == "signed_in", answer
+        # The broker signed in, in its own browser: password, then the authenticator code.
+        assert [path for path, _ in rig.site.posts] == ["/login", "/login/totp"]
+        # This browser got the session and moved on, signed in, without a field on its page being touched.
+        rig.page.wait_for_url("**/home")
+        assert "Welcome back" in rig.page.text_content("body")
+        rig.page.goto(f"{rig.site.origin}/account")
+        assert "Welcome back" in rig.page.text_content("body")
+        names = {c["name"] for c in rig.context.cookies(rig.site.origin)}
+        assert {"sid", "theme"} <= names
+        # Only that one request went to the phone: no fill, so no password was ever sealed to this browser.
+        assert rig.pending() == [] and {k.device_id for k in seen.request.keys} == {rig.phone.device_id}
+        # The broker's own profile for it is gone.
+        assert not any(p.name.startswith("handover-") for p in (rig.home / "profiles").glob("*"))
+        rig.send({"type": "seen", "tabId": tab})
+    finally:
+        rig.site.require_session = False
+        rig.context.clear_cookies()
+
+
+def test_a_site_that_does_not_take_the_session_is_reported_so_the_agent_can_fill_instead(rig):
+    rig.site.require_session = True
+    rig.site.reject_sessions = True
+    rig.context.clear_cookies()
+    try:
+        rig.page.goto(f"{rig.site.origin}/account")
+        rig.page.bring_to_front()
+        answer = rig.agent_signs_in()
+        rig.phone_answers_session()
+        until(lambda: answer, 90, "the agent's answer")
+        assert answer["status"] == "not_accepted" and "fill_in_my_browser" in answer["detail"]
+        rig.send({"type": "seen", "tabId": rig.tab()})
+    finally:
+        rig.site.require_session = rig.site.reject_sessions = False
+        rig.context.clear_cookies()
+
+
+def test_a_hand_over_for_a_tab_not_in_front_changes_nothing(rig):
+    rig.page.goto(f"{rig.site.origin}/account")
+    front = rig.context.new_page()
+    front.goto(f"{rig.other_origin}/login")
+    front.bring_to_front()
+    answer = rig.agent_signs_in()
+    until(lambda: answer, 30, "the agent's answer")
+    assert answer["status"] == "wrong_tab", answer
+    assert rig.relay.get(f"/v1/mailboxes/{rig.mailbox}/requests").json()["requests"] == []
+    assert rig.context.cookies(rig.site.origin) == []
+    front.close()
+
+
+# Last: a Deny quiets the agent on the site for a minute, which would stop the tests after it.
+def test_a_page_in_this_chrome_gets_a_passkey_the_broker_signs_after_the_phone_approves(rig):
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from test_extension_passkey import make_passkey
+
+    credential, public = make_passkey("localhost")
+    rig.vault.save_passkey(rig.site.origin, "keys", credential)
+    rig.page.goto(f"{rig.site.origin}/passkey")
+    rig.page.bring_to_front()
+    tab = rig.tab()
+    answer = rig.agent_asks(fill="passkey", account="keys")
+    # The extension presses the page's own passkey button and catches its question. The phone gets an ordinary sign-in.
+    waiting = until(lambda: (p := rig.relay.get(f"/v1/mailboxes/{rig.mailbox}/requests").json()["requests"]) and p[0]["envelope"],
+                    30, "a request on the phone")
+    signed = SignedRequest.model_validate(waiting)
+    assert signing.verify(rig.broker_public, signed.request.model_dump(mode="json"), signed.sig)
+    assert (signed.request.origin, signed.request.account, [m.value for m in signed.request.methods]) == (
+        rig.site.origin, "keys", ["passkey"])
+    assert signed.request.agent.client == "chrome-extension" and "Asked by the agent" in signed.request.reason
+    decision = rig.phone.decide(signed)
+    r = rig.relay.post(f"/v1/mailboxes/{rig.mailbox}/requests/{signed.request.id}/decision",
+                       json={"envelope": decision.model_dump(mode="json")})
+    assert r.status_code == 202
+    until(lambda: answer, 30, "the agent's answer")
+    assert answer["status"] == "filled", answer
+    # The page's own promise resolved with a credential, and the signature is good for this site and its challenge.
+    until(lambda: rig.page.title() == "asserted", 10, "the page to be signed in")
+    got = rig.page.evaluate("window.assertion")
+    client = base64.b64decode(got["clientDataJSON"])
+    assert json.loads(client)["origin"] == rig.site.origin and json.loads(client)["type"] == "webauthn.get"
+    auth = base64.b64decode(got["authData"])
+    assert auth[:32] == hashlib.sha256(b"localhost").digest()
+    public.verify(base64.b64decode(got["signature"]), auth + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+    # The page's credentials.get is its own again.
+    assert rig.page.evaluate("navigator.credentials.get.toString()").count("native code") == 1
+    assert rig.badge(tab) == ""
+    rig.send({"type": "seen", "tabId": tab})
+
+
+def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    rig.page.bring_to_front()
+    answer = rig.agent_asks()
+    rig.phone_answers(Verdict.DENY)
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "denied"
+    assert rig.page.input_value("input[name=password]") == ""
+    again = rig.agent_asks()
+    until(lambda: again, what="the agent's answer")
+    assert again["status"] == "refused" and "Do not retry" in again["detail"] and rig.pending() == []
+    rig.send({"type": "seen", "tabId": rig.tab()})
+
+
+# -- the agent having this Chrome signed in, with no password coming here ----------------------------

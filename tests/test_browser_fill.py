@@ -201,7 +201,7 @@ def test_a_tampered_or_incomplete_answer_is_refused(devices, phone, vault, exten
         fill.accept(signed, flipped, devices, ANYONE)
     # An approval that releases nothing (a phone that does not hold the key).
     bare = phone_decide_fill(phone, signed, extension.pin).decision.model_copy(update={"keys": []})
-    empty = SignedFillDecision(decision=bare, sig=signing.sign(phone.key, bare.model_dump(mode="json")))
+    empty = SignedFillDecision(decision=bare, sig=signing.sign(phone.key, fill.wire(bare)))
     with pytest.raises(FillRejected, match="every key"):
         fill.accept(signed, empty, devices, ANYONE)
 
@@ -408,7 +408,7 @@ def test_native_messages_are_length_prefixed_json():
     assert native_host.read_message(io.BytesIO(out.getvalue())) == {"id": 7, "status": "ok"}
 
 
-def test_the_host_relays_two_questions_and_nothing_else(daemon_client, extension):
+def test_the_host_relays_its_few_questions_and_nothing_else(daemon_client, extension):
     client, _ = daemon_client
     listed = native_host.handle({"type": "accounts", "url": f"{ORIGIN}/"}, client)
     assert listed["status"] == "ok" and listed["accounts"][0]["label"] == "work"
@@ -445,8 +445,10 @@ def test_the_extension_id_follows_from_the_key_in_its_manifest():
     manifest = json.loads((native_host.extension_dir() / "manifest.json").read_text())
     digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
     assert "".join(chr(ord("a") + int(c, 16)) for c in digest) == native_host.EXTENSION_ID
-    # As little reach as possible: no host permissions, no content scripts, nothing a page can talk to.
-    assert sorted(manifest["permissions"]) == ["activeTab", "nativeMessaging", "scripting"]
+    # As little reach as possible: no content scripts, nothing a page can talk to, and no site access
+    # until the person grants it on the options page (which is what lets the agent ask at all).
+    assert sorted(manifest["permissions"]) == ["activeTab", "alarms", "nativeMessaging", "scripting"]
+    assert sorted(manifest["optional_host_permissions"]) == ["http://127.0.0.1/*", "http://localhost/*", "https://*/*"]
     for absent in ("host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"):
         assert absent not in manifest
 

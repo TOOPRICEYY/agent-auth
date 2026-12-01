@@ -505,13 +505,18 @@ class FillIn(BaseModel):
     account: str
     methods: list[str]
     browser: dict
+    # Set when the extension is acting on a request the agent left (see
+    # /browser/agent-fill). The reason shown on the phone is the one the broker
+    # holds for that request, never one sent here.
+    agent_request: str | None = None
+    tab_title: str = ""
 
 
 @app.post("/browser/fill")
 async def browser_fill(body: FillIn):
     from pydantic import ValidationError
 
-    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, wire
     from agent_auth.approvals.models import FillBrowser, Method
 
     origin, site = _fill_site(body.url)
@@ -538,24 +543,415 @@ async def browser_fill(body: FillIn):
         or (Method.TOTP in stored and not account.has_totp)
     ):
         return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]"}
+    wish = None
+    if body.agent_request is not None:
+        from agent_auth.approvals.agent_fill import AgentFillRefused
+
+        if not site.agent_fill:
+            return {"status": "off", "detail": f"the agent may not ask for fills on {origin}"}
+        try:
+            wish = broker.agent_fills.claim(body.agent_request, origin, body.account, [m.value for m in methods])
+        except AgentFillRefused as e:
+            return {"status": "refused", "detail": str(e)}
+
+    def ended(status: str, detail: str) -> dict:
+        # The agent hears how its request ended from here when the phone said
+        # no; after an approval, from the extension once it has filled.
+        if wish is not None:
+            broker.agent_fills.finish(wish.id, status, detail)
+        return {"status": status, "detail": detail}
+
     keys = vault.key_requests(origin, body.account, stored) if stored else []
     items = vault.ciphertexts(origin, body.account, stored) if stored else []
     try:
         signed, decision = await broker.fills.fill(
-            origin=origin, account=body.account, methods=methods, browser=browser, keys=keys
+            origin=origin,
+            account=body.account,
+            methods=methods,
+            browser=browser,
+            keys=keys,
+            asked_by="agent" if wish else "person",
+            reason=wish.reason if wish else "",
+            tab_title=body.tab_title if wish else "",
         )
     except FillDenied as e:
-        return {"status": "denied", "detail": str(e)}
+        return ended("denied", str(e))
     except FillRejected as e:
-        return {"status": "rejected", "detail": str(e)}
+        return ended("rejected", str(e))
     except FillError as e:
-        return {"status": "unavailable", "detail": str(e)}
+        return ended("unavailable", str(e))
     return {
         "status": "approved",
         "request": signed.request.model_dump(mode="json"),
-        "decision": decision.model_dump(mode="json"),
+        # As the phone sent it: the extension checks a MAC over these bytes.
+        "decision": wire(decision),
         "items": items,
     }
+
+
+# The agent asking for a fill in the person's own Chrome. The agent names a
+# site; the extension, which is listening, fills the tab in front if and only
+# if Chrome says that tab is on that site, after the phone approves. What the
+# agent gets back is how it ended, in words. See approvals/agent_fill.py.
+
+_AGENT_FILL_KINDS = {"password": "password", "code": "totp", "phone_code": "otp"}
+_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted"}
+
+
+class AgentFillIn(BaseModel):
+    url: str
+    account: str | None = None
+    fill: str = "password"
+    reason: str = ""
+
+
+@app.post("/browser/agent-fill")
+async def browser_agent_fill(body: AgentFillIn):
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    where = f'[site."{origin}"] in the agent-auth policy file'
+    if not site.fill_in_browser:
+        return {"status": "off", "detail": f"Filling in Chrome is off for {origin}. The owner allows it with "
+                f"fill_in_browser = true under {where}. Do not retry; tell the user."}
+    if not site.agent_fill:
+        return {"status": "off", "detail": f"The owner set agent_fill = false under {where}: the agent may not ask "
+                "for fills on this site. Do not retry; tell the user."}
+    if body.fill == "passkey":
+        return await _agent_passkey(origin, site, body)
+    if body.fill not in _AGENT_FILL_KINDS:
+        raise HTTPException(400, "fill must be one of: password, code, phone_code, passkey")
+    method = Method(_AGENT_FILL_KINDS[body.fill])
+    if not site.allows(method):
+        return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
+    if method is Method.OTP:
+        labels = [a.label for a in broker.vault.accounts(origin)]
+        account = body.account or (labels[0] if len(labels) == 1 else "code only")
+    else:
+        have = "has_password" if method is Method.PASSWORD else "has_totp"
+        labels = [a.label for a in broker.vault.accounts(origin) if getattr(a, have)]
+        if body.account is not None and body.account not in labels:
+            return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]"}
+        if body.account is None and len(labels) != 1:
+            return {
+                "status": "refused",
+                "detail": f"nothing of that kind is stored for {origin}"
+                if not labels
+                else f"several accounts are stored for {origin}; name one of: {', '.join(labels)}",
+            }
+        account = body.account or labels[0]
+    try:
+        return await broker.agent_fills.ask(
+            origin=origin, url=origin + "/", account=account, methods=[method.value], reason=body.reason
+        )
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+
+# Session hand-over: the agent asks for the person's Chrome to be signed in,
+# and what crosses to that Chrome is a session, never the password. See
+# approvals/handover.py.
+
+SESSION_WISH_S = 330  # the phone's two minutes, the sign-in itself, and the extension applying it
+
+
+def _session_methods(site, account) -> list:
+    from agent_auth.approvals.models import Method
+
+    have = (
+        (Method.PASSWORD, account.has_password),
+        (Method.TOTP, account.has_totp),
+        (Method.PASSKEY, bool(account.passkey_rp_ids)),
+    )
+    return [m for m, stored in have if stored and site.allows(m)]
+
+
+class AgentSessionIn(BaseModel):
+    url: str
+    account: str | None = None
+    reason: str = ""
+
+
+@app.post("/browser/agent-session")
+async def browser_agent_session(body: AgentSessionIn):
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    where = f'[site."{origin}"] in the agent-auth policy file'
+    if not site.fill_in_browser:
+        return {"status": "off", "detail": f"Signing in the user's Chrome is off for {origin}. The owner allows it "
+                f"with fill_in_browser = true under {where}. Do not retry; tell the user."}
+    if not site.agent_session:
+        return {"status": "off", "detail": f"The owner set agent_session = false under {where}. Do not retry; tell the user."}
+    if not ISOLATED:
+        return {"status": "unavailable", "detail": "not available while agent-auth is attached to a browser of your own"}
+    candidates = [a for a in broker.vault.accounts(origin) if _session_methods(site, a)]
+    if body.account is not None:
+        candidates = [a for a in candidates if a.label == body.account]
+    if len(candidates) != 1:
+        return {
+            "status": "refused",
+            "detail": f"nothing agent-auth can sign in with is stored for {origin}"
+            + (f" [{body.account}]" if body.account else "")
+            if not candidates
+            else f"several accounts are stored for {origin}; name one of: {', '.join(a.label for a in candidates)}",
+        }
+    account = candidates[0]
+    try:
+        return await broker.agent_fills.ask(
+            origin=origin,
+            url=body.url,
+            account=account.label,
+            methods=[m.value for m in _session_methods(site, account)],
+            reason=body.reason,
+            kind="session",
+            ttl_s=SESSION_WISH_S,
+        )
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+
+class SessionIn(BaseModel):
+    url: str
+    browser: dict
+    agent_request: str
+    tab_title: str = ""
+
+
+@app.post("/browser/session")
+async def browser_session(body: SessionIn):
+    """The extension collecting a hand-over: phone approval, sign-in in the broker's own browser, sealed session back."""
+    import secrets as _secrets
+
+    from pydantic import ValidationError
+
+    from agent_auth.approvals import handover
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
+    from agent_auth.approvals.models import AgentInfo, FillBrowser
+
+    origin, site = _fill_site(body.url)
+    if not site.fill_in_browser or not site.agent_session:
+        return {"status": "off", "detail": f"signing in your Chrome is off for {origin}"}
+    try:
+        browser = FillBrowser.model_validate(body.browser)
+    except ValidationError as e:
+        raise HTTPException(400, "malformed request") from e
+    broker = _broker()
+    try:
+        wish = broker.agent_fills.claim_session(body.agent_request, origin)
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+    def ended(status: str, detail: str) -> dict:
+        broker.agent_fills.finish(wish.id, status, detail)
+        return {"status": status, "detail": detail}
+
+    account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
+    methods = _session_methods(site, account) if account else []
+    if not methods:
+        return ended("refused", f"nothing agent-auth can sign in with is stored for {origin} [{wish.account}]")
+    try:
+        pending, decision, grant = await broker.handovers.approve(
+            origin=origin,
+            account=account.label,
+            methods=methods,
+            browser=browser,
+            keys=broker.vault.key_requests(origin, account.label, methods),
+            asked_by="agent",
+            reason=wish.reason,
+            tab_title=body.tab_title,
+        )
+    except FillDenied as e:
+        return ended("denied", str(e))
+    except FillRejected as e:
+        return ended("rejected", str(e))
+    except FillError as e:
+        return ended("unavailable", str(e))
+
+    # Approved. Sign in inside a profile made for this and thrown away after,
+    # so the session ends up in one place: the Chrome it was approved for.
+    name = "handover-" + _secrets.token_hex(6)
+    try:
+        ctx = await _ctx_for(name, headless=True)
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await page.goto(wish.url, wait_until="domcontentloaded", timeout=45000)
+        outcome = await broker.orchestrator.login(
+            session=name,
+            page=page,
+            account=account,
+            agent=AgentInfo(client="chrome-extension", session=name),
+            reason=wish.reason,
+            grants=[grant],
+        )
+        if outcome.status != "signed_in":
+            broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
+            return ended("failed", f"agent-auth could not sign in in its own browser ({outcome.status}): {outcome.detail}")
+        from agent_auth.policy.engine import origin_of
+
+        landed = page.url if origin_of(page.url) == origin else origin + "/"
+        # What that browser would send to the approved origin, and nothing it holds for anywhere else.
+        cookies = handover.pick_cookies(await ctx.cookies([origin + "/", landed]))
+        if not cookies:
+            return ended("failed", "the sign-in left no session cookie to hand over; this site needs the fill instead")
+        try:
+            box = handover.seal_session(pending, cookies, landed)
+        except FillRejected as e:
+            return ended("failed", str(e))
+    except HTTPException as e:  # e.g. no browser to sign in with
+        return ended("failed", f"agent-auth could not sign in in its own browser: {e.detail}")
+    except Exception as e:  # the browser, the network, the site
+        return ended("failed", f"the sign-in in agent-auth's own browser did not complete: {type(e).__name__}")
+    finally:
+        grant.keys.clear()
+        await _close(name)
+        shutil.rmtree(_profile(name), ignore_errors=True)
+    broker.audit.append("handover.sealed", request_id=grant.request_id, origin=origin, cookies=len(cookies))
+    # The agent hears the end from the extension, once the session is in Chrome.
+    return {
+        "status": "approved",
+        "request": pending.signed.request.model_dump(mode="json"),
+        "decision": decision.model_dump(mode="json"),
+        "session": box.model_dump(),
+    }
+
+
+# A passkey for a page in the person's own Chrome. The page asks
+# navigator.credentials.get(); the extension catches that question and brings
+# it here; the phone approves an ordinary sign-in (origin, account, passkey);
+# the broker signs and hands back the assertion. The private key never leaves
+# this process. See auth/webauthn.py.
+
+PASSKEY_WISH_S = 240
+
+
+async def _agent_passkey(origin: str, site, body) -> dict:
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+
+    broker = _broker()
+    if not site.allows(Method.PASSKEY):
+        return {"status": "refused", "detail": f"policy does not allow passkeys on {origin}"}
+    labels = [a.label for a in broker.vault.accounts(origin) if a.passkey_rp_ids]
+    if body.account is not None:
+        labels = [label for label in labels if label == body.account]
+    if len(labels) != 1:
+        return {
+            "status": "refused",
+            "detail": f"no agent passkey is stored for {origin}" + (f" [{body.account}]" if body.account else "")
+            + ". Enrol one with `agent-auth passkey add`."
+            if not labels
+            else f"several accounts have a passkey for {origin}; name one of: {', '.join(labels)}",
+        }
+    try:
+        return await broker.agent_fills.ask(
+            origin=origin, url=origin + "/", account=labels[0], methods=["passkey"], reason=body.reason,
+            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button,
+        )
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+
+class PasskeyAskIn(BaseModel):
+    url: str
+    agent_request: str
+    challenge: str
+    rp_id: str
+    allow: list[str] = []
+    tab_title: str = ""
+
+
+@app.post("/browser/passkey")
+async def browser_passkey(body: PasskeyAskIn):
+    """The extension bringing the page's passkey question. Answers with a signed assertion, or why not."""
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import AgentInfo, Method
+    from agent_auth.approvals.service import ApprovalDenied, ApprovalError
+    from agent_auth.auth.passkey import rp_id_matches
+    from agent_auth.auth.webauthn import WebAuthnError, assertion, credential_id_b64u
+
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    if not site.fill_in_browser or not site.agent_fill or not site.allows(Method.PASSKEY):
+        return {"status": "off", "detail": f"passkeys for the agent are off for {origin}"}
+    try:
+        wish = broker.agent_fills.claim_kind(body.agent_request, origin, "passkey")
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+    def ended(status: str, detail: str) -> dict:
+        broker.agent_fills.finish(wish.id, status, detail)
+        return {"status": status, "detail": detail}
+
+    rp_id = body.rp_id.lower().strip(".")
+    if not rp_id_matches(rp_id, origin):
+        return ended("rejected", f"the page asked for a passkey for {rp_id}, which is not {origin}'s to ask for")
+    account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
+    if account is None or rp_id not in account.passkey_rp_ids:
+        return ended("refused", f"no agent passkey for {rp_id} is stored for {origin} [{wish.account}]")
+
+    tab = f" The page calls itself “{body.tab_title[:80]}”." if body.tab_title else ""
+    try:
+        keys = broker.vault.key_requests(origin, account.label, [Method.PASSKEY])
+        # Always the phone, never an earlier grant, and never a lasting one:
+        # like a fill, each passkey into the person's Chrome is its own Approve.
+        grant = await broker.approvals.request(
+            origin=origin,
+            account=account.label,
+            methods=[Method.PASSKEY],
+            agent=AgentInfo(client="chrome-extension", session="your-chrome"),
+            reason=f"Asked by the agent, for a page in your own Chrome.{tab} The agent says: {wish.reason}"[:280],
+            max_ttl_s=0,
+            keys=keys,
+        )
+    except ApprovalDenied as e:
+        return ended("denied", str(e))
+    except ApprovalError as e:
+        return ended("unavailable", str(e))
+    try:
+        unlocked = broker.vault.unlock(origin, account.label, [Method.PASSKEY], grant.keys)
+        allow = set(body.allow)
+        creds = [c for c in unlocked.passkeys if c.rp_id == rp_id and (not allow or credential_id_b64u(c) in allow)]
+        if not creds:
+            return ended("refused", "the page asked for a passkey other than the agent's")
+        cred = creds[0]
+        # Recorded before signing, for the reason given in auth/passkey.py: the vault must never be behind.
+        count = cred.sign_count + 1
+        broker.vault.bump_sign_count(cred.credential_id, count)
+        signed = assertion(cred, origin=origin, rp_id=rp_id, challenge_b64u=body.challenge, sign_count=count)
+    except WebAuthnError as e:
+        return ended("rejected", str(e))
+    except Exception as e:
+        return ended("failed", f"could not sign: {type(e).__name__}")
+    finally:
+        grant.keys.clear()
+    broker.audit.append("passkey.signed", origin=origin, account=account.label, rp_id=rp_id, asked_by="agent")
+    # Not a secret: good for this page's challenge, on this site, once.
+    return {"status": "approved", "credential": signed}
+
+
+@app.get("/browser/agent-fill/next")
+async def browser_agent_fill_next(wait: float = 25.0):
+    """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
+    wish = await _broker().agent_fills.next(max(0.0, min(wait, 25.0)))
+    return {"status": "ok", "wish": wish.public() if wish else None}
+
+
+class AgentFillDone(BaseModel):
+    id: str
+    status: str
+    detail: str = ""
+
+
+@app.post("/browser/agent-fill/done")
+async def browser_agent_fill_done(body: AgentFillDone):
+    """The extension saying how an agent's request ended. Words for the agent; nothing depends on them."""
+    if body.status not in _AGENT_DONE:
+        raise HTTPException(400, "unknown status")
+    return {"status": "ok", "known": _broker().agent_fills.finish(body.id, body.status, body.detail)}
 
 
 class EnrolIn(BaseModel):
