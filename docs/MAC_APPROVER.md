@@ -2,9 +2,16 @@
 
 A menu-bar app that lets a Mac approve sign-in requests, as a second kind of
 approver beside the phone. The broker side is implemented (device kinds,
-approver policy, machine ids). This document is what the app must do. It has
-not been built: it needs Xcode, a signing identity and a Mac with a Secure
-Enclave, none of which exist where the broker was written.
+approver policy, machine ids). This document is what the app must do.
+
+A first implementation is in `apps/mac`. It was written where there is no
+Swift compiler, a signing identity or a Secure Enclave, so treat it as
+unproven until `swift test` and `--self-test` pass on a real Mac (see
+`apps/mac/README.md`). It uses CryptoKit's `SecureEnclave.P256` keys instead of
+the `SecKey` calls named below; the properties are the same and the code is
+smaller. It also signs its own settings with the Enclave key, which this
+document did not ask for: the paired computers and the same-machine allow-list
+decide what gets approved, so neither should be editable without a fingerprint.
 
 Items marked **verify** are from memory of Apple's APIs and must be checked
 against current documentation before relying on them.
