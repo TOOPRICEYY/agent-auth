@@ -72,6 +72,10 @@ class SitePolicy:
     # Per-site recipe: the label of the button that starts a passkey sign-in,
     # for sites whose wording the built-in patterns do not recognise.
     passkey_button: str = ""
+    # The agent may not ask for this site at all: no login, no hand-off, no
+    # fill, and the phone is never rung for it. Set from the approver apps'
+    # "never let the agent ask" list.
+    blocked: bool = False
 
     def accepts(self, device: Device, broker_machine: str) -> bool:
         if device.kind not in self.approvers:
@@ -125,7 +129,7 @@ def parse_ttl(text: str | int) -> int:
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
-_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button"}
+_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button", "blocked"}
 
 
 def _known(raw: object, allowed: set[str], where: str) -> dict:
@@ -154,6 +158,7 @@ def _site(raw: dict, base: SitePolicy) -> SitePolicy:
         approvers=_approvers(raw["approvers"]) if "approvers" in raw else base.approvers,
         same_machine=_flag(raw["same_machine"]) if "same_machine" in raw else base.same_machine,
         passkey_button=str(raw["passkey_button"])[:80] if "passkey_button" in raw else base.passkey_button,
+        blocked=_flag(raw["blocked"], "blocked") if "blocked" in raw else base.blocked,
     )
 
 
@@ -163,9 +168,9 @@ def _approvers(raw: object) -> frozenset[str]:
     return frozenset(raw)
 
 
-def _flag(raw: object) -> bool:
+def _flag(raw: object, name: str = "same_machine") -> bool:
     if not isinstance(raw, bool):
-        raise ValueError("same_machine must be true or false")
+        raise ValueError(f"{name} must be true or false")
     return raw
 
 
@@ -198,6 +203,14 @@ class PolicyEngine:
         default = _site(raw.get("default", {}), SitePolicy())
         sites = {origin_of(k): _site(v, default) for k, v in raw.get("site", {}).items()}
         return cls(default, sites)
+
+    def replace_with(self, other: "PolicyEngine") -> None:
+        """Take another engine's rules in place, so every holder of this one sees them."""
+        self.default = other.default
+        self.sites = other.sites
+
+    def blocked(self, origin: str) -> bool:
+        return self.for_origin(origin).blocked
 
     def for_origin(self, origin: str) -> SitePolicy:
         return self.sites.get(origin, self.default)

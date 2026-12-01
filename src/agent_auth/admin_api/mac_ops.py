@@ -1,0 +1,468 @@
+"""Admin ops for a full client: vault, policy, pairing, health, Chrome. See protocol/ADMIN.md.
+
+The envelope, signature, time window, replay and scope checks have run before
+any handler here (core.AdminAPI.dispatch). Each handler still re-checks every
+argument: a genuine device says nothing about whether what it sent is sane.
+
+Rules kept by every handler:
+
+  * Nothing returned is secret: labels, origins, dates, device ids, counts.
+    Never a password, seed, cookie, key, or a username from the vault.
+  * Secrets coming in (a login being added, an export being imported) are
+    sealed to the broker's transport key with sealed.admin_secret_info(call
+    id, field), so a box captured from one call cannot be used in another,
+    nor moved to a different field of the same call.
+  * Changes are audited with the device that asked (the dispatcher also
+    writes admin.<op> for every write).
+
+Handlers run off the daemon's event loop (the daemon calls dispatch through
+asyncio.to_thread), so blocking work here is fine.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from typing import Any, Callable
+
+from agent_auth import sealed, state
+from agent_auth.admin_api.core import AdminError, Ctx, Scope, op
+
+MAX_IMPORT_BYTES = 20 * 1024 * 1024
+
+
+# -- argument helpers ----------------------------------------------------------
+
+
+def _text(args: dict, name: str, *, required: bool = True, limit: int = 512, default: str = "") -> str:
+    value = args.get(name)
+    if value is None:
+        if required:
+            raise AdminError("bad_args", f"{name} is required")
+        return default
+    if not isinstance(value, str) or len(value) > limit:
+        raise AdminError("bad_args", f"{name} must be text of at most {limit} characters")
+    return value
+
+
+def _flag(args: dict, name: str, default: bool = False) -> bool:
+    value = args.get(name, default)
+    if not isinstance(value, bool):
+        raise AdminError("bad_args", f"{name} must be true or false")
+    return value
+
+
+def _origin_of(raw: str) -> str:
+    from agent_auth.policy.engine import origin_of
+
+    try:
+        return origin_of(raw if "://" in raw else "https://" + raw)
+    except ValueError as e:
+        raise AdminError("bad_args", str(e)) from e
+
+
+def _origin(args: dict, name: str = "origin") -> str:
+    return _origin_of(_text(args, name))
+
+
+def _home(broker, ctx: Ctx):
+    return broker.home or ctx.api.home
+
+
+def _open_secret(broker, args: dict, name: str, ctx: Ctx, *, required: bool = True) -> bytes | None:
+    box = args.get(name)
+    if box is None:
+        if required:
+            raise AdminError("bad_args", f"{name} is required")
+        return None
+    try:
+        parsed = sealed.SealedBox.model_validate(box)
+        key = state.load_transport_key(_home(broker, ctx))
+        return sealed.open_box(key, parsed, sealed.admin_secret_info(ctx.call_id, name))
+    except (ValueError, sealed.OpenError) as e:
+        raise AdminError("bad_secret", f"{name} did not open: it must be sealed to this broker for this call") from e
+
+
+def _sync(broker, ctx: Ctx) -> None:
+    from agent_auth.sync.admin import sync_quietly
+
+    sync_quietly(_home(broker, ctx))
+
+
+def _devices(broker) -> dict:
+    return {d.device_id: d for d in broker.devices.list()}
+
+
+# -- health --------------------------------------------------------------------
+
+
+@op("status.health", Scope.READ, summary="Relay, push, Tailscale and daemon health, for a doctor view")
+def status_health(broker, args: dict, ctx: Ctx) -> dict:
+    import httpx
+
+    home = _home(broker, ctx)
+    paired = state.load_relay_config(home) or {}
+    relay: dict[str, Any] = {"configured": bool(paired), "url": paired.get("base_url", "")}
+    base = paired.get("local_url") or paired.get("base_url")
+    if base:
+        try:
+            r = httpx.get(f"{base.rstrip('/')}/healthz", timeout=3, trust_env=False)
+            body = r.json() if r.status_code == 200 else {}
+            relay["up"] = bool(body.get("ok"))
+            relay["push"] = body.get("push")  # None from a relay too old to say
+        except Exception as e:
+            relay["up"] = False
+            relay["problem"] = f"not answering ({type(e).__name__})"
+
+    tailscale: dict[str, Any] = {"found": False}
+    try:
+        from agent_auth import relay_service  # the installed relay (#15), when present
+
+        exe = relay_service.find_tailscale()
+        tailscale["found"] = bool(exe)
+        local = relay_service.load(home)
+        if local is not None:
+            relay["installed_here"] = True
+            relay["https_port"] = local.https_port
+            if exe:
+                tailscale["funnel"] = relay_service.funnel_on(exe, local.https_port)
+    except (ImportError, SystemExit, Exception):  # noqa: B014 - a check that fails is reported, not raised
+        pass
+
+    daemon = sys.modules.get("agent_auth.daemon")
+    return {
+        "relay": relay,
+        "tailscale": tailscale,
+        "daemon": {
+            "pid": os.getpid(),
+            "browser": getattr(daemon, "active_channel", None),
+            "open_sessions": len(getattr(daemon, "live", {}) or {}),
+        },
+        "waiting_approvals": len(broker.approvals.waiting()),
+    }
+
+
+@op("requests.pending", Scope.READ, summary="Approval requests and hand-offs waiting on a person now")
+def requests_pending(broker, args: dict, ctx: Ctx) -> dict:
+    daemon = sys.modules.get("agent_auth.daemon")
+    handoffs = [n for n, t in (getattr(daemon, "handoffs", {}) or {}).items() if not t.done()]
+    return {"approvals": broker.approvals.waiting(), "handoffs": handoffs}
+
+
+@op("grants.revoke", Scope.WRITE, summary="End the standing approvals for one site (and account)")
+def grants_revoke(broker, args: dict, ctx: Ctx) -> dict:
+    origin = _origin(args)
+    account = _text(args, "account", required=False, limit=128) or None
+    return {"revoked": broker.approvals.revoke(origin, account)}
+
+
+# -- vault ---------------------------------------------------------------------
+
+
+@op("vault.list", Scope.READ, summary="Stored accounts: labels, methods, dates, and which approvers can unlock them")
+def vault_list(broker, args: dict, ctx: Ctx) -> dict:
+    devices = _devices(broker)
+    rows = []
+    for row in broker.vault.details():
+        approvers = sorted({d for item in row["items"] for d in item["approvers"]})
+        methods = sorted({item["kind"] for item in row["items"]})
+        for item in row["items"]:
+            item["approvers"] = [
+                {"device_id": d, "name": devices[d].name if d in devices else None, "kind": devices[d].kind if d in devices else None}
+                for d in item["approvers"]
+            ]
+        rows.append(
+            {
+                "origin": row["origin"],
+                "label": row["label"],
+                "methods": methods,
+                "approvers": approvers,
+                "blocked": broker.policy.blocked(row["origin"]),
+                "items": row["items"],
+            }
+        )
+    return {"accounts": rows}
+
+
+@op("vault.put", Scope.WRITE, kinds=("mac",), summary="Store or replace a login and/or an authenticator seed")
+def vault_put(broker, args: dict, ctx: Ctx) -> dict:
+    """Mac only for now: typing a password on a phone for a computer's vault has no use yet."""
+    from agent_auth.admin import parse_totp
+    from agent_auth.policy.engine import is_secure_origin
+    from agent_auth.vault.base import PasswordLogin, Secret
+    from agent_auth.vault.local import NoDevice
+
+    origin = _origin(args)
+    if not is_secure_origin(origin):
+        raise AdminError("insecure", f"{origin} is not HTTPS; anything typed there can be read in transit")
+    label = _text(args, "label", required=False, default="default", limit=128).strip() or "default"
+    login = _open_secret(broker, args, "login", ctx, required=False)
+    totp = _open_secret(broker, args, "totp", ctx, required=False)
+    if login is None and totp is None:
+        raise AdminError("bad_args", "nothing to store: send login, totp or both")
+    stored = []
+    try:
+        if login is not None:
+            try:
+                body = json.loads(login)
+                username, password = body["username"], body["password"]
+                if not (isinstance(username, str) and isinstance(password, str) and username and password):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError) as e:
+                raise AdminError("bad_secret", "login must hold a username and a password") from e
+            broker.vault.set_password(origin, label, PasswordLogin(username, Secret(password)))
+            stored.append("password")
+        if totp is not None:
+            try:
+                seed = parse_totp(totp.decode())
+            except UnicodeDecodeError as e:
+                raise AdminError("bad_secret", "the authenticator seed is not text") from e
+            except ValueError as e:
+                raise AdminError("bad_secret", str(e)) from e
+            broker.vault.set_totp(origin, label, seed)
+            stored.append("totp")
+    except NoDevice as e:
+        raise AdminError("no_approver", str(e)) from e
+    broker.audit.append("vault.added", origin=origin, account=label, kinds=stored, device_id=ctx.device_id)
+    _sync(broker, ctx)
+    return {"origin": origin, "label": label, "stored": stored}
+
+
+@op("vault.remove", Scope.WRITE, summary="Delete an account's stored items, or one kind of them")
+def vault_remove(broker, args: dict, ctx: Ctx) -> dict:
+    origin = _origin(args)
+    label = _text(args, "label", limit=128)
+    kind = _text(args, "kind", required=False) or None
+    if kind not in (None, "password", "totp", "passkey"):
+        raise AdminError("bad_args", "kind must be password, totp or passkey")
+    n = broker.vault.remove(origin, label, kind)
+    if n:
+        broker.audit.append("vault.removed", origin=origin, account=label, count=n, device_id=ctx.device_id)
+        _sync(broker, ctx)
+    return {"removed": n}
+
+
+@op("vault.import", Scope.WRITE, kinds=("mac",), summary="Read a password-manager export: preview it, or import named sites")
+def vault_import(broker, args: dict, ctx: Ctx) -> dict:
+    """Two calls, as in the CLI: a preview, then the chosen sites with confirm = "import".
+
+    The file is sent again with the second call instead of being kept here in
+    between: an export holds every password in plain text, so the broker
+    keeps it no longer than one call. Parsing and storing are the CLI's own
+    code (vault/importers.py, vault/import_store.py).
+    """
+    try:
+        from agent_auth.vault import import_store
+        from agent_auth.vault.importers import ExportError, NeedsPassword, parse
+    except ImportError as e:
+        raise AdminError("unavailable", "this broker cannot import exports yet; update agent-auth") from e
+    from agent_auth.vault.local import NoDevice
+
+    data = _open_secret(broker, args, "file", ctx)
+    if len(data) > MAX_IMPORT_BYTES:
+        raise AdminError("too_large", "the file is larger than any password export should be")
+    fmt = _text(args, "format", required=False, default="auto", limit=32)
+    password = _open_secret(broker, args, "export_password", ctx, required=False)
+    kinds = args.get("kinds", ["password", "totp", "passkey"])
+    if not isinstance(kinds, list) or not kinds or not set(kinds) <= {"password", "totp", "passkey"}:
+        raise AdminError("bad_args", "kinds must be drawn from password, totp, passkey")
+    try:
+        parsed = parse(data, fmt, (lambda: password.decode()) if password is not None else None)
+    except NeedsPassword as e:
+        raise AdminError("needs_password", "this export is protected by a password") from e
+    except ExportError as e:
+        raise AdminError("bad_export", str(e)) from e
+    except UnicodeDecodeError as e:
+        raise AdminError("bad_export", "the export password is not text") from e
+    finally:
+        del data
+    import_store.keep_kinds(parsed, kinds)
+
+    sites = args.get("sites")
+    if sites is None:
+        return {"imported": False, "preview": import_store.preview(parsed, import_store.stored_index(broker.vault))}
+    if not isinstance(sites, list) or not sites or not all(isinstance(x, str) for x in sites):
+        raise AdminError("bad_args", "sites must be a non-empty list of origins")
+    if args.get("confirm") != "import":
+        raise AdminError("bad_args", 'confirm must be "import"')
+    chosen_origins = {_origin_of(x) for x in sites}
+    missing = chosen_origins - {e.origin for e in parsed.entries}
+    if missing:
+        raise AdminError("bad_args", f"not in this export: {', '.join(sorted(missing))}")
+    chosen = [e for e in parsed.entries if e.origin in chosen_origins]
+    try:
+        counts = import_store.import_entries(
+            broker.vault, broker.audit, chosen, replace=_flag(args, "replace"), source=f"{parsed.format}, from {ctx.device.name}"
+        )
+    except NoDevice as e:
+        raise AdminError("no_approver", str(e)) from e
+    _sync(broker, ctx)
+    return {"imported": True, "counts": counts, "sites": sorted(chosen_origins)}
+
+
+# -- policy --------------------------------------------------------------------
+
+
+def _site_view(policy) -> dict:
+    out = {
+        "approval": policy.approval.value,
+        "max_grant_ttl_s": policy.max_grant_ttl_s,
+        "methods": sorted(m.value for m in policy.methods),
+        "approvers": sorted(policy.approvers),
+        "same_machine": policy.same_machine,
+        "passkey_button": policy.passkey_button,
+        "blocked": policy.blocked,
+    }
+    for extra in ("fill_in_browser", "agent_fill", "agent_session"):  # the Chrome extension's settings, when present
+        if hasattr(policy, extra):
+            out[extra] = getattr(policy, extra)
+    return out
+
+
+def _store(broker, ctx: Ctx):
+    from agent_auth.policy.store import PolicyStore
+
+    return PolicyStore(_home(broker, ctx) / "policy.toml", broker.policy)
+
+
+def _change(broker, ctx: Ctx, change: Callable[[Any], Any], event: str, **audit) -> Any:
+    from agent_auth.policy.store import PolicyError
+
+    try:
+        result = change(_store(broker, ctx))
+    except PolicyError as e:
+        raise AdminError("bad_policy", str(e)) from e
+    except ValueError as e:
+        raise AdminError("bad_args", str(e)) from e
+    broker.audit.append(event, device_id=ctx.device_id, **audit)
+    return result
+
+
+def _set_unset(args: dict) -> tuple[dict, list]:
+    set_, unset = args.get("set", {}), args.get("unset", [])
+    if not isinstance(set_, dict) or not isinstance(unset, list) or not all(isinstance(k, str) for k in unset):
+        raise AdminError("bad_args", "set must be an object and unset a list of setting names")
+    return set_, unset
+
+
+@op("policy.get", Scope.READ, summary="Default and per-site rules, as written and as they apply, and the block list")
+def policy_get(broker, args: dict, ctx: Ctx) -> dict:
+    from agent_auth.approvals.devices import KINDS
+    from agent_auth.approvals.models import Method
+    from agent_auth.policy.store import SETTABLE
+
+    raw = _store(broker, ctx).raw()
+    written = {_origin_of(k): v for k, v in raw.get("site", {}).items()}
+    known = sorted(set(broker.policy.sites) | {a.origin for a in broker.vault.accounts()})
+    return {
+        "default": {"written": raw.get("default", {}), "effective": _site_view(broker.policy.default)},
+        "sites": [
+            {
+                "origin": o,
+                "written": written.get(o, {}),
+                "effective": _site_view(broker.policy.for_origin(o)),
+                "custom": o in broker.policy.sites,
+            }
+            for o in known
+        ],
+        "blocked": sorted(o for o, p in broker.policy.sites.items() if p.blocked),
+        "settable": sorted(SETTABLE),
+        "methods": [m.value for m in Method],
+        "approver_kinds": list(KINDS),
+    }
+
+
+@op("policy.set_site", Scope.WRITE, summary="Change one site's rules: set some settings, clear others")
+def policy_set_site(broker, args: dict, ctx: Ctx) -> dict:
+    origin = _origin(args)
+    set_, unset = _set_unset(args)
+    _change(broker, ctx, lambda s: s.set_site(origin, set_, unset), "policy.changed", origin=origin, set=sorted(set_), unset=sorted(unset))
+    return {"origin": origin, "effective": _site_view(broker.policy.for_origin(origin))}
+
+
+@op("policy.remove_site", Scope.WRITE, summary="Drop a site's own rules so the defaults apply")
+def policy_remove_site(broker, args: dict, ctx: Ctx) -> dict:
+    origin = _origin(args)
+    removed = _change(broker, ctx, lambda s: s.remove_site(origin), "policy.changed", origin=origin, removed=True)
+    return {"origin": origin, "removed": removed}
+
+
+@op("policy.set_default", Scope.WRITE, summary="Change the rules every site starts from")
+def policy_set_default(broker, args: dict, ctx: Ctx) -> dict:
+    set_, unset = _set_unset(args)
+    if "blocked" in set_:
+        raise AdminError("bad_args", "block sites one at a time; to stop the agent everywhere, use the lockout")
+    _change(broker, ctx, lambda s: s.set_default(set_, unset), "policy.changed", origin="default", set=sorted(set_), unset=sorted(unset))
+    return {"effective": _site_view(broker.policy.default)}
+
+
+@op("policy.block_add", Scope.WRITE, summary="Never let the agent ask for this site; ends its standing approvals")
+def policy_block_add(broker, args: dict, ctx: Ctx) -> dict:
+    origin = _origin(args)
+    _change(broker, ctx, lambda s: s.set_site(origin, {"blocked": True}), "policy.blocked", origin=origin)
+    return {"origin": origin, "blocked": True, "grants_ended": broker.approvals.revoke(origin)}
+
+
+@op("policy.block_remove", Scope.WRITE, summary="Let the agent ask for this site again")
+def policy_block_remove(broker, args: dict, ctx: Ctx) -> dict:
+    origin = _origin(args)
+    _change(broker, ctx, lambda s: s.set_site(origin, unset=["blocked"]), "policy.unblocked", origin=origin)
+    return {"origin": origin, "blocked": broker.policy.blocked(origin)}
+
+
+# -- pairing and key transfer ---------------------------------------------------
+
+
+def _cli(*args: str) -> list[str]:
+    """This broker's own CLI, run as this same account (the daemon's)."""
+    return [sys.executable, "-m", "agent_auth", *args]
+
+
+@op("devices.pair_start", Scope.WRITE, summary="Start pairing a new approver; returns the link to show as a QR code")
+def devices_pair_start(broker, args: dict, ctx: Ctx) -> dict:
+    """After first setup this replaces the administrator-password prompt: a paired device signed for it."""
+    from agent_auth.pairing import PAIRING_TTL_S, SCHEME
+
+    try:
+        done = subprocess.run(
+            _cli("pair", "--start"), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60
+        )
+    except subprocess.TimeoutExpired as e:
+        raise AdminError("pair_failed", "pairing did not start within a minute") from e
+    link = next((ln.strip() for ln in done.stdout.splitlines() if ln.strip().startswith(f"{SCHEME}://pair#")), None)
+    if link is None:
+        said = (done.stdout + " " + done.stderr).strip()
+        raise AdminError("pair_failed", said[:400] or f"pairing did not start (exit {done.returncode})")
+    return {"link": link, "expires_in_s": PAIRING_TTL_S}
+
+
+@op("devices.grant_keys", Scope.WRITE, summary="Give a newly paired device the vault keys; approved on a device holding them")
+def devices_grant_keys(broker, args: dict, ctx: Ctx) -> dict:
+    device_id = _text(args, "device_id", limit=128)
+    via = _text(args, "via", required=False, limit=128)
+    devices = _devices(broker)
+    if device_id not in devices or (via and via not in devices):
+        raise AdminError("not_found", "no such paired device")
+    subprocess.Popen(
+        _cli("devices", "--grant", device_id, *(["--via", via] if via else [])),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    broker.audit.append("vault.transfer_started", to=device_id, device_id=ctx.device_id)
+    return {"started": True, "detail": "Approve the transfer on a device that already holds the keys."}
+
+
+# -- Chrome --------------------------------------------------------------------
+
+
+@op("chrome.status", Scope.READ, summary="The Chrome companion extension: linked browsers and the native host")
+def chrome_status(broker, args: dict, ctx: Ctx) -> dict:
+    try:
+        from agent_auth import chrome  # present once the Chrome extension support is installed
+    except ImportError:
+        return {"available": False, "detail": "This broker has no Chrome extension support yet; update agent-auth."}
+    status = getattr(chrome, "admin_status", None)
+    if status is None:
+        return {"available": True, "detail": "This version does not report linked browsers."}
+    return {"available": True, **status(_home(broker, ctx))}

@@ -376,6 +376,34 @@ class LocalVault:
             for (o, label), items in sorted(grouped.items())
         ]
 
+    def details(self) -> list[dict]:
+        """Per account: what is stored, when, and which approvers hold a key for each item.
+
+        Labels, dates and device ids only. Nothing here opens anything.
+        """
+        grouped: dict[tuple[str, str], list[dict]] = {}
+        for item in self._read()["items"].values():
+            grouped.setdefault((item["origin"], item["label"]), []).append(item)
+        out = []
+        for (origin, label), items in sorted(grouped.items()):
+            out.append(
+                {
+                    "origin": origin,
+                    "label": label,
+                    "items": [
+                        {
+                            "kind": i["kind"],
+                            "created": i["created"],
+                            "approvers": sorted(i["keys"]),
+                            **({"rp_id": i["meta"].get("rp_id")} if i["kind"] == "passkey" else {}),
+                            **({"enclave": True} if i["meta"].get("enclave") else {}),
+                        }
+                        for i in sorted(items, key=lambda i: (i["kind"], i["created"]))
+                    ],
+                }
+            )
+        return out
+
     def _items(self, origin: str, label: str, methods: list[Method]) -> list[tuple[str, dict]]:
         return self._select(self._read(), origin, label, {_KIND[m] for m in methods if m in _KIND})
 

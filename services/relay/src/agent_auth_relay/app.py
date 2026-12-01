@@ -72,7 +72,9 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
 
     @app.get("/healthz")
     async def healthz():
-        return {"ok": True}
+        # Which push services are switched on (names only), so the admin apps can
+        # say whether a request will wake a phone or wait for the app to be opened.
+        return {"ok": True, "push": sorted(providers)}
 
     @app.post("/v1/mailboxes", status_code=201)
     async def create_mailbox(authorization: str | None = Header(default=None)):
