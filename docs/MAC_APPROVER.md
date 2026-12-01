@@ -137,7 +137,9 @@ Identical to the phone: `apps/mobile/src/approvals/` and
 The Mac is a "new device" in the key transfer of
 `src/agent_auth/approvals/transfer.py`. It shows its device card
 (`agentauth://device#...`, see `apps/mobile/src/transfer/transfer.ts`) as a QR
-code; the phone scans it and re-seals the keys. Run `agent-auth devices
+code; the phone scans it, signs for the Mac (the card carries `kind` and
+`machine_id` so the signature covers them) and re-seals the keys. Until then
+the Mac is paired but is not an approver. Run `agent-auth devices
 --grant <mac id>` on the computer to start. The Mac only needs to display the
 code. Handing keys onward *from* a Mac would need it to scan another device
 and is out of scope for the first version.

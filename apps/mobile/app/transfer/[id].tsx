@@ -78,15 +78,24 @@ export default function TransferScreen() {
       if (!identity) throw new Error("This phone is no longer paired.");
       const { request, pairing } = state;
       const now = Math.floor(Date.now() / 1000);
-      const prompt = verdict === "approve" ? `Share saved logins with ${request.new_device.name}` : "Deny";
+      const prompt = verdict === "approve" ? `Make ${request.new_device.name} an approver` : "Deny";
       const out = await identity.key.unlock(prompt, (k) => {
         const built = buildTransferDecision(request, pairing.deviceId, verdict, now, card ?? undefined, {
           open: k.open,
           random: Crypto.getRandomBytes,
         });
-        return { ...built, sig: k.sign(built.decision) };
+        return {
+          ...built,
+          sig: k.sign(built.decision),
+          // Signed in the same unlock: one biometric covers "share the keys" and "this device is mine".
+          signedEndorsement: built.endorsement ? { endorsement: built.endorsement, sig: k.sign(built.endorsement) } : undefined,
+        };
       });
-      await relayFor(pairing).decide(request.id, { decision: out.decision, sig: out.sig });
+      await relayFor(pairing).decide(request.id, {
+        decision: out.decision,
+        sig: out.sig,
+        ...(out.signedEndorsement ? { endorsement: out.signedEndorsement } : {}),
+      });
       setState({ kind: "sent", verdict, shared: out.decision.keys.length, skipped: out.skipped });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not send your answer.");
@@ -133,7 +142,7 @@ export default function TransferScreen() {
         />
         <View style={[styles.panel, { backgroundColor: theme.card }]}>
           <Text style={[styles.body, { color: error ? theme.deny : theme.text }]}>
-            {error ?? `On ${request.new_device.name}: Settings, then “Show this phone's code”.`}
+            {error ?? `On ${request.new_device.name}: Settings, then show this device's code.`}
           </Text>
           <Button color={theme.accent} outline label="Cancel" onPress={() => setScanning(false)} />
         </View>
@@ -149,8 +158,8 @@ export default function TransferScreen() {
 
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <Text style={[styles.body, styles.left, { color: theme.text }]}>
-          It will be able to unlock {summary.items} saved login{summary.items === 1 ? "" : "s"} on {summary.sites.length}{" "}
-          site{summary.sites.length === 1 ? "" : "s"}, the same as this phone.
+          It will be able to approve sign-ins, and to unlock {summary.items} saved login{summary.items === 1 ? "" : "s"} on{" "}
+          {summary.sites.length} site{summary.sites.length === 1 ? "" : "s"}, the same as this phone.
         </Text>
         {summary.sites.slice(0, 8).map((site) => (
           <Text key={site} style={[styles.small, { color: theme.muted }]}>
@@ -161,7 +170,7 @@ export default function TransferScreen() {
           <Text style={[styles.small, { color: theme.muted }]}>and {summary.sites.length - 8} more</Text>
         ) : null}
         <Text style={[styles.small, { color: theme.muted }]}>
-          Only do this for a phone that is yours and in your hand right now.
+          Only do this for a device that is yours and in front of you right now.
         </Text>
       </View>
 
@@ -174,12 +183,14 @@ export default function TransferScreen() {
         </View>
       ) : card ? (
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.approve }]}>
-          <Text style={[styles.body, styles.left, { color: theme.text }]}>Scanned {card.name}. It matches.</Text>
+          <Text style={[styles.body, styles.left, { color: theme.text }]}>
+            Scanned {card.name} ({card.kind === "mac" ? "a Mac" : "a phone"}). It matches.
+          </Text>
         </View>
       ) : (
         <Button
           color={theme.accent}
-          label="Scan the new phone's code"
+          label="Scan the new device's code"
           disabled={busy}
           onPress={async () => {
             handled.current = false;
@@ -191,7 +202,7 @@ export default function TransferScreen() {
 
       {error ? <Text style={[styles.body, { color: theme.deny }]}>{error}</Text> : null}
       {card && !mismatch ? (
-        <Button color={theme.approve} label="Share with this phone" disabled={busy} onPress={() => send("approve")} />
+        <Button color={theme.approve} label="Make it an approver" disabled={busy} onPress={() => send("approve")} />
       ) : null}
       <Button color={theme.deny} outline label="Deny" disabled={busy} onPress={() => send("deny")} />
     </ScrollView>

@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> None:
         "--grant",
         metavar="DEVICE_ID",
         default=None,
-        help="give a newly paired phone the existing vault keys; approved on a phone that already has them",
+        help="make a newly paired device an approver and give it the existing vault keys; confirmed on a phone that already counts",
     )
     dev.add_argument("--via", metavar="DEVICE_ID", default=None, help="which existing phone to ask (default: any)")
     gr = sub.add_parser("grants", help="show approvals that are still standing, or end them all now")
@@ -135,12 +135,18 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(admin.vault_list())
             sys.exit(admin.vault_remove(args.url, args.label, args.kind))
 
-        if cmd == "pair":
-            sys.exit(admin.pair(args.relay, args.relay_token))
-        if cmd == "devices":
-            if args.grant:
-                sys.exit(admin.grant_keys(args.grant, args.via))
-            sys.exit(admin.devices(args.remove))
+        from agent_auth.approvals.devices import RegistryCorrupt
+
+        try:
+            if cmd == "pair":
+                sys.exit(admin.pair(args.relay, args.relay_token))
+            if cmd == "devices":
+                if args.grant:
+                    sys.exit(admin.grant_keys(args.grant, args.via))
+                sys.exit(admin.devices(args.remove))
+        except RegistryCorrupt as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
         sys.exit(admin.audit(args.verify, args.n))
 
     from agent_auth.mcp_server import run_mcp

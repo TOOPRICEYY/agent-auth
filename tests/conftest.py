@@ -9,7 +9,7 @@ import pytest
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.devices import DeviceRegistry, endorsement
 from agent_auth.approvals.models import (
     Decision,
     GrantScope,
@@ -80,6 +80,17 @@ class Phone:
             otp=sealed_otp,
         )
         return SignedDecision(decision=decision, sig=signing.sign(self.key, decision.model_dump(mode="json")))
+
+
+def add_approver(registry: DeviceRegistry, by: Phone, new: Phone, kind: str = "phone", machine_id: str = ""):
+    """Pair `new` and have `by` sign for it, as the scan on the old phone does."""
+    device = registry.add(new.device_id, new.name, new.public_key, new.enc_public_key, kind, machine_id)
+    if not device.root:
+        at = int(time.time())
+        device = registry.endorse(
+            new.device_id, by.device_id, at, signing.sign(by.key, endorsement(device, by.device_id, at))
+        )
+    return device
 
 
 @pytest.fixture

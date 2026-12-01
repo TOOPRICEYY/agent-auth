@@ -282,20 +282,38 @@ stop trusting.
 
 ## Add a second phone
 
-New items are sealed to every paired phone, but items stored before the second
-phone was paired are sealed only to the first. To share them:
+The first phone (or Mac) you pair is an approver straight away. Every device
+after that is only *recorded* by `agent-auth pair`. It becomes an approver
+when a phone that already is one confirms it:
 
 ```bash
-agent-auth pair --relay http://<relay-host>:8787    # scan with the new phone
-agent-auth devices                                  # note the new phone's id
-agent-auth devices --grant <new-phone-id>           # choose the old phone with --via <id>
+agent-auth pair --relay http://<relay-host>:8787    # scan with the new device
+agent-auth devices                                  # the new one is listed as NOT AN APPROVER YET
+agent-auth devices --grant <new-device-id>          # choose the confirming phone with --via <id>
 ```
 
-Then open the app on the old phone and scan the code shown on the new phone
-(Settings, This phone's code). The old phone re-seals each item key to the
-key it scanned. If that does not match the key the computer named, the old
-phone stops. No private key leaves either phone, and the computer never sees
-an item key.
+Then open the app on the old phone and scan the code shown on the new device
+(Settings, this device's code; on a Mac, under **This Mac**). One Face ID or
+fingerprint does two things:
+
+- The old phone signs for the new device as it scanned it: its keys, whether
+  it is a phone or a Mac, and which computer it runs on. The computer keeps
+  that signature and checks it each time. An entry added to `devices.json`
+  without one is ignored.
+- The old phone re-seals each saved login's key to the key it scanned, so the
+  new device can unlock what was stored before it existed.
+
+If what was scanned differs from what the computer recorded, nothing is
+shared and nothing changes. No private key leaves either device, and the
+computer never sees an item key.
+
+Both apps must be current: a phone app from before this change shares the
+keys but does not sign, and the command tells you to update it.
+
+**Upgrading with more than one device already paired:** the earliest-paired
+device stays an approver; the others are listed as not yet approvers until
+you run `devices --grant` for each. If the earliest is a Mac, pair again
+starting with a phone: only a phone can confirm another device.
 
 ## Remove or replace a phone
 
