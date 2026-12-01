@@ -236,6 +236,14 @@ def keep_apns_key(state_dir: Path, key: Path, team_id: str, topic: str, key_id: 
     return settings
 
 
+def update_apns(state_dir: Path, settings: dict, *, topic: str | None = None, team_id: str | None = None) -> dict:
+    """A new topic or team for the key already installed: remember it, or the next plain reinstall brings the old one back."""
+    changed = {**settings, "topic": topic or settings["topic"], "team_id": team_id or settings["team_id"]}
+    if changed != settings:
+        (state_dir / APNS_CONFIG).write_text(json.dumps(changed, indent=2))
+    return changed
+
+
 def saved_apns(state_dir: Path) -> dict | None:
     try:
         settings = json.loads((state_dir / APNS_CONFIG).read_text())
@@ -401,8 +409,8 @@ def install_user(
             print(str(e))
             return 1
         print(f"APNs key {apns['key_id']} kept in {state_dir}, readable by you only. You may delete your copy.")
-    elif apns is not None and apns_topic:
-        apns["topic"] = apns_topic
+    elif apns is not None:
+        apns = update_apns(state_dir, apns, topic=apns_topic, team_id=apns_team)
     push = push or ("apns" if apns else "expo")
     if "apns" in push.split(",") and apns is None:
         print("Push through Apple needs the key from your Apple Developer account:")

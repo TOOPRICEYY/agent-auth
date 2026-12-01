@@ -488,14 +488,18 @@ if [ "$RELAY" = "1" ]; then
       echo "$LOGIN_USER cannot read $RELAY_APNS_KEY. Point --relay-apns-key at the .p8 you downloaded, or leave it off to keep the key already installed." >&2
       exit 1
     else
+      # Written beside the installed key and checked there; it replaces the
+      # installed key only once it loads, so a mistyped team keeps the old one.
       as_owner "$LOGIN_USER" /bin/cat -- "$RELAY_APNS_KEY" \
-        | as_owner "$RELAY_USER" /bin/sh -c 'umask 077; rm -f "$1"; cat > "$1"; chmod 600 "$1"' sh "$APNS_DEST"
+        | as_owner "$RELAY_USER" /bin/sh -c 'umask 077; rm -f "$1"; cat > "$1"; chmod 600 "$1"' sh "$APNS_DEST.new"
     fi
+    APNS_CHECK="$APNS_DEST"; [ "$RELAY_APNS_KEY" = "$APNS_DEST" ] || APNS_CHECK="$APNS_DEST.new"
     if ! as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
-        --key "$APNS_DEST" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
-      [ "$RELAY_APNS_KEY" = "$APNS_DEST" ] || as_owner "$RELAY_USER" /bin/rm -f "$APNS_DEST"
+        --key "$APNS_CHECK" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
+      [ "$APNS_CHECK" = "$APNS_DEST" ] || as_owner "$RELAY_USER" /bin/rm -f "$APNS_CHECK"
       echo "That APNs key did not load; nothing was changed for push." >&2; exit 1
     fi
+    [ "$APNS_CHECK" = "$APNS_DEST" ] || as_owner "$RELAY_USER" /bin/mv -f -- "$APNS_CHECK" "$APNS_DEST"
     umask 022
     printf '%s %s %s\n' "$RELAY_APNS_KEY_ID" "$RELAY_APNS_TEAM" "${RELAY_APNS_TOPIC:-com.gabrielprice.agentauth}" > "$APNS_SAVED"
     chown root "$APNS_SAVED"; chmod 644 "$APNS_SAVED"
@@ -504,7 +508,12 @@ if [ "$RELAY" = "1" ]; then
     read -r RELAY_APNS_KEY_ID SAVED_TEAM SAVED_TOPIC < "$APNS_SAVED" || true
     RELAY_APNS_TEAM="${RELAY_APNS_TEAM:-$SAVED_TEAM}"; RELAY_APNS_TOPIC="${RELAY_APNS_TOPIC:-$SAVED_TOPIC}"
     case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) RELAY_APNS_KEY_ID="" ;; esac
-    [ -n "$RELAY_APNS_KEY_ID" ] && echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID)."
+    if [ -n "$RELAY_APNS_KEY_ID" ]; then
+      echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID)."
+      # A new --relay-apns-team or --relay-apns-topic on its own is remembered too.
+      umask 022
+      printf '%s %s %s\n' "$RELAY_APNS_KEY_ID" "$RELAY_APNS_TEAM" "$RELAY_APNS_TOPIC" > "$APNS_SAVED"
+    fi
   fi
   [ -n "$RELAY_PUSH" ] || { [ -n "$RELAY_APNS_KEY_ID" ] && RELAY_PUSH="apns"; } || RELAY_PUSH="expo"
   case ",$RELAY_PUSH," in
