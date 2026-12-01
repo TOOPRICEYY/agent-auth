@@ -232,7 +232,12 @@ def test_pending_device_is_listed_but_cannot_call(rig):
     assert {r["device_id"]: r["pending"] for r in rows} == {app.phone.device_id: False, "dev_waiting": True}
     wapp = App(waiting, broker.broker_id)
     wapp.transport_key = app.transport_key
-    assert run(api, wapp, wapp.call("devices.list"))["error"]["code"] == "unknown_device"
+    refused = run(api, wapp, wapp.call("devices.list"))["error"]
+    assert refused["code"] == "not_confirmed" and "devices --grant dev_waiting" in refused["message"]
+    # Someone else naming the waiting id learns nothing about it.
+    stranger = App(Phone("dev_waiting", "Impostor"), broker.broker_id)
+    stranger.transport_key = app.transport_key
+    assert run(api, stranger, stranger.call("devices.list"))["error"]["code"] == "unknown_device"
 
 
 async def test_lockout_refuses_sign_ins(rig):

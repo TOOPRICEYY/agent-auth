@@ -188,6 +188,20 @@ class AdminAPI:
             raise AdminError("expired", "call has expired")
         device = self.broker.devices.get(call.device_id)
         if device is None:
+            waiting = getattr(self.broker.devices, "known", lambda _: None)(call.device_id)
+            # Said only to the device itself (its own key signed this), so a
+            # stranger cannot use it to learn which ids are waiting.
+            if (
+                waiting is not None
+                and not getattr(waiting, "removed", False)
+                and call.session is None
+                and signing.verify(waiting.public_key, signable(call), signed.sig)
+            ):
+                raise AdminError(
+                    "not_confirmed",
+                    "this device is paired but not an approver yet: confirm it with a phone that already approves "
+                    f"(on the computer: agent-auth devices --grant {call.device_id})",
+                )
             raise AdminError("unknown_device", "this device is not paired with this computer")
 
         if call.session is not None:
