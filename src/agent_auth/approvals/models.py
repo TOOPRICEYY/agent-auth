@@ -279,6 +279,73 @@ class SignedFillDecision(BaseModel):
     sig: str
 
 
+# -- session hand-over: sign the person's own Chrome in without the password going there --
+#
+# For a machine nobody sits at, where an agent drives the person's Chrome. The
+# broker signs in inside its own browser, as for any login, and then gives the
+# resulting session (that site's cookies, nothing else) to the companion
+# extension, which puts it into Chrome. The password, the authenticator seed
+# and the passkey never enter the browser the agent can read.
+#
+# One approval does both halves, so it is a third `kind`: the phone releases
+# the item keys to the broker (sealed to reply_key, as for a login) and vouches
+# for the extension (it approves only a browser key it has pinned, and MACs the
+# answer for it, as for a fill).
+
+SESSION_TTL_S = 120
+
+
+class SessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = PROTOCOL_VERSION
+    kind: Literal["browser_session"]
+    id: str
+    broker_id: str
+    created_at: int
+    expires_at: int
+    origin: str = Field(description="The site to sign Chrome in to: the tab's origin, as Chrome reports it.")
+    account: str
+    methods: list[Method] = Field(description="What the broker will use in its own browser: password, totp, passkey.")
+    browser: FillBrowser = Field(description="The extension that will receive the session.")
+    reply_key: str = Field(description="One-time P-256 key. Released item keys are sealed to it, for the broker.")
+    sender_key: str = Field(
+        description="One-time P-256 key the broker seals the session from. It is under the phone's MAC by way of "
+        "request_hash, so the extension can tell the session came from the request the phone approved."
+    )
+    keys: list[WrappedKey] = Field(default_factory=list)
+    asked_by: Literal["person", "agent"] = "agent"
+    reason: str = Field(default="", max_length=200, description="The agent's own words. Unverified.")
+    tab_title: str = Field(default="", max_length=120, description="The tab's title as Chrome reports it. Set by the page.")
+
+
+class SignedSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: SessionRequest
+    sig: str
+
+
+class SessionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = PROTOCOL_VERSION
+    kind: Literal["browser_session"]
+    request_id: str
+    request_hash: str
+    verdict: Verdict
+    device_id: str
+    decided_at: int
+    keys: list[ReleasedKey] = Field(default_factory=list, description="Item keys, sealed to request.reply_key.")
+    browser_mac: str = Field(default="", description="As in FillDecision: the phone's word to the extension it pinned.")
+    never_for_agent: bool = Field(default=False, description="With a deny: the agent may not ask on this site again.")
+
+
+class SignedSessionDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: SessionDecision
+    sig: str
+
+
 class Grant(BaseModel):
     """What an approval turns into inside the broker. Never leaves the machine."""
 

@@ -26,6 +26,7 @@ from agent_auth.approvals.channels.relay import RelayChannel
 from agent_auth.approvals.devices import DeviceRegistry
 from agent_auth.approvals.agent_fill import AgentFills
 from agent_auth.approvals.fill import BrowserFills
+from agent_auth.approvals.handover import Handovers
 from agent_auth.approvals.service import ApprovalService
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.orchestrator import Orchestrator
@@ -46,6 +47,7 @@ class Broker:
     orchestrator: Orchestrator
     fills: BrowserFills
     agent_fills: AgentFills
+    handovers: Handovers
 
 
 def _private(path: Path, data: bytes) -> None:
@@ -105,7 +107,16 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         may_approve=policy.may_approve,
         on_never=agent_fills.block,
     )
-    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills)
+    handovers = Handovers(
+        broker_id=broker_id,
+        key=key,
+        devices=devices,
+        channels=channels,
+        audit=audit,
+        may_approve=policy.may_approve,
+        on_never=agent_fills.block,
+    )
+    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers)
 
 
 __all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_relay_config", "save_relay_config"]

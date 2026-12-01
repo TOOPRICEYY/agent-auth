@@ -28,7 +28,7 @@ import pytest
 
 relay_app = pytest.importorskip("agent_auth_relay.app")
 
-from conftest import Phone, chromium_path, phone_decide_fill  # noqa: E402
+from conftest import Phone, chromium_path, phone_decide_fill, phone_decide_session, playwright_browsers_for  # noqa: E402
 from fakesite import PASSWORD, SEED, USERNAME, Site  # noqa: E402
 
 from agent_auth import native_host, state  # noqa: E402
@@ -36,7 +36,7 @@ from agent_auth.approvals import signing  # noqa: E402
 from agent_auth.approvals.canonical import b64u_encode  # noqa: E402
 from agent_auth.approvals.devices import DeviceRegistry  # noqa: E402
 from agent_auth.approvals.fill import wire as fill_wire  # noqa: E402
-from agent_auth.approvals.models import SignedFillRequest, Verdict  # noqa: E402
+from agent_auth.approvals.models import SignedFillRequest, SignedSessionRequest, Verdict  # noqa: E402
 from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
 from agent_auth.vault.local import LocalVault  # noqa: E402
 
@@ -130,10 +130,14 @@ class Rig:
             **os.environ,
             "AGENT_AUTH_HOME": str(self.home),
             "AGENT_AUTH_PORT": str(port),
+            # The broker's own browser, for a session hand-over: Playwright's Chromium.
+            "AGENT_AUTH_CHANNEL": "chromium",
+            **playwright_browsers_for(tmp),
             "NO_PROXY": "127.0.0.1,localhost",
             "no_proxy": "127.0.0.1,localhost",
         }
         # The token every local caller presents. Normally made on first use; made here so the test holds it too.
+        (self.home / ".chromium").write_text("ok\n")  # already installed; do not fetch it again
         token = secrets.token_urlsafe(32)
         (self.home / "daemon.token").write_text(token)
         (self.home / "daemon.token").chmod(0o600)
@@ -157,6 +161,7 @@ class Rig:
         shutil.copytree(native_host.extension_dir(), ext)
         manifest = json.loads((ext / "manifest.json").read_text())
         manifest["host_permissions"] = ["http://localhost/*", "http://127.0.0.1/*"]
+        manifest["permissions"] = [*manifest["permissions"], "cookies"]  # granted on the options page in real use
         (ext / "manifest.json").write_text(json.dumps(manifest))
         profile = tmp / "profile"
         launcher = tmp / "native-host"
@@ -256,6 +261,35 @@ class Rig:
 
         threading.Thread(target=run, daemon=True).start()
         return got
+
+    def agent_signs_in(self, **body) -> dict:
+        """Start what `sign_in_my_browser` starts."""
+        got: dict = {}
+
+        def run():
+            r = self.daemon.post(
+                "/browser/agent-session",
+                json={"url": f"{self.site.origin}/account", "account": "work", "reason": "Reading your invoices.", **body},
+                timeout=200,
+            )
+            got.update(r.json())
+
+        threading.Thread(target=run, daemon=True).start()
+        return got
+
+    def phone_answers_session(self, verdict=Verdict.APPROVE, *, pin: bytes | None = None):
+        signed = until(lambda: (p := self.relay.get(f"/v1/mailboxes/{self.mailbox}/requests").json()["requests"]) and p[0]["envelope"],
+                       what="a request on the phone")
+        signed = SignedSessionRequest.model_validate(signed)
+        assert signing.verify(self.broker_public, signed.request.model_dump(mode="json"), signed.sig)
+        assert signed.request.browser.enc_public_key == self.browser_key
+        answer = phone_decide_session(self.phone, signed, pin or self.pin, verdict)
+        r = self.relay.post(
+            f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
+            json={"envelope": answer.model_dump(mode="json")},
+        )
+        assert r.status_code == 202
+        return signed
 
     def badge(self, tab: int) -> str:
         return self.ext_page.evaluate("id => chrome.action.getBadgeText({ tabId: id })", tab)
@@ -540,6 +574,74 @@ def test_nothing_is_filled_if_another_tab_came_to_the_front_while_the_phone_was_
     rig.page.bring_to_front()
 
 
+def test_the_agent_has_chrome_signed_in_by_session_hand_over(rig):
+    rig.site.posts.clear()
+    rig.site.require_session = True
+    rig.context.clear_cookies()  # signed out: earlier tests signed this browser in by filling
+    try:
+        rig.page.goto(f"{rig.site.origin}/account")  # behind the login: this browser has no session yet
+        assert rig.page.locator("input[type=password]").count() == 1
+        rig.page.bring_to_front()
+        tab = rig.tab()
+        rig.page.evaluate("""() => { window.typed = []; for (const el of document.querySelectorAll("input"))
+                                       el.addEventListener("input", () => window.typed.push(el.name)); }""")
+        answer = rig.agent_signs_in()
+        seen = rig.phone_answers_session()
+        # What the phone was shown: a hand-over the agent asked for, of this site and account, and what the broker uses.
+        assert (seen.request.kind, seen.request.asked_by, seen.request.origin) == ("browser_session", "agent", rig.site.origin)
+        assert seen.request.account == "work" and [m.value for m in seen.request.methods] == ["password", "totp"]
+        until(lambda: answer, 90, "the agent's answer")
+        assert answer["status"] == "signed_in", answer
+        # The broker signed in, in its own browser: password, then the authenticator code.
+        assert [path for path, _ in rig.site.posts] == ["/login", "/login/totp"]
+        # This browser got the session and moved on, signed in, without a field on its page being touched.
+        rig.page.wait_for_url("**/home")
+        assert "Welcome back" in rig.page.text_content("body")
+        rig.page.goto(f"{rig.site.origin}/account")
+        assert "Welcome back" in rig.page.text_content("body")
+        names = {c["name"] for c in rig.context.cookies(rig.site.origin)}
+        assert {"sid", "theme"} <= names
+        # Only that one request went to the phone: no fill, so no password was ever sealed to this browser.
+        assert rig.pending() == [] and {k.device_id for k in seen.request.keys} == {rig.phone.device_id}
+        # The broker's own profile for it is gone.
+        assert not any(p.name.startswith("handover-") for p in (rig.home / "profiles").glob("*"))
+        rig.send({"type": "seen", "tabId": tab})
+    finally:
+        rig.site.require_session = False
+        rig.context.clear_cookies()
+
+
+def test_a_site_that_does_not_take_the_session_is_reported_so_the_agent_can_fill_instead(rig):
+    rig.site.require_session = True
+    rig.site.reject_sessions = True
+    rig.context.clear_cookies()
+    try:
+        rig.page.goto(f"{rig.site.origin}/account")
+        rig.page.bring_to_front()
+        answer = rig.agent_signs_in()
+        rig.phone_answers_session()
+        until(lambda: answer, 90, "the agent's answer")
+        assert answer["status"] == "not_accepted" and "fill_in_my_browser" in answer["detail"]
+        rig.send({"type": "seen", "tabId": rig.tab()})
+    finally:
+        rig.site.require_session = rig.site.reject_sessions = False
+        rig.context.clear_cookies()
+
+
+def test_a_hand_over_for_a_tab_not_in_front_changes_nothing(rig):
+    rig.page.goto(f"{rig.site.origin}/account")
+    front = rig.context.new_page()
+    front.goto(f"{rig.other_origin}/login")
+    front.bring_to_front()
+    answer = rig.agent_signs_in()
+    until(lambda: answer, 30, "the agent's answer")
+    assert answer["status"] == "wrong_tab", answer
+    assert rig.relay.get(f"/v1/mailboxes/{rig.mailbox}/requests").json()["requests"] == []
+    assert rig.context.cookies(rig.site.origin) == []
+    front.close()
+
+
+# Last: a Deny quiets the agent on the site for a minute, which would stop the tests after it.
 def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
     rig.page.goto(f"{rig.site.origin}/login")
     rig.page.bring_to_front()
@@ -552,3 +654,6 @@ def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
     until(lambda: again, what="the agent's answer")
     assert again["status"] == "refused" and "Do not retry" in again["detail"] and rig.pending() == []
     rig.send({"type": "seen", "tabId": rig.tab()})
+
+
+# -- the agent having this Chrome signed in, with no password coming here ----------------------------

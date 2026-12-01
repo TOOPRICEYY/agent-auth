@@ -1,0 +1,186 @@
+"""Signing the person's own Chrome in by handing over a session: what the broker checks, and what crosses."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+import agent_auth
+from agent_auth import PORT, sealed
+from agent_auth.approvals import handover, signing
+from agent_auth.approvals.agent_fill import AgentFills
+from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable
+from agent_auth.approvals.models import Method, SignedSessionDecision, Verdict
+from agent_auth.policy.engine import PolicyEngine
+from conftest import phone_decide_session
+from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, Extension, _policy, extension, vault  # noqa: F401
+
+METHODS = [Method.PASSWORD, Method.TOTP]
+
+
+def ask(vault, extension, **kw) -> handover.Pending:
+    return handover.build_request(
+        broker_id="brk_test", key=BROKER_KEY, origin=ORIGIN, account="work", methods=METHODS,
+        browser=extension.ask(), keys=vault.key_requests(ORIGIN, "work", METHODS), reason="Reading invoices.", **kw,
+    )
+
+
+def test_an_approval_releases_the_keys_to_the_broker_and_vouches_for_the_extension(vault, extension, phone, devices):
+    pending = ask(vault, extension)
+    request = pending.signed.request
+    assert (request.kind, request.asked_by, request.reason) == ("browser_session", "agent", "Reading invoices.")
+    answer = phone_decide_session(phone, pending.signed, extension.pin)
+    grant = handover.accept(pending, answer, devices, ANYONE)
+    # The broker can now unlock the login for its own browser, and only for this site and account.
+    assert (grant.origin, grant.account, grant.methods) == (ORIGIN, "work", METHODS)
+    opened = vault.unlock(ORIGIN, "work", METHODS, grant.keys)
+    assert opened  # what the orchestrator types into the broker's own browser
+    # Nothing in the answer opens with the extension's key: no secret is on its way to Chrome.
+    for k in answer.decision.keys:
+        with pytest.raises(sealed.OpenError):
+            sealed.open_box(extension.key, sealed.SealedBox(epk=k.epk, ct=k.ct), sealed.reply_key_info(request.id, k.item))
+
+
+def test_what_the_broker_refuses(vault, extension, phone, devices):
+    pending = ask(vault, extension)
+    good = phone_decide_session(phone, pending.signed, extension.pin)
+    with pytest.raises(FillDenied):
+        handover.accept(pending, phone_decide_session(phone, pending.signed, extension.pin, Verdict.DENY), devices, ANYONE)
+    flipped = good.decision.model_copy(update={"request_hash": "x"})
+    with pytest.raises(FillRejected, match="signature"):
+        handover.accept(pending, SignedSessionDecision(decision=flipped, sig=good.sig), devices, ANYONE)
+    resigned = SignedSessionDecision(decision=flipped, sig=signing.sign(phone.key, flipped.model_dump(mode="json")))
+    with pytest.raises(FillRejected, match="contents"):
+        handover.accept(pending, resigned, devices, ANYONE)
+    bare = good.decision.model_copy(update={"browser_mac": ""})
+    with pytest.raises(FillRejected, match="proof"):
+        handover.accept(pending, SignedSessionDecision(decision=bare, sig=signing.sign(phone.key, bare.model_dump(mode="json"))), devices, ANYONE)
+    with pytest.raises(FillRejected, match="expired"):
+        handover.accept(pending, good, devices, ANYONE, now=pending.signed.request.expires_at)
+    with pytest.raises(FillRejected, match="approver"):
+        handover.accept(pending, good, devices, lambda d, o: False)
+    # An answer for another request, even one from the same phone for the same site, does not count.
+    other = ask(vault, extension)
+    with pytest.raises(FillRejected, match="different request"):
+        handover.accept(other, good, devices, ANYONE)
+
+
+def test_the_session_is_sealed_to_the_extension_from_the_requests_own_sender_key(vault, extension):
+    pending = ask(vault, extension)
+    request = pending.signed.request
+    cookies = handover.pick_cookies([
+        {"name": "sid", "value": "abc", "domain": "example.com", "path": "/", "expires": -1, "httpOnly": True,
+         "secure": True, "sameSite": "Lax", "size": 9},
+        {"name": "third", "value": "x", "domain": "example.com", "path": "/", "partitionKey": "https://other.example"},
+        {"name": "", "value": "nameless"},
+    ])
+    assert cookies == [{"name": "sid", "value": "abc", "domain": "example.com", "path": "/", "expires": -1,
+                        "httpOnly": True, "secure": True, "sameSite": "Lax"}]
+    box = handover.seal_session(pending, cookies, ORIGIN + "/home")
+    assert box.epk == request.sender_key  # what the extension checks, under the phone's MAC
+    body = json.loads(sealed.open_box(extension.key, box, sealed.session_info(request.id, ORIGIN)))
+    assert body == {"v": 1, "origin": ORIGIN, "landed": ORIGIN + "/home", "cookies": cookies}
+    with pytest.raises(sealed.OpenError):  # bound to this request and site
+        sealed.open_box(extension.key, box, sealed.session_info(request.id, "https://bank.example"))
+    with pytest.raises(sealed.OpenError):
+        sealed.open_box(BROKER_KEY, box, sealed.session_info(request.id, ORIGIN))
+    # The sender key is spent: one session per approval.
+    with pytest.raises(FillRejected, match="already"):
+        handover.seal_session(pending, cookies)
+    with pytest.raises(FillRejected, match="too large"):
+        handover.seal_session(ask(vault, extension), [{"name": f"c{i}", "value": "v"} for i in range(handover.MAX_COOKIES + 1)])
+
+
+async def test_one_at_a_time_quiet_after_a_deny_and_never_closes_the_site(devices, audit, phone, vault, extension):
+    closed, said = [], {}
+    channel = Channel(lambda signed: phone_decide_session(phone, signed, extension.pin, **said))
+    now = [1_800_000_000.0]
+    desk = handover.Handovers(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[channel], audit=audit,
+                              may_approve=ANYONE, clock=lambda: now[0], on_never=closed.append)
+    args = dict(origin=ORIGIN, account="work", methods=METHODS, keys=vault.key_requests(ORIGIN, "work", METHODS))
+
+    channel.release.clear()
+    first = asyncio.create_task(desk.approve(browser=extension.ask("1111"), **args))
+    await asyncio.sleep(0.01)
+    with pytest.raises(FillUnavailable, match="another sign-in"):
+        await desk.approve(browser=extension.ask("2222"), **args)
+    assert [s.request.browser.code for s in channel.delivered] == ["1111"]
+    channel.release.set()
+    pending, decision, grant = await asyncio.wait_for(first, 5)
+    assert decision.verdict is Verdict.APPROVE and set(grant.keys) and pending.signed.request.browser.code == "1111"
+
+    said.update(verdict=Verdict.DENY, never=True)
+    with pytest.raises(FillDenied):
+        await desk.approve(browser=extension.ask(), **args)
+    assert closed == [ORIGIN]
+    with pytest.raises(FillDenied, match="ask again"):
+        await desk.approve(browser=extension.ask(), **args)
+    for methods in ([Method.OTP], [Method.SESSION], []):
+        with pytest.raises(FillRejected):
+            await desk.approve(browser=extension.ask(), **{**args, "methods": methods})
+    events = [e["event"] for e in audit.tail(50)]
+    assert "handover.requested" in events and "handover.denied" in events
+
+
+# -- the daemon's two endpoints ---------------------------------------------------------------
+
+
+@pytest.fixture
+async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
+    monkeypatch.setattr(agent_auth, "HOME", tmp_path / "home")
+    from agent_auth import daemon
+    from agent_auth.approvals import agent_fill
+
+    monkeypatch.setattr(agent_fill, "COLLECT_S", 0.6)
+    r = SimpleNamespace()
+    r.channel = Channel(lambda signed: phone_decide_session(phone, signed, extension.pin))
+    wishes = AgentFills(tmp_path / "agent-fill-blocked.json", audit)
+
+    def load(text=f'[site."{ORIGIN}"]\nfill_in_browser = true\n'):
+        r.broker = SimpleNamespace(
+            policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
+            agent_fills=wishes,
+            handovers=handover.Handovers(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[r.channel],
+                                         audit=audit, may_approve=ANYONE, on_never=wishes.block),
+        )
+
+    r.load = load
+    load()
+    monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=daemon.app), base_url=f"http://127.0.0.1:{PORT}",
+                                 headers=agent_auth.auth_headers()) as client:
+        r.http = client
+        yield r
+
+
+async def test_where_the_owner_said_no_the_phone_never_rings(rig):
+    ask_ = lambda **b: rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", **b})  # noqa: E731
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_session = false\n')
+    off = (await ask_()).json()
+    assert off["status"] == "off" and "agent_session = false" in off["detail"]
+    rig.load("")
+    assert (await ask_()).json()["status"] == "off"
+    rig.load()
+    assert (await ask_(account="nobody")).json()["status"] == "refused"
+    assert (await ask_(url="http://example.com/")).status_code == 400
+    # With nobody listening in Chrome, the agent hears that quickly.
+    assert (await ask_()).json()["status"] == "unavailable"
+    assert rig.channel.delivered == []
+
+
+async def test_a_hand_over_names_the_waiting_request_and_its_site_or_nothing_happens(rig, extension):
+    asking = asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", "reason": "R"}))
+    wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
+    assert wish["kind"] == "session" and wish["methods"] == ["password", "totp"]
+    body = {"url": f"{ORIGIN}/account", "browser": extension.ask().model_dump(), "agent_request": wish["id"]}
+    # A fill cannot be claimed against a hand-over's request, nor a hand-over for another site.
+    fill = {"url": f"{ORIGIN}/", "account": "work", "methods": wish["methods"], "browser": body["browser"], "agent_request": wish["id"]}
+    assert (await rig.http.post("/browser/fill", json=fill)).json()["status"] == "refused"
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\n[site."https://bank.example"]\nfill_in_browser = true\n')
+    assert (await rig.http.post("/browser/session", json={**body, "url": "https://bank.example/"})).json()["status"] == "refused"
+    assert rig.channel.delivered == []
+    asking.cancel()

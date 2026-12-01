@@ -47,12 +47,14 @@ class Wish:
     methods: list[str]
     reason: str
     expires_at: float
+    kind: str = "fill"  # "fill": put the secret in the page. "session": hand over a signed-in session instead.
     collected: bool = False
     claimed: bool = False
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
     def public(self) -> dict:
-        return {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
+        out = {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
+        return out if self.kind == "fill" else {**out, "kind": self.kind}
 
 
 class AgentFillRefused(Exception):
@@ -99,7 +101,10 @@ class AgentFills:
 
     # -- the agent's side
 
-    async def ask(self, *, origin: str, url: str, account: str, methods: list[str], reason: str) -> dict:
+    async def ask(
+        self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
+        ttl_s: float = WISH_TTL_S,
+    ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now = self._clock()
         if self.blocked(origin):
@@ -110,10 +115,10 @@ class AgentFills:
             raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
-        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + WISH_TTL_S)
+        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind)
         self._wish = wish
         self._arrived.set()
-        self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods)
+        self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind)
         try:
             try:
                 # Nobody collecting it soon means no extension is connected;
@@ -127,7 +132,7 @@ class AgentFills:
                 if not wish.collected and not wish.outcome.done():
                     return self._end(wish, "unavailable", "the agent-auth extension in Chrome is not connected. "
                                      "The user must have it installed, linked to their phone, and Chrome open.")
-                return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), WISH_TTL_S))
+                return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), ttl_s))
             except asyncio.TimeoutError:
                 return self._end(wish, "unavailable", "nothing came back from the browser in time")
         finally:
@@ -170,7 +175,24 @@ class AgentFills:
             or wish.claimed
             or wish.outcome.done()
             or self._clock() >= wish.expires_at
+            or wish.kind != "fill"
             or (wish.origin, wish.account, sorted(wish.methods)) != (origin, account, sorted(methods))
+        ):
+            raise AgentFillRefused("no such request from the agent is waiting")
+        wish.claimed = True
+        return wish
+
+    def claim_session(self, wish_id: str, origin: str) -> Wish:
+        """The same for a hand-over: the extension names the wish and the site its tab is on; the rest is the wish's."""
+        wish = self._wish
+        if (
+            wish is None
+            or wish.id != wish_id
+            or wish.claimed
+            or wish.outcome.done()
+            or self._clock() >= wish.expires_at
+            or wish.kind != "session"
+            or wish.origin != origin
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.claimed = True

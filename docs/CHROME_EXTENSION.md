@@ -47,7 +47,39 @@ When the code is asked for on a later page, open the menu again there and
 choose **Fill the code**. The same goes for sites that ask for the username
 first and the password on the next page.
 
-## Letting the agent ask
+## Signing your Chrome in for the agent, without the password going there
+
+For a machine nobody sits at, where an agent drives your everyday Chrome (a
+browsing extension of its own, for example) and reaches a sign-in page. The
+agent calls the MCP tool `sign_in_my_browser(url, account, reason)`. Your
+phone shows **Sign in your Chrome** with the site, the account, the agent's
+reason marked unverified, and four digits that are also on the extension's
+toolbar button. Approving is all you do. Then:
+
+1. agent-auth signs in to the site **inside its own browser**, in a profile
+   made for this and deleted after, using the password, authenticator code or
+   passkey your approval released. This is the same sign-in it does for any
+   login, and it never shows the agent that page.
+2. It takes the cookies that browser would send to that one site, and seals
+   them to the extension's key from a one-time key named in the request you
+   approved.
+3. The extension checks your phone's MAC and that the session came from that
+   request, sets the cookies in Chrome, and sends the tab to where the sign-in
+   ended up.
+4. If the page still asks for a password, the site did not take the session.
+   Some sites tie a session to the browser that made it. The agent is told
+   so, and is told to use `fill_in_my_browser` instead.
+
+No password, code or passkey enters the Chrome the agent can read. The agent
+gets what it would after any login it is allowed to do: a signed-in session on
+that site, and nothing for any other.
+
+It is on by default where `fill_in_browser = true`, uses the same "Let the
+agent ask" grant on the options page (which now includes Chrome's cookie
+permission for those sites), and is turned off per site with
+`agent_session = false`. The phone's "never for this site" covers it too.
+
+## Letting the agent ask for a fill
 
 An agent that drives your Chrome (through a browsing extension of its own, for
 example) can reach a sign-in page with nobody at the keyboard. It can then ask
@@ -85,6 +117,9 @@ Ways to say no:
 | **Deny, and never let the agent ask on this site** on the phone | As Deny, and the broker refuses the agent on that site from then on. You can still fill there yourself. `agent-auth chrome agent` lists such sites; `agent-auth chrome agent --allow https://example.com` reopens one. |
 | `agent_fill = false` under the site in the policy file | The agent cannot ask on that site; the phone never rings. |
 | Remove the site under **Let the agent ask** | The extension stops acting for the agent there. |
+
+Prefer the hand-over above; this is the fallback for sites that refuse it,
+and for a code asked for on a later page.
 
 **What you are trusting when you approve one.** The agent that asked is
 driving that browser. It can read the page it is on, so it can read a password

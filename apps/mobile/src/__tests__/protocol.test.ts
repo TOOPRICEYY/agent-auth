@@ -23,7 +23,8 @@ import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalString, sha256B64u } from "../protocol/canonical";
-import type { FillRequest, SignedFillRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
+import type { FillRequest, SignedFillRequest, SignedRequest, SignedSessionRequest, SignedTransferRequest } from "../protocol/types";
+import { buildSessionDecision, checkSession, sessionMacInput, sessionWith } from "../session/session";
 import {
   TransferMismatch,
   buildTransferDecision,
@@ -79,6 +80,7 @@ describe("interop with the Python broker", () => {
       transfer: { decision: built.decision, sig: signObject(DEVICE_SK, built.decision) },
       fill: fillAnswer(),
       fill_agent: agentFillAnswer(),
+      session: sessionAnswer(),
     };
     const file = new URL("device-v1.json", VECTORS);
     if (process.env.GEN_VECTORS === "1" || !existsSync(file)) {
@@ -396,5 +398,66 @@ describe("filling a login into Chrome", () => {
     expect(JSON.stringify(decision)).not.toContain("482913");
     expect(new TextDecoder().decode(openBox(CHROME_SK, decision.otp!, fillOtpInfo(request.id)))).toBe("482913");
     expect(fillWhat(request)).toBe("the code you type below");
+  });
+});
+
+// -- signing the person's own Chrome in by session hand-over -------------------------
+
+const session: SignedSessionRequest = {
+  request: broker.session.request as SignedSessionRequest["request"],
+  sig: broker.session.sig,
+};
+
+function sessionAnswer() {
+  const decision = buildSessionDecision(session.request, "dev_test", "approve", LIVE, chrome, releaser());
+  return { decision, sig: signObject(DEVICE_SK, decision) };
+}
+
+describe("a session hand-over", () => {
+  it("is its own kind of request and is read as no other", () => {
+    expect(checkSession(session, brokerKey, LIVE)).toBeNull();
+    expect(checkSession(session, brokerKey, session.request.expires_at)).toBe("expired");
+    expect(classify(session, brokerKey, "dev_test", LIVE).kind).toBe("session");
+    expect(checkFill(session as unknown as SignedFillRequest, brokerKey, LIVE)).toBe("bad_version");
+    expect(checkRequest(session as unknown as SignedRequest, brokerKey, LIVE)).toBe("bad_version");
+    expect(checkTransfer(session as unknown as SignedTransferRequest, brokerKey, "dev_test", LIVE)).toBe("bad_version");
+    expect(checkSession(fill as unknown as SignedSessionRequest, brokerKey, LIVE)).toBe("bad_version");
+    // Everything the screen shows, and both one-time keys, are under the broker's signature.
+    for (const change of [
+      { origin: "https://bank.example" },
+      { asked_by: "person" as const },
+      { sender_key: session.request.reply_key },
+      { methods: ["password" as const] },
+    ]) {
+      expect(checkSession({ ...session, request: { ...session.request, ...change } }, brokerKey, LIVE)).toBe("bad_signature");
+    }
+    expect(sessionWith(session.request)).toBe("your password and an authenticator code");
+  });
+
+  it("releases the item key to the broker, and nothing secret to Chrome", () => {
+    const { decision } = sessionAnswer();
+    expect(decision.keys.map((k) => k.item)).toEqual(["itm_test"]);
+    expect(b64uEncode(openBox(REPLY_SK, decision.keys[0], replyKeyInfo(session.request.id, "itm_test")))).toBe(broker.item_key);
+    // The extension's key opens nothing in the answer: no password is on its way there.
+    expect(() => openBox(CHROME_SK, decision.keys[0], replyKeyInfo(session.request.id, "itm_test"))).toThrow(OpenError);
+    expect(() => openBox(REPLY_SK, decision.keys[0], replyKeyInfo("sess_other", "itm_test"))).toThrow(OpenError);
+  });
+
+  it("is approved only for the Chrome this phone scanned, and tells that Chrome so", () => {
+    expect(() => buildSessionDecision(session.request, "dev_test", "approve", LIVE, undefined, releaser())).toThrow(/Scan/);
+    const other = { ...chrome, enc_public_key: publicKeyOf(DEVICE_SK) };
+    expect(() => buildSessionDecision(session.request, "dev_test", "approve", LIVE, other, releaser())).toThrow(FillMismatch);
+    const { decision } = sessionAnswer();
+    const mac = (d: typeof decision) => b64uEncode(hmac(sha256, b64uDecode(chrome.pin), sessionMacInput(d)));
+    expect(decision.browser_mac).toBe(mac(decision));
+    expect(mac({ ...decision, request_hash: "x" })).not.toBe(decision.browser_mac);
+    // Not the fill's MAC: an answer to one kind cannot be passed off as the other.
+    expect(b64uEncode(hmac(sha256, b64uDecode(chrome.pin), macInput(decision as never)))).not.toBe(decision.browser_mac);
+  });
+
+  it("can be denied for good", () => {
+    const deny = buildSessionDecision(session.request, "dev_test", "deny", LIVE, undefined, undefined, true);
+    expect([deny.verdict, deny.never_for_agent, deny.keys, deny.browser_mac]).toEqual(["deny", true, [], ""]);
+    expect(sessionAnswer().decision.never_for_agent).toBe(false);
   });
 });

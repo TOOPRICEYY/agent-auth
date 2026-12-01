@@ -30,6 +30,7 @@ File: ~/.agent-auth/policy.toml
     [site."https://news.example"]
     fill_in_browser = true       # the Chrome extension may fill this site's login, after an approval
     agent_fill = false           # ...but only when you click, never because the agent asked (default: it may ask)
+    agent_session = false        # ...and the agent may not have your Chrome signed in by session hand-over either
 
 By default an approver must be a separate device from the computer the agent
 runs on. `same_machine = true` relaxes that for one site (or under [default]
@@ -88,6 +89,10 @@ class SitePolicy:
     # be seen by it (docs/CHROME_EXTENSION.md). `agent_fill = false` turns it
     # off for a site.
     agent_fill: bool = True
+    # Where fill_in_browser is on: may the agent ask for your Chrome to be
+    # signed in by session hand-over? The broker signs in in its own browser
+    # and passes the session across; the password never enters your Chrome.
+    agent_session: bool = True
 
     def accepts(self, device: Device, broker_machine: str) -> bool:
         if device.kind not in self.approvers:
@@ -141,7 +146,7 @@ def parse_ttl(text: str | int) -> int:
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
-_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button", "fill_in_browser", "agent_fill"}
+_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button", "fill_in_browser", "agent_fill", "agent_session"}
 
 
 def _known(raw: object, allowed: set[str], where: str) -> dict:
@@ -174,6 +179,7 @@ def _site(raw: dict, base: SitePolicy) -> SitePolicy:
             _flag(raw["fill_in_browser"], "fill_in_browser") if "fill_in_browser" in raw else base.fill_in_browser
         ),
         agent_fill=_flag(raw["agent_fill"], "agent_fill") if "agent_fill" in raw else base.agent_fill,
+        agent_session=_flag(raw["agent_session"], "agent_session") if "agent_session" in raw else base.agent_session,
     )
 
 

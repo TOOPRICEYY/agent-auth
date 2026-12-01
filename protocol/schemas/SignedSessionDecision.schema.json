@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "ReleasedKey": {
+      "additionalProperties": false,
+      "description": "The same key on its way back, re-sealed by the phone to the request's reply key.",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "epk",
+        "ct"
+      ],
+      "title": "ReleasedKey",
+      "type": "object"
+    },
+    "SessionDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "browser_mac": {
+          "default": "",
+          "description": "As in FillDecision: the phone's word to the extension it pinned.",
+          "title": "Browser Mac",
+          "type": "string"
+        },
+        "decided_at": {
+          "title": "Decided At",
+          "type": "integer"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "keys": {
+          "description": "Item keys, sealed to request.reply_key.",
+          "items": {
+            "$ref": "#/$defs/ReleasedKey"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "kind": {
+          "const": "browser_session",
+          "title": "Kind",
+          "type": "string"
+        },
+        "never_for_agent": {
+          "default": false,
+          "description": "With a deny: the agent may not ask on this site again.",
+          "title": "Never For Agent",
+          "type": "boolean"
+        },
+        "request_hash": {
+          "title": "Request Hash",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "kind",
+        "request_id",
+        "request_hash",
+        "verdict",
+        "device_id",
+        "decided_at"
+      ],
+      "title": "SessionDecision",
+      "type": "object"
+    },
+    "Verdict": {
+      "enum": [
+        "approve",
+        "deny"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/SessionDecision"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "sig"
+  ],
+  "title": "SignedSessionDecision",
+  "type": "object"
+}

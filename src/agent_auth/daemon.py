@@ -595,7 +595,7 @@ async def browser_fill(body: FillIn):
 # agent gets back is how it ended, in words. See approvals/agent_fill.py.
 
 _AGENT_FILL_KINDS = {"password": "password", "code": "totp", "phone_code": "otp"}
-_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed"}
+_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted"}
 
 
 class AgentFillIn(BaseModel):
@@ -646,6 +646,175 @@ async def browser_agent_fill(body: AgentFillIn):
         )
     except AgentFillRefused as e:
         return {"status": "refused", "detail": str(e)}
+
+
+# Session hand-over: the agent asks for the person's Chrome to be signed in,
+# and what crosses to that Chrome is a session, never the password. See
+# approvals/handover.py.
+
+SESSION_WISH_S = 330  # the phone's two minutes, the sign-in itself, and the extension applying it
+
+
+def _session_methods(site, account) -> list:
+    from agent_auth.approvals.models import Method
+
+    have = (
+        (Method.PASSWORD, account.has_password),
+        (Method.TOTP, account.has_totp),
+        (Method.PASSKEY, bool(account.passkey_rp_ids)),
+    )
+    return [m for m, stored in have if stored and site.allows(m)]
+
+
+class AgentSessionIn(BaseModel):
+    url: str
+    account: str | None = None
+    reason: str = ""
+
+
+@app.post("/browser/agent-session")
+async def browser_agent_session(body: AgentSessionIn):
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    where = f'[site."{origin}"] in the agent-auth policy file'
+    if not site.fill_in_browser:
+        return {"status": "off", "detail": f"Signing in the user's Chrome is off for {origin}. The owner allows it "
+                f"with fill_in_browser = true under {where}. Do not retry; tell the user."}
+    if not site.agent_session:
+        return {"status": "off", "detail": f"The owner set agent_session = false under {where}. Do not retry; tell the user."}
+    if not ISOLATED:
+        return {"status": "unavailable", "detail": "not available while agent-auth is attached to a browser of your own"}
+    candidates = [a for a in broker.vault.accounts(origin) if _session_methods(site, a)]
+    if body.account is not None:
+        candidates = [a for a in candidates if a.label == body.account]
+    if len(candidates) != 1:
+        return {
+            "status": "refused",
+            "detail": f"nothing agent-auth can sign in with is stored for {origin}"
+            + (f" [{body.account}]" if body.account else "")
+            if not candidates
+            else f"several accounts are stored for {origin}; name one of: {', '.join(a.label for a in candidates)}",
+        }
+    account = candidates[0]
+    try:
+        return await broker.agent_fills.ask(
+            origin=origin,
+            url=body.url,
+            account=account.label,
+            methods=[m.value for m in _session_methods(site, account)],
+            reason=body.reason,
+            kind="session",
+            ttl_s=SESSION_WISH_S,
+        )
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+
+class SessionIn(BaseModel):
+    url: str
+    browser: dict
+    agent_request: str
+    tab_title: str = ""
+
+
+@app.post("/browser/session")
+async def browser_session(body: SessionIn):
+    """The extension collecting a hand-over: phone approval, sign-in in the broker's own browser, sealed session back."""
+    import secrets as _secrets
+
+    from pydantic import ValidationError
+
+    from agent_auth.approvals import handover
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
+    from agent_auth.approvals.models import AgentInfo, FillBrowser
+
+    origin, site = _fill_site(body.url)
+    if not site.fill_in_browser or not site.agent_session:
+        return {"status": "off", "detail": f"signing in your Chrome is off for {origin}"}
+    try:
+        browser = FillBrowser.model_validate(body.browser)
+    except ValidationError as e:
+        raise HTTPException(400, "malformed request") from e
+    broker = _broker()
+    try:
+        wish = broker.agent_fills.claim_session(body.agent_request, origin)
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+    def ended(status: str, detail: str) -> dict:
+        broker.agent_fills.finish(wish.id, status, detail)
+        return {"status": status, "detail": detail}
+
+    account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
+    methods = _session_methods(site, account) if account else []
+    if not methods:
+        return ended("refused", f"nothing agent-auth can sign in with is stored for {origin} [{wish.account}]")
+    try:
+        pending, decision, grant = await broker.handovers.approve(
+            origin=origin,
+            account=account.label,
+            methods=methods,
+            browser=browser,
+            keys=broker.vault.key_requests(origin, account.label, methods),
+            asked_by="agent",
+            reason=wish.reason,
+            tab_title=body.tab_title,
+        )
+    except FillDenied as e:
+        return ended("denied", str(e))
+    except FillRejected as e:
+        return ended("rejected", str(e))
+    except FillError as e:
+        return ended("unavailable", str(e))
+
+    # Approved. Sign in inside a profile made for this and thrown away after,
+    # so the session ends up in one place: the Chrome it was approved for.
+    name = "handover-" + _secrets.token_hex(6)
+    try:
+        ctx = await _ctx_for(name, headless=True)
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await page.goto(wish.url, wait_until="domcontentloaded", timeout=45000)
+        outcome = await broker.orchestrator.login(
+            session=name,
+            page=page,
+            account=account,
+            agent=AgentInfo(client="chrome-extension", session=name),
+            reason=wish.reason,
+            grants=[grant],
+        )
+        if outcome.status != "signed_in":
+            broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
+            return ended("failed", f"agent-auth could not sign in in its own browser ({outcome.status}): {outcome.detail}")
+        from agent_auth.policy.engine import origin_of
+
+        landed = page.url if origin_of(page.url) == origin else origin + "/"
+        # What that browser would send to the approved origin, and nothing it holds for anywhere else.
+        cookies = handover.pick_cookies(await ctx.cookies([origin + "/", landed]))
+        if not cookies:
+            return ended("failed", "the sign-in left no session cookie to hand over; this site needs the fill instead")
+        try:
+            box = handover.seal_session(pending, cookies, landed)
+        except FillRejected as e:
+            return ended("failed", str(e))
+    except HTTPException as e:  # e.g. no browser to sign in with
+        return ended("failed", f"agent-auth could not sign in in its own browser: {e.detail}")
+    except Exception as e:  # the browser, the network, the site
+        return ended("failed", f"the sign-in in agent-auth's own browser did not complete: {type(e).__name__}")
+    finally:
+        grant.keys.clear()
+        await _close(name)
+        shutil.rmtree(_profile(name), ignore_errors=True)
+    broker.audit.append("handover.sealed", request_id=grant.request_id, origin=origin, cookies=len(cookies))
+    # The agent hears the end from the extension, once the session is in Chrome.
+    return {
+        "status": "approved",
+        "request": pending.signed.request.model_dump(mode="json"),
+        "decision": decision.model_dump(mode="json"),
+        "session": box.model_dump(),
+    }
 
 
 @app.get("/browser/agent-fill/next")

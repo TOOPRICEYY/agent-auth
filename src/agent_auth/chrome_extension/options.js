@@ -63,7 +63,8 @@ async function grant(origins) {
   note.textContent = "";
   try {
     // Must be called straight from the click: Chrome shows its own prompt.
-    if (!(await chrome.permissions.request({ origins }))) note.textContent = "Chrome did not grant that.";
+    // "cookies" is how a signed-in session is put into this browser without a password coming here.
+    if (!(await chrome.permissions.request({ origins, permissions: ["cookies"] }))) note.textContent = "Chrome did not grant that.";
   } catch (e) {
     note.textContent = String(e?.message ?? e);
   }

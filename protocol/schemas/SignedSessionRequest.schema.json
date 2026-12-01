@@ -1,0 +1,200 @@
+{
+  "$defs": {
+    "FillBrowser": {
+      "additionalProperties": false,
+      "description": "The extension that asked, as it described itself to the broker.",
+      "properties": {
+        "code": {
+          "description": "Four digits the extension shows. The phone shows them too, to be compared.",
+          "title": "Code",
+          "type": "string"
+        },
+        "enc_public_key": {
+          "description": "The extension's P-256 key. The phone seals only to a key it has pinned.",
+          "title": "Enc Public Key",
+          "type": "string"
+        },
+        "nonce": {
+          "description": "base64url, 16 random bytes from the extension. Ties the answer to its question.",
+          "title": "Nonce",
+          "type": "string"
+        }
+      },
+      "required": [
+        "enc_public_key",
+        "nonce",
+        "code"
+      ],
+      "title": "FillBrowser",
+      "type": "object"
+    },
+    "Method": {
+      "description": "What the broker wants to do on the human's behalf.",
+      "enum": [
+        "password",
+        "totp",
+        "otp",
+        "passkey",
+        "push_2fa",
+        "human",
+        "session"
+      ],
+      "title": "Method",
+      "type": "string"
+    },
+    "SessionRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "title": "Account",
+          "type": "string"
+        },
+        "asked_by": {
+          "default": "agent",
+          "enum": [
+            "person",
+            "agent"
+          ],
+          "title": "Asked By",
+          "type": "string"
+        },
+        "broker_id": {
+          "title": "Broker Id",
+          "type": "string"
+        },
+        "browser": {
+          "$ref": "#/$defs/FillBrowser",
+          "description": "The extension that will receive the session."
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "integer"
+        },
+        "expires_at": {
+          "title": "Expires At",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/WrappedKey"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "kind": {
+          "const": "browser_session",
+          "title": "Kind",
+          "type": "string"
+        },
+        "methods": {
+          "description": "What the broker will use in its own browser: password, totp, passkey.",
+          "items": {
+            "$ref": "#/$defs/Method"
+          },
+          "title": "Methods",
+          "type": "array"
+        },
+        "origin": {
+          "description": "The site to sign Chrome in to: the tab's origin, as Chrome reports it.",
+          "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "The agent's own words. Unverified.",
+          "maxLength": 200,
+          "title": "Reason",
+          "type": "string"
+        },
+        "reply_key": {
+          "description": "One-time P-256 key. Released item keys are sealed to it, for the broker.",
+          "title": "Reply Key",
+          "type": "string"
+        },
+        "sender_key": {
+          "description": "One-time P-256 key the broker seals the session from. It is under the phone's MAC by way of request_hash, so the extension can tell the session came from the request the phone approved.",
+          "title": "Sender Key",
+          "type": "string"
+        },
+        "tab_title": {
+          "default": "",
+          "description": "The tab's title as Chrome reports it. Set by the page.",
+          "maxLength": 120,
+          "title": "Tab Title",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "broker_id",
+        "created_at",
+        "expires_at",
+        "origin",
+        "account",
+        "methods",
+        "browser",
+        "reply_key",
+        "sender_key"
+      ],
+      "title": "SessionRequest",
+      "type": "object"
+    },
+    "WrappedKey": {
+      "additionalProperties": false,
+      "description": "A vault item's key, sealed to one phone (see agent_auth/sealed.py).",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "device_id",
+        "epk",
+        "ct"
+      ],
+      "title": "WrappedKey",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/SessionRequest"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request",
+    "sig"
+  ],
+  "title": "SignedSessionRequest",
+  "type": "object"
+}

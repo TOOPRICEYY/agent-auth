@@ -27,7 +27,7 @@
 //      submitted at once, and nothing is held afterwards.
 
 import { ensureKeys } from "./keys.js";
-import { AnswerError, b64uEncode, newAsk, openAnswer, totpCode } from "./lib.js";
+import { AnswerError, b64uEncode, cookieToSet, newAsk, openAnswer, openSession, totpCode } from "./lib.js";
 import { fillFrame, frameOrigin, probeFrame } from "./page.js";
 
 const HOST = "com.agentauth.fill";
@@ -341,7 +341,7 @@ function badge(tabId, text) {
   chrome.action.setBadgeBackgroundColor({ tabId, color: "#b3261e" }).catch(() => {});
   chrome.action.setBadgeText({ tabId, text }).catch(() => {});
   chrome.action
-    .setTitle({ tabId, title: text ? `The agent asked to fill a login here. Your phone should show ${text}.` : "agent-auth" })
+    .setTitle({ tabId, title: text ? `The agent asked to sign in here. Your phone should show ${text}.` : "agent-auth" })
     .catch(() => {});
 }
 
@@ -353,12 +353,12 @@ function validWish(wish) {
     typeof wish.account === "string" &&
     Array.isArray(wish.methods) &&
     wish.methods.length > 0 &&
-    wish.methods.every((m) => ["password", "totp", "otp"].includes(m))
+    wish.methods.every((m) => ["password", "totp", "otp", "passkey"].includes(m)) &&
+    (wish.kind === undefined || wish.kind === "session")
   );
 }
 
 async function agentFill(wish) {
-  if (!validWish(wish)) return;
   const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another fill is waiting for the phone in this browser.");
   if (!(await mayTouch(wish.origin))) {
@@ -451,6 +451,118 @@ async function agentFill(wish) {
   }
 }
 
+// -- the agent asking for this browser to be signed in, without a password coming here ----
+//
+// The better way, tried first: the broker signs in inside its own browser
+// after the phone approves, and what arrives is that site's session cookies,
+// sealed to this extension. They are set through chrome.cookies and the tab
+// moves on, signed in. The agent that drives this browser never has a page
+// with the password in it. The same rules as a fill decide whether to act at
+// all: the tab in front, on the site named, where you allowed it.
+
+const LOAD_MS = 20_000;
+
+/** Wait for the tab to finish loading whatever it is loading. True if it did in time. */
+async function settled(tabId) {
+  const until = Date.now() + LOAD_MS;
+  await new Promise((r) => setTimeout(r, 300)); // let the navigation begin
+  while (Date.now() < until) {
+    let tab;
+    try {
+      tab = await chrome.tabs.get(tabId);
+    } catch {
+      return false;
+    }
+    if (tab.status === "complete") return true;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
+async function agentSession(wish) {
+  const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
+  if (job?.status === "waiting") return done("failed", "Another request is waiting for the phone in this browser.");
+  const u = new URL(wish.origin);
+  const granted = await chrome.permissions.contains({ permissions: ["cookies"], origins: [`${u.protocol}//${u.hostname}/*`] });
+  if (!granted) {
+    return done("not_allowed", "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page.");
+  }
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const site = tab?.id === undefined ? null : await originOf(tab.id);
+  if (!site || site.origin !== wish.origin) {
+    return done("wrong_tab", "The tab in front in Chrome is not on that site, so the phone was not asked and nothing was changed.");
+  }
+  const tabId = tab.id;
+  const keys = await ensureKeys();
+  const ask = newAsk();
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true };
+  job = mine;
+  badge(tabId, ask.code);
+  try {
+    const answer = await callHost({
+      type: "session",
+      url: site.url,
+      browser: { enc_public_key: b64uEncode(keys.publicPoint), nonce: ask.nonce, code: ask.code },
+      agent_request: wish.id,
+      tab_title: String(tab.title ?? "").slice(0, 120),
+    });
+    if (answer.status !== "approved") {
+      // The broker has already told the agent; this is for the menu.
+      Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to sign this browser in. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
+      return;
+    }
+    const opened = await openSession(answer, { origin: site.origin, nonce: ask.nonce, code: ask.code }, keys, Math.floor(Date.now() / 1000));
+    if ((await originOf(tabId))?.origin !== site.origin) throw new Error("the tab moved to another site meanwhile");
+    if (!(await stillInFront(tabId))) throw new Error("the tab was no longer the one in front");
+    let set = 0;
+    for (const cookie of opened.cookies) {
+      const details = cookieToSet(cookie, site.origin);
+      if (!details) continue;
+      try {
+        if (await chrome.cookies.set(details)) set += 1;
+      } catch {
+        // one cookie Chrome will not take (a public suffix, a prefix rule) does not stop the rest
+      }
+    }
+    if (set === 0) throw new Error("Chrome accepted none of the session's cookies");
+    // On to where the sign-in ended up, if that is on this site; otherwise look at the same page again.
+    let landed = null;
+    try {
+      landed = new URL(opened.landed);
+    } catch {
+      landed = null;
+    }
+    if (landed && landed.origin === site.origin) await chrome.tabs.update(tabId, { url: landed.href });
+    else await chrome.tabs.reload(tabId);
+    await settled(tabId);
+    // Did the site take it? A page that still shows a password box did not.
+    let stillAsking = false;
+    try {
+      const documentIds = await framesOf(tabId, site.origin);
+      const probes = documentIds.length
+        ? await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: probeFrame, args: [site.origin] })
+        : [];
+      stillAsking = probes.some((p) => p.result?.password);
+    } catch {
+      stillAsking = true; // the tab is somewhere this extension cannot see: not signed in here
+    }
+    if (stillAsking) {
+      const said = "The site did not accept the handed-over session: the page still asks for a password. Some sites tie a session to the browser that made it. Use fill_in_my_browser instead.";
+      Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
+      await done("not_accepted", said);
+    } else {
+      Object.assign(mine, { status: "done", detail: "The agent asked, you approved, and this browser was signed in. No password was put into the page." });
+      await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page.");
+    }
+  } catch (e) {
+    const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);
+    Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. Nothing was changed: ${why}.` });
+    await done("failed", `Nothing was changed: ${why}.`);
+  } finally {
+    badge(tabId, "");
+  }
+}
+
 function hangUp() {
   const port = agentPort;
   agentPort = null;
@@ -485,7 +597,7 @@ async function listen() {
     if (answer?.status !== "ok") return void setTimeout(askNext, RETRY_MS); // broker not running; do not spin
     if (answer.wish) {
       try {
-        await agentFill(answer.wish);
+        if (validWish(answer.wish)) await (answer.wish.kind === "session" ? agentSession(answer.wish) : agentFill(answer.wish));
       } catch {
         // one bad request must not end the listening
       }

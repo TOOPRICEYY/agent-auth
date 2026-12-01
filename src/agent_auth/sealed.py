@@ -115,3 +115,20 @@ def fill_key_info(request_id: str, item: str) -> bytes:
 
 def fill_otp_info(request_id: str) -> bytes:
     return canonical_bytes({"purpose": "agent-auth/fill-otp/v1", "request_id": request_id})
+
+
+def session_info(request_id: str, origin: str) -> bytes:
+    """Context for a signed-in session on its way from the broker to the Chrome extension."""
+    return canonical_bytes({"purpose": "agent-auth/session/v1", "request_id": request_id, "origin": origin})
+
+
+def seal_from(sender: ec.EllipticCurvePrivateKey, recipient_pub: str, plaintext: bytes, info: bytes) -> SealedBox:
+    """Seal with a sender key the recipient already knows of, instead of a throwaway one.
+
+    An ordinary box says nothing about who made it: anyone can seal to a
+    public key. Here the recipient was told the sender's public key through a
+    channel it trusts, and accepts only a box whose `epk` is that key. Only
+    the holder of the matching private key could have made one that opens.
+    The sender key must be used for one box and then discarded.
+    """
+    return _seal(recipient_pub, plaintext, info, sender, os.urandom(12))

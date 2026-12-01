@@ -231,7 +231,18 @@ stored login into the browser you use yourself, for sites where you set
   the extension, and the agent hears how it ended. On by default where
   `fill_in_browser` is on; `agent_fill = false` per site, the phone's "never
   for this site", or withholding the extension's site access turns it off.
-- **For an agent that also drives that Chrome: the password, once you approve.**
+- **Session hand-over (`sign_in_my_browser`): a session, never a secret.**
+  The broker signs in inside its own browser after the phone approves and
+  passes that site's cookies to the extension, sealed to its key from a
+  one-time sender key that is inside the approved request (so the extension
+  can tell the session came from the request the phone saw, and nothing else
+  on the computer can substitute a session for an account of its own). The
+  agent driving Chrome gets the signed-in session the approval was for. It
+  never gets the password, the seed or the passkey. Cookies are checked
+  against the approved host again in the extension before they are set.
+  What this trusts beyond a fill: the broker sees the session, as it does for
+  every login in its own browser.
+- **For an agent that also drives that Chrome: the password, once you approve a fill.**
   This is the one place an approval can put a secret where the agent can read
   it. The agent can read the page it is on, so a password filled at its
   request is readable to it until the form is sent, which the extension does
