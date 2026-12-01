@@ -57,6 +57,16 @@ agent-auth vault list
 agent-auth vault remove https://github.com
 ```
 
+To give the agent its own passkey for a site (most sites allow several per
+account), sign in there yourself and let agent-auth capture one more:
+
+```bash
+agent-auth passkey add https://github.com/settings/security
+```
+
+Press the site's "add a passkey" button in the window that opens. Delete that
+passkey on the site whenever you want to revoke the agent.
+
 Secrets are only accepted from the keyboard, never as arguments. Each one is
 encrypted under a key that only your paired phone can unlock, so pair first.
 The computer cannot read the vault on its own; see "The vault" in

@@ -45,6 +45,14 @@ def main(argv: list[str] | None = None) -> None:
     vrm.add_argument("--label", default="default")
     vrm.add_argument("--kind", choices=["password", "totp", "passkey"], default=None)
 
+    pk = sub.add_parser("passkey", help="give the agent its own passkey for a site")
+    pksub = pk.add_subparsers(dest="passkey_cmd", required=True)
+    pkadd = pksub.add_parser("add", help="open the site's passkey settings and capture the passkey you register there")
+    pkadd.add_argument("url", help="the page where the site lets you add a passkey (you must be signed in)")
+    pkadd.add_argument("--label", default="default", help="name for this account, shown on the phone")
+    pkadd.add_argument("--session", default="default", help="browser session to use")
+    pkadd.add_argument("--wait", type=int, default=120, help="seconds to wait for you to register it")
+
     sync = sub.add_parser("sync", help="keep the vault the same on your computers, over Tailscale")
     ssub = sync.add_subparsers(dest="sync_cmd", required=True)
     ssub.add_parser("invite", help="print a one-time code to paste on the other computer")
@@ -77,6 +85,11 @@ def main(argv: list[str] | None = None) -> None:
         with _local.open(urllib.request.Request(f"{BASE}/health", headers=auth_headers())) as r:
             print(json.dumps(json.load(r), indent=2))
         return
+
+    if cmd == "passkey":
+        from agent_auth import admin
+
+        sys.exit(admin.passkey_add(args.url, args.label, args.session, args.wait))
 
     if cmd == "sync":
         from agent_auth.sync import admin as sync_admin

@@ -224,3 +224,56 @@ async def test_a_phone_that_releases_no_keys_gets_no_login(site, page, devices, 
     await page.goto(site.origin + "/login")
     outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT, reason="test")
     assert outcome.status != "signed_in" and page.url.endswith("/login")
+
+
+async def test_passkey_only_account_signs_in_on_a_name_and_button_page(site, page, devices, audit, phone, tmp_path):
+    """Found on webauthn.io: a name box plus "Authenticate", and an account that has only a passkey."""
+    from agent_auth.vault.local import LocalVault
+
+    credential = await _enroll(site, page)
+    assert credential.user_name == "gabriel"  # recorded at enrolment, typed back at sign-in
+    vault = LocalVault(tmp_path / "vault.json", devices)
+    vault.save_passkey(site.origin, "work", credential)
+    channel = FakeChannel(lambda signed: phone.decide(signed))
+    approvals = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, channels=[channel], audit=audit
+    )
+    orchestrator = Orchestrator(vault=vault, policy=PolicyEngine(), approvals=approvals, audit=audit)
+
+    await page.goto(site.origin + "/signin")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "signed_in", outcome
+    assert outcome.steps == ("passkey:advanced",) and page.url.endswith("/home")
+    assert [m.value for m in channel.delivered[0].request.methods] == ["passkey"]
+    assert vault.export()["items"].popitem()[1]["meta"]["sign_count"] >= 1
+
+
+async def test_passkey_page_with_no_recognisable_button_hands_over_instead_of_looping(site, page, devices, audit, phone):
+    credential = await _enroll(site, page)
+    vault = MemoryVault()
+    vault.save_passkey(site.origin, "work", credential)
+    channel = FakeChannel(lambda signed: phone.decide(signed))
+    approvals = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, channels=[channel], audit=audit
+    )
+    orchestrator = Orchestrator(vault=vault, policy=PolicyEngine(), approvals=approvals, audit=audit)
+    await page.goto(site.origin + "/signin")
+    await page.evaluate("document.querySelector('button').textContent = 'Proceed'")
+    import agent_auth.auth.passkey as passkey_mod
+
+    passkey_mod.ASSERTION_WAIT_MS, saved = 1500, passkey_mod.ASSERTION_WAIT_MS
+    try:
+        outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    finally:
+        passkey_mod.ASSERTION_WAIT_MS = saved
+    assert outcome.status == "needs_human" and "passkey_button" in outcome.detail
+    assert len(channel.delivered) == 1  # asked once, not once per retry
+
+    # The site's recipe fixes it.
+    from agent_auth.policy.engine import SitePolicy
+
+    orchestrator.policy = PolicyEngine(sites={site.origin: SitePolicy(passkey_button="Proceed")})
+    await page.goto(site.origin + "/signin")
+    await page.evaluate("document.querySelector('button').textContent = 'Proceed'")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "signed_in", outcome

@@ -69,8 +69,22 @@ class Orchestrator:
 
     def _method_for(self, challenge: Challenge, ctx: AuthContext) -> AuthMethod | None:
         site = self.policy.for_origin(ctx.origin)
-        for m in self.methods:
-            if challenge in m.challenges and site.allows(m.method) and m.available(ctx):
+        usable = [m for m in self.methods if site.allows(m.method) and m.available(ctx)]
+        automated = [m for m in usable if m.method is not Method.HUMAN]
+        for m in automated:
+            if challenge in m.challenges:
+                return m
+        # A username box does not say which credential the site will ask for
+        # next, and passkey-first pages (a name field and an "Authenticate"
+        # button) look just like the first step of a password login, or like
+        # nothing we recognise. If this account has no password to offer but
+        # does have a passkey, try that before handing over to the human.
+        if challenge in (Challenge.PASSWORD, Challenge.UNKNOWN):
+            for m in automated:
+                if m.method is Method.PASSKEY:
+                    return m
+        for m in usable:
+            if challenge in m.challenges:
                 return m
         return None
 

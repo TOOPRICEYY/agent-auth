@@ -413,7 +413,7 @@ sites you sign in to is itself sensitive.
 | Relay service | Implemented, in-memory, tested |
 | Orchestrator, origin pinning, policy file, audit log | Implemented, tested |
 | Password and TOTP methods | Implemented, tested against a fake site in real Chromium |
-| Passkey virtual authenticator, enrol and sign in | Implemented, tested against a local WebAuthn page; real-site button finding is a sketch |
+| Passkey virtual authenticator, enrol and sign in | Implemented; tested against a local WebAuthn page and, by hand, against webauthn.io in real Chrome. `agent-auth passkey add` enrols one. Unusual sign-in buttons need a `passkey_button` entry in policy |
 | Challenge detection | Heuristic; expect per-site recipes |
 | OTP method | Broker side written; phone capture is manual entry; the code is encrypted end to end |
 | Vault with phone-held keys, `agent-auth vault add/list/remove` | Implemented; tested in both languages and by a real login from the encrypted file |

@@ -24,6 +24,9 @@ File: ~/.agent-auth/policy.toml
     [site."https://staging.example"]
     same_machine = true          # allow the approver app on this same computer
 
+    [site."https://webauthn.io"]
+    passkey_button = "Authenticate"   # the button that starts a passkey sign-in here
+
 By default an approver must be a separate device from the computer the agent
 runs on. `same_machine = true` relaxes that for one site (or under [default]
 for all).
@@ -66,6 +69,9 @@ class SitePolicy:
     # default: the point of approval is that it happens on a separate device,
     # out of reach of whatever is running here. A site can opt in.
     same_machine: bool = False
+    # Per-site recipe: the label of the button that starts a passkey sign-in,
+    # for sites whose wording the built-in patterns do not recognise.
+    passkey_button: str = ""
 
     def accepts(self, device: Device, broker_machine: str) -> bool:
         if device.kind not in self.approvers:
@@ -129,6 +135,7 @@ def _site(raw: dict, base: SitePolicy) -> SitePolicy:
         methods=frozenset(Method(m) for m in raw["methods"]) if "methods" in raw else base.methods,
         approvers=_approvers(raw["approvers"]) if "approvers" in raw else base.approvers,
         same_machine=_flag(raw["same_machine"]) if "same_machine" in raw else base.same_machine,
+        passkey_button=str(raw.get("passkey_button", ""))[:80],
     )
 
 

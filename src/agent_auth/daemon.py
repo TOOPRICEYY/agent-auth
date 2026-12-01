@@ -447,4 +447,56 @@ async def login(name: str, body: LoginIn):
     )
     if outcome.status == "signed_in":
         headed.discard(name)
+        # Remember where the login ended up, not the login page it started on,
+        # so the next `browse` without a URL does not walk back into the wall.
+        _touch(name, page.url)
     return outcome.as_dict()
+
+
+class EnrolIn(BaseModel):
+    url: str
+    account: str = "default"
+    wait_s: int = 120
+
+
+@app.post("/sessions/{name}/passkey")
+async def enrol_passkey(name: str, body: EnrolIn):
+    """Capture a passkey the human registers for the agent, and store it in the vault.
+
+    The human does the registering: they must already be signed in and they
+    press the site's own "add a passkey" button in the window this opens. For
+    that one page, Chrome's built-in software authenticator answers instead of
+    Touch ID or a security key, and the new key goes into the vault sealed to
+    the paired approvers. Using it later still needs an approval.
+
+    Reached by `agent-auth passkey add`, not by an MCP tool.
+    """
+    from agent_auth.auth.passkey import enroll, rp_id_matches
+    from agent_auth.policy.engine import is_secure_origin, origin_of
+    from agent_auth.vault.local import NoDevice
+
+    name = _check_name(name)
+    try:
+        origin = origin_of(body.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not is_secure_origin(origin):
+        raise HTTPException(400, f"{origin} is not HTTPS; passkeys do not work there")
+
+    ctx = await _ctx_for(name, headless=False)
+    page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
+    await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+    credential = await enroll(page, wait_ms=max(5, min(body.wait_s, 600)) * 1000)
+    if credential is None:
+        return {"status": "timeout", "detail": "no passkey was registered in the window before time ran out"}
+    if not rp_id_matches(credential.rp_id, origin):
+        # The page registered a key for some other site (an embedded identity
+        # provider, say). Storing it under this origin would be wrong.
+        return {"status": "failed", "detail": f"the passkey was registered for {credential.rp_id}, not for {origin}"}
+    broker = _broker()
+    try:
+        broker.vault.save_passkey(origin, body.account, credential)
+    except NoDevice as e:
+        return {"status": "failed", "detail": str(e)}
+    broker.audit.append("vault.added", origin=origin, account=body.account, kinds=["passkey"], rp_id=credential.rp_id)
+    return {"status": "stored", "detail": f"passkey for {credential.rp_id} stored as {origin} [{body.account}]"}
