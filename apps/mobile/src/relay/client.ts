@@ -8,6 +8,12 @@ export class RelayRefused extends Error {
   }
 }
 
+export class RelayStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`relay answered ${status}`);
+  }
+}
+
 /** The phone's side of the relay API (services/relay/README.md). */
 export class RelayClient {
   constructor(
@@ -37,6 +43,18 @@ export class RelayClient {
   async pending(): Promise<PendingEnvelope[]> {
     const response = await this.call("GET", "/requests");
     return ((await response.json()) as { requests: PendingEnvelope[] }).requests;
+  }
+
+  /** Queue a signed admin call (protocol/ADMIN.md). Throws RelayStatusError(404) on a relay without the admin channel. */
+  async postAdmin(envelope: unknown): Promise<void> {
+    await this.call("POST", "/admin", { envelope });
+  }
+
+  /** Long-poll for an admin result. Null when none came within `waitS`. */
+  async adminResult(callId: string, waitS: number): Promise<unknown | null> {
+    const response = await this.call("GET", `/admin/${encodeURIComponent(callId)}/result?wait=${waitS}`);
+    if (response.status === 204) return null;
+    return ((await response.json()) as { envelope: unknown }).envelope;
   }
 
   async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedFillDecision | SignedSessionDecision | SignedHandoffDecision): Promise<void> {

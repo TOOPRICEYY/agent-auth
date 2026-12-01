@@ -132,3 +132,16 @@ def seal_from(sender: ec.EllipticCurvePrivateKey, recipient_pub: str, plaintext:
     The sender key must be used for one box and then discarded.
     """
     return _seal(recipient_pub, plaintext, info, sender, os.urandom(12))
+def admin_call_info(call_id: str) -> bytes:
+    """Context for an admin call's {op, args}, sealed to the broker's transport key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-call/v1", "call_id": call_id})
+
+
+def admin_result_info(call_id: str) -> bytes:
+    """Context for an admin result, sealed to the call's reply key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-result/v1", "call_id": call_id})
+
+
+def admin_secret_info(call_id: str, field: str) -> bytes:
+    """Context for a secret an admin call carries in (vault.put, vault.import), sealed to the transport key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-secret/v1", "call_id": call_id, "field": field})

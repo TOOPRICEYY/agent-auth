@@ -358,5 +358,42 @@ def _webauthn_vectors() -> dict:
     }
 
 
+def admin_vectors() -> None:
+    """broker-admin-v1.json: an admin result the app must open, and ones it must refuse (protocol/ADMIN.md)."""
+    from agent_auth.admin_api.models import AdminResult, SignedAdminResult, signable
+    from agent_auth.approvals.models import SealedText
+
+    transport_raw, transport = _fixed(11)
+    reply_raw, _ = _fixed(171)
+    reply_pub = signing.public_key_b64u(_fixed(171)[1])
+    call_id = "AAAAAAAAAAAAAAAAAAAAAAAA"
+    body = {"ok": True, "data": {"devices": [{"device_id": "dev_test", "name": ACCOUNT, "kind": "phone"}]}}
+
+    def result(cid: str, *, key=TEST_KEY, broker_id: str = "brk_test") -> dict:
+        _, esk = _fixed(211)
+        box = sealed._seal(reply_pub, canonical_bytes(body), sealed.admin_result_info(cid), esk, bytes(range(12)))
+        r = AdminResult(call_id=cid, broker_id=broker_id, issued_at=1_800_000_000, box=SealedText(epk=box.epk, ct=box.ct))
+        return SignedAdminResult(result=r, sig=signing.sign(key, signable(r))).model_dump(mode="json")
+
+    vector = {
+        "note": "Fixed, public test keys. Never use them for anything else.",
+        "broker_id": "brk_test",
+        "broker_public_key": signing.public_key_b64u(TEST_KEY),
+        "transport_secret": b64u_encode(transport_raw),
+        "transport_public_key": signing.public_key_b64u(transport),
+        "reply_secret": b64u_encode(reply_raw),
+        "call_id": call_id,
+        "body": body,
+        "result": result(call_id),
+        "refuse": {
+            "other_call": result("BBBBBBBBBBBBBBBBBBBBBBBB"),
+            "other_broker": result(call_id, broker_id="brk_other"),
+            "not_broker_signed": result(call_id, key=_fixed(221)[1]),
+        },
+    }
+    (HERE / "testvectors" / "broker-admin-v1.json").write_text(json.dumps(vector, indent=2, ensure_ascii=False) + "\n")
+
+
 if __name__ == "__main__":
     main()
+    admin_vectors()

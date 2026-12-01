@@ -1,0 +1,79 @@
+{
+  "note": "Fixed, public test keys. Never use them for anything else.",
+  "broker_id": "brk_test",
+  "broker_public_key": "BEccPnWMSQQoW7p-UxGO0PUkresHV9Jb0vjnsNdt-nFM3VIPesqKi5F6zDf1HejwybvjrYWDgucC3CWhLQn3qFg",
+  "transport_secret": "CwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSo",
+  "transport_public_key": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
+  "reply_secret": "q6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIyco",
+  "call_id": "AAAAAAAAAAAAAAAAAAAAAAAA",
+  "body": {
+    "ok": true,
+    "data": {
+      "devices": [
+        {
+          "device_id": "dev_test",
+          "name": "work – “Gabriel”",
+          "kind": "phone"
+        }
+      ]
+    }
+  },
+  "result": {
+    "result": {
+      "v": 1,
+      "kind": "admin_result",
+      "call_id": "AAAAAAAAAAAAAAAAAAAAAAAA",
+      "broker_id": "brk_test",
+      "issued_at": 1800000000,
+      "box": {
+        "epk": "BK8yRWExu8YgYu_rqZxf4V9UDKie22rCRfYuOt4aotGVxmACvhKz2YMzh2GeJnXmLU_HsvpiUMndzjMcD6fTcjU",
+        "ct": "AAECAwQFBgcICQoL3cyT60DoazQIn9CSISvoWZf8k67q-rRZLBrpPJg9_l5gUqfEYexC4oAWQXX5OCcfApf25-5bst_iA2LeoGJeS1FB7LQhQhDQDRfYP727f5Vtpt4v7bf0ViADctostVQIWTBZxMZNHGT1ftSEsNQDiNI3OZE3J-8H"
+      }
+    },
+    "sig": "Cwb1FHM-dvWZtwjEsEf_hcUEICb_o1q_Vl_UT3aDBJj2o6GjE0pizPspkl2vGwdkI7t-y7NuWxNFPiODwfcorA"
+  },
+  "refuse": {
+    "other_call": {
+      "result": {
+        "v": 1,
+        "kind": "admin_result",
+        "call_id": "BBBBBBBBBBBBBBBBBBBBBBBB",
+        "broker_id": "brk_test",
+        "issued_at": 1800000000,
+        "box": {
+          "epk": "BK8yRWExu8YgYu_rqZxf4V9UDKie22rCRfYuOt4aotGVxmACvhKz2YMzh2GeJnXmLU_HsvpiUMndzjMcD6fTcjU",
+          "ct": "AAECAwQFBgcICQoLw4Vcq52mqYaYm30YLVD2kW6vlneRUkbE_7opCrSKPEhh6nRN85iR6eWqgSM0pL6x5LmT_75S4WJ4penylO2b1rqKPqZZjiCwkrUyiA3-xfpVbtNHm7D7v2ushWcKFc9Rba4o4dHjZsp_46lme1cD3b-o0Vw_A8GT"
+        }
+      },
+      "sig": "2dmLI1z0OnPYYUU-aNB9pirrdwxuHSVUX_QJdLBx6fp36sujgE5OJsRQihx-BL5Qn1kIkZ5jTu7lbwY7pGENBw"
+    },
+    "other_broker": {
+      "result": {
+        "v": 1,
+        "kind": "admin_result",
+        "call_id": "AAAAAAAAAAAAAAAAAAAAAAAA",
+        "broker_id": "brk_other",
+        "issued_at": 1800000000,
+        "box": {
+          "epk": "BK8yRWExu8YgYu_rqZxf4V9UDKie22rCRfYuOt4aotGVxmACvhKz2YMzh2GeJnXmLU_HsvpiUMndzjMcD6fTcjU",
+          "ct": "AAECAwQFBgcICQoL3cyT60DoazQIn9CSISvoWZf8k67q-rRZLBrpPJg9_l5gUqfEYexC4oAWQXX5OCcfApf25-5bst_iA2LeoGJeS1FB7LQhQhDQDRfYP727f5Vtpt4v7bf0ViADctostVQIWTBZxMZNHGT1ftSEsNQDiNI3OZE3J-8H"
+        }
+      },
+      "sig": "Qri7syN8_WSOohDdxebjtOGmhIK0zTWp2YsC2K6vsrBeJ0M_QmraCH01s9J0oiJexTuXBCY8Xdqv9Tg0lTN-jQ"
+    },
+    "not_broker_signed": {
+      "result": {
+        "v": 1,
+        "kind": "admin_result",
+        "call_id": "AAAAAAAAAAAAAAAAAAAAAAAA",
+        "broker_id": "brk_test",
+        "issued_at": 1800000000,
+        "box": {
+          "epk": "BK8yRWExu8YgYu_rqZxf4V9UDKie22rCRfYuOt4aotGVxmACvhKz2YMzh2GeJnXmLU_HsvpiUMndzjMcD6fTcjU",
+          "ct": "AAECAwQFBgcICQoL3cyT60DoazQIn9CSISvoWZf8k67q-rRZLBrpPJg9_l5gUqfEYexC4oAWQXX5OCcfApf25-5bst_iA2LeoGJeS1FB7LQhQhDQDRfYP727f5Vtpt4v7bf0ViADctostVQIWTBZxMZNHGT1ftSEsNQDiNI3OZE3J-8H"
+        }
+      },
+      "sig": "1uXUEDt_gcneHkm_7F0K8WkgjTjF4BCsIjYYI4ogbR3v-UgmM-v2OVnxIQQcGkEck-9O9uzF0iebuTQ6l9gZ5g"
+    }
+  }
+}

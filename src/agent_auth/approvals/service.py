@@ -73,7 +73,10 @@ class ApprovalService:
         audit: AuditLog,
         clock: Callable[[], float] = time.time,
         may_approve: Callable[[Device, str], bool] | None = None,
+        locked: Callable[[], bool] | None = None,
     ):
+        # Lockout (agent_auth.policy.lockout): while it returns True, nothing is asked and no grant is used.
+        self._locked = locked or (lambda: False)
         # Policy: which approvers a site accepts (PolicyEngine.may_approve).
         self._may_approve = may_approve or (lambda device, origin: True)
         self.broker_id = broker_id
@@ -90,6 +93,8 @@ class ApprovalService:
         # One-time private keys, one per outstanding request, never written to disk.
         self._reply_keys: dict[str, ec.EllipticCurvePrivateKey] = {}
         self._pending = 0
+        # Requests on their way to an approver now, for the admin apps' "waiting" list.
+        self._inflight: dict[str, ApprovalRequest] = {}
 
     # -- grants ---------------------------------------------------------
 
@@ -105,6 +110,8 @@ class ApprovalService:
         phone released when it was given; if a secret was replaced since, the
         grant no longer opens it and is passed over, so the caller asks again.
         """
+        if self._locked():
+            return None
         now = int(self._clock())
         for grant in self._live():
             if grant.covers(origin, account, method, now) and (items or set()) <= set(grant.keys):
@@ -141,6 +148,31 @@ class ApprovalService:
             }
             for g in self._live()
         ]
+
+    def waiting(self) -> list[dict]:
+        """Requests sent to the approvers and not yet answered. Labels only."""
+        now = int(self._clock())
+        return [
+            {
+                "request_id": r.id,
+                "origin": r.origin,
+                "account": r.account,
+                "methods": [m.value for m in r.methods],
+                "agent": r.agent.model_dump(),
+                "reason": r.reason,
+                "seconds_left": max(0, r.expires_at - now),
+            }
+            for r in self._inflight.values()
+        ]
+
+    def revoke(self, origin: str, account: str | None = None) -> int:
+        """End the standing grants for one site (and account), now."""
+        kept = [g for g in self._grants if not (g.origin == origin and (account is None or g.account == account))]
+        n = len(self._grants) - len(kept)
+        self._grants = kept
+        if n:
+            self._audit.append("grants.revoked", count=n, origin=origin, **({"account": account} if account else {}))
+        return n
 
     def revoke_all(self) -> int:
         """End every standing grant now. The released keys go with them."""
@@ -204,6 +236,11 @@ class ApprovalService:
         request = signed_request.request
         decision: Decision = signed_decision.decision
         now = int(self._clock())
+        if self._locked():
+            # A lockout set while this request was waiting wins over the answer.
+            self._reply_keys.pop(request.id, None)
+            self._audit.append("approval.locked_out", request_id=request.id, origin=request.origin, account=request.account)
+            raise ApprovalDenied("agent-auth was locked from an approver app while this request was waiting")
 
         device = self._devices.get(decision.device_id)
         if device is None:
@@ -315,6 +352,9 @@ class ApprovalService:
 
     async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
         """Ask the human and wait. Returns a Grant or raises an ApprovalError."""
+        if self._locked():
+            self._audit.append("approval.locked_out", origin=kwargs.get("origin", ""), account=kwargs.get("account", ""))
+            raise ApprovalDenied("agent-auth is locked from an approver app; every sign-in is refused until it is lifted")
         if not self._channels:
             raise ApprovalUnavailable("no approval channel configured; run `agent-auth pair`")
         signed_channels = [c for c in self._channels if c.signed]
@@ -333,6 +373,7 @@ class ApprovalService:
             raise ApprovalUnavailable("too many approval requests are already waiting")
 
         self._pending += 1
+        self._inflight[request.id] = request
         self._audit.append(
             "approval.requested",
             request_id=request.id,
@@ -359,6 +400,7 @@ class ApprovalService:
             raise
         finally:
             self._pending -= 1
+            self._inflight.pop(request.id, None)
             self._reply_keys.pop(request.id, None)
             for channel in signed_channels:
                 try:

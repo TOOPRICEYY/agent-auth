@@ -1,0 +1,55 @@
+{
+  "about": "Made by protocol/gen_admin.py. Private keys are test values: raw P-256 scalars, base64url.",
+  "broker_public_key": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+  "call": {
+    "call": {
+      "broker_id": "brk_vectors",
+      "device_id": "dev_vectors",
+      "expires_at": 1764600120,
+      "id": "callAAAAAAAAAAAAAAAAAA",
+      "issued_at": 1764600000,
+      "kind": "admin_call",
+      "payload": {
+        "ct": "AQEBAQEBAQEBAQEBzMKCG3WM4J7YMBQQ48bfAVXYggvI0CdHMtBddVFD8qqGUCKwCL3QeuWkHk0ss9CcWciD4mxmyOfdSs4YTCKhNUTsnMhS8RQe5HbUQYPsHoxsCmtUFI-IMwJvUU9FoOx_FCc6QlukB6-i_ETptjIK74HMMRgII7JyNC-MMpq2xnToSF0dY23XlT2WHYg85s7Lj4wq4MsWmK48awnW6dWxUQLyC2-Hn72mfMLKaG-O68IMnEAt4zlktkjtvIe1v6Nb6jQenBsHC9KuQuPAGw56DbGEB_zqtQxh5CfqD-QjF3quGLJOfcbhJZw7zK38AAtj4QvurxRr2x-FvRpWUptZTlnkhEzEBxNLSwX7fjIgbyja63JpgWo3Z_7CWEG7dltyFwNOBFdOk5T2pSMaxQ",
+        "epk": "BFfpd_bbfjPD_nrPKELtmHAJyvVtRYaC_KRHt9PXYqs0xas3cLpXO9_1QUBlZA_7WzRt-oTexNtNaOX1nMRxwuw"
+      },
+      "reply_key": "BFs2iQ2svXyalrt0oe4os9LXW3LgmiDvJc-Ob9ip8DUNDhS-2NRoKjTYNTi9_1uW6JpmZuwNtXRdAvoSEAct91o",
+      "v": 1
+    },
+    "sig": "xEy6uwtbDGlAbkHn_LI7chNXEc66J9HRdnK_KOkDEzWLlZMnrZ8esRAe-t3FIFDC7KVA0M8GwQqFtD0xYENcPA"
+  },
+  "call_canonical": "{\"broker_id\":\"brk_vectors\",\"device_id\":\"dev_vectors\",\"expires_at\":1764600120,\"id\":\"callAAAAAAAAAAAAAAAAAA\",\"issued_at\":1764600000,\"kind\":\"admin_call\",\"payload\":{\"ct\":\"AQEBAQEBAQEBAQEBzMKCG3WM4J7YMBQQ48bfAVXYggvI0CdHMtBddVFD8qqGUCKwCL3QeuWkHk0ss9CcWciD4mxmyOfdSs4YTCKhNUTsnMhS8RQe5HbUQYPsHoxsCmtUFI-IMwJvUU9FoOx_FCc6QlukB6-i_ETptjIK74HMMRgII7JyNC-MMpq2xnToSF0dY23XlT2WHYg85s7Lj4wq4MsWmK48awnW6dWxUQLyC2-Hn72mfMLKaG-O68IMnEAt4zlktkjtvIe1v6Nb6jQenBsHC9KuQuPAGw56DbGEB_zqtQxh5CfqD-QjF3quGLJOfcbhJZw7zK38AAtj4QvurxRr2x-FvRpWUptZTlnkhEzEBxNLSwX7fjIgbyja63JpgWo3Z_7CWEG7dltyFwNOBFdOk5T2pSMaxQ\",\"epk\":\"BFfpd_bbfjPD_nrPKELtmHAJyvVtRYaC_KRHt9PXYqs0xas3cLpXO9_1QUBlZA_7WzRt-oTexNtNaOX1nMRxwuw\"},\"reply_key\":\"BFs2iQ2svXyalrt0oe4os9LXW3LgmiDvJc-Ob9ip8DUNDhS-2NRoKjTYNTi9_1uW6JpmZuwNtXRdAvoSEAct91o\",\"v\":1}",
+  "call_info": "{\"call_id\":\"callAAAAAAAAAAAAAAAAAA\",\"purpose\":\"agent-auth/admin-call/v1\"}",
+  "device_public_key": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE",
+  "payload_plain": "{\"args\":{\"label\":\"work\",\"login\":{\"ct\":\"AwMDAwMDAwMDAwMDZPKeP9tJo4Jiux3qP9s4wJ_bxmHEDJ-ItEOPFTOEnGESS3JsjnGHWv2baaTi_ZztxoaNzbxTTrcMB5cymv4\",\"epk\":\"BORQVOtbGr2XZlD385W_UdDY3Rk-AXTnoUocjBJ_vfLbrv4yk7BEXz-Sv44QggLgCUFciZSZYgxxt_bfkCETLJw\"},\"origin\":\"https://github.com\"},\"op\":\"vault.put\"}",
+  "reply_private": "REREREREREREREREREREREREREREREREREREREREREQ",
+  "result": {
+    "result": {
+      "box": {
+        "ct": "AgICAgICAgICAgICMTEvVE_DWqxI7RQcGbT5Kc6zHbVZg0M8yYf5IvLv6CgRAQd9X3OPHYsmX6OlaU7OEy0hSxJlelnwELHjCYT_N8YZ5p4gVxOcTgwAfwp1AQfwSnSfXmPEesPQuEwhhU71k5uikmGj6A",
+        "epk": "BAu7xei8hL0z0dPOA_-smnR_TBmT_dsuyTpBFqhvAip3w8FxkVWaTCoapX55uNGXfaLJWRcvR440HicCjWn_-3s"
+      },
+      "broker_id": "brk_vectors",
+      "call_id": "callAAAAAAAAAAAAAAAAAA",
+      "issued_at": 1764600001,
+      "kind": "admin_result",
+      "v": 1
+    },
+    "sig": "w_hygrNv0vexNridYncCLehOe_pTg2FrQVw0hyHEQZiyzcToeTIp13Tsy4VbVbELoexEJvWZwW6C1OtT7N2oYw"
+  },
+  "result_body": {
+    "data": {
+      "label": "work",
+      "origin": "https://github.com",
+      "stored": [
+        "password"
+      ]
+    },
+    "ok": true
+  },
+  "result_info": "{\"call_id\":\"callAAAAAAAAAAAAAAAAAA\",\"purpose\":\"agent-auth/admin-result/v1\"}",
+  "secret_info": "{\"call_id\":\"callAAAAAAAAAAAAAAAAAA\",\"field\":\"login\",\"purpose\":\"agent-auth/admin-secret/v1\"}",
+  "secret_plain": "{\"password\":\"correct horse\",\"username\":\"gabe\"}",
+  "transport_private": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+  "transport_public_key": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU"
+}

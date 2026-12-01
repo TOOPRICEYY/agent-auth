@@ -56,7 +56,7 @@ def needs_admin(method: str, path: str) -> bool:
     return any(method.upper() == m and pattern.match(path) for m, pattern in _ADMIN)
 
 
-def check_request(host: str | None, authorization: str | None, *, admin: bool = False) -> str | None:
+def check_request(host: str | None, authorization: str | None, *, admin: bool = False, signed_call: bool = False) -> str | None:
     """Return None if the request may proceed, else a reason.
 
     Host check: defeats DNS rebinding, where a web page's own domain is
@@ -67,6 +67,8 @@ def check_request(host: str | None, authorization: str | None, *, admin: bool = 
     """
     if (host or "").lower() not in allowed_hosts():
         return "unexpected Host header"
+    if signed_call:
+        return None  # authenticated by the device signature inside the call, not by a token
     given = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
     expected = admin_token() if admin else daemon_token()
     if not hmac.compare_digest(given.encode(), expected.encode()):

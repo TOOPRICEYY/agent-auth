@@ -23,6 +23,7 @@ enum Main {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model = AppModel()
+    lazy var control = ControlModel(app: model)
     var statusItem: NSStatusItem?
     var window: NSWindow?
     var watcher: Task<Void, Never>?
@@ -60,11 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func showWindow() {
         if window == nil {
             let created = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
+                contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             created.title = "agent-auth approver"
             created.isReleasedWhenClosed = false
-            created.contentView = NSHostingView(rootView: MainView().environmentObject(model))
+            created.contentView = NSHostingView(rootView: MainView().environmentObject(model).environmentObject(control))
             created.center()
             created.delegate = self
             window = created

@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from agent_auth_relay import push
+from agent_auth_relay import admin_channel, push
 from agent_auth_relay.store import (
     MAX_ENVELOPE_BYTES,
     MAX_FRAME_BYTES,
@@ -144,7 +144,9 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
 
     @app.get("/healthz")
     async def healthz():
-        return {"ok": True}
+        # Which push services are switched on (names only), so the admin apps can
+        # say whether a request will wake a phone or wait for the app to be opened.
+        return {"ok": True, "push": sorted(providers)}
 
     @app.post("/v1/mailboxes", status_code=201)
     async def create_mailbox(authorization: str | None = Header(default=None)):
@@ -313,6 +315,7 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         messages, stream.up = stream.up, []  # delivered once
         return {"messages": [{"seq": q, "data": d} for q, d in messages]}
 
+    admin_channel.register(app, box_as)
     return app
 
 

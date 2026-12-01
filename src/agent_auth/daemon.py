@@ -223,6 +223,14 @@ async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# The admin apps' endpoint. It takes no bearer token: every call carries its
+# own signature from a paired device's key, checked by the dispatcher, so a
+# token the login user (and so the agent) could read would add nothing.
+ADMIN_CALL_PATH = "/admin/call"
+# An import carries a whole password-manager export, sealed; nothing else comes close.
+MAX_ADMIN_CALL_BYTES = 64 * 1024 * 1024
+
+
 def _registry_corrupt(request, exc):
     """devices.json was altered. Say so instead of failing with a bare 500."""
     from fastapi.responses import JSONResponse
@@ -241,14 +249,65 @@ _install_handlers()
 
 @app.middleware("http")
 async def _guard(request: Request, call_next):
-    problem = check_request(
-        request.headers.get("host"),
-        request.headers.get("authorization"),
-        admin=needs_admin(request.method, request.url.path),
-    )
+    path = request.url.path
+    if path == ADMIN_CALL_PATH and request.method == "POST":
+        problem = check_request(request.headers.get("host"), None, signed_call=True)
+    else:
+        problem = check_request(
+            request.headers.get("host"),
+            request.headers.get("authorization"),
+            admin=needs_admin(request.method, path),
+        )
     if problem:
         return JSONResponse({"detail": problem}, status_code=401)
+    if path not in ("/health", ADMIN_CALL_PATH):
+        from agent_auth.policy.lockout import Lockout
+
+        # The whole agent API, not only new logins: a lockout also stops the
+        # agent browsing with sessions it already has.
+        if Lockout(HOME / "lockout.json").locked():
+            return JSONResponse(
+                {
+                    "detail": "The user has stopped the agent from using agent-auth (lockout from their approver app). "
+                    "Do not retry; tell the user.",
+                    "locked_out": True,
+                },
+                status_code=423,
+            )
     return await call_next(request)
+
+
+def _refuse_blocked(url: str) -> None:
+    """The person's "never let the agent ask" list. Refused before anything rings a phone."""
+    from agent_auth.policy.engine import origin_of
+
+    try:
+        origin = origin_of(url)
+    except ValueError:
+        return  # the endpoint itself reports a bad URL
+    if _broker().policy.blocked(origin):
+        raise HTTPException(403, f"The user does not let the agent ask for {origin}. Do not retry; tell the user.")
+
+
+@app.post(ADMIN_CALL_PATH)
+async def admin_call(request: Request):
+    """A signed call from an approver app on this computer: the same envelope as over the relay.
+
+    Loopback only (the daemon listens on 127.0.0.1 and checks Host). The
+    answer is sealed to the caller's reply key and signed by the broker, so a
+    program squatting on this port while the daemon is down learns nothing
+    and cannot forge a reply the app would accept.
+    """
+    from agent_auth.admin_api import AdminError, admin_for
+
+    body = await request.body()
+    if len(body) > MAX_ADMIN_CALL_BYTES:
+        raise HTTPException(413, "call too large")
+    try:
+        result = await asyncio.to_thread(admin_for(_broker()).dispatch, body, "local")
+    except AdminError as e:
+        raise HTTPException(400, e.message) from e
+    return JSONResponse(content=json.loads(result) if isinstance(result, (str, bytes)) else result)
 
 
 @app.on_event("startup")
@@ -261,6 +320,26 @@ async def _startup():
     from agent_auth.sync.admin import start_if_linked
 
     asyncio.get_running_loop().run_in_executor(None, start_if_linked, ensure_home())
+    _start_admin_channel()
+
+
+_admin_task: asyncio.Task | None = None
+
+
+def _start_admin_channel() -> None:
+    """Serve the approver apps' admin calls over the relay (protocol/ADMIN.md), if paired through one."""
+    global _admin_task
+    from agent_auth.state import load_relay_config
+
+    relay = load_relay_config(ensure_home())
+    if not relay or _admin_task is not None:
+        return
+    from agent_auth.admin_api import admin_for
+    from agent_auth.admin_api.relay_transport import serve
+
+    _admin_task = asyncio.get_running_loop().create_task(
+        serve(admin_for(_broker()), relay["base_url"], relay["mailbox_id"], relay["broker_token"])
+    )
 
 
 @app.on_event("shutdown")
@@ -456,6 +535,7 @@ async def list_sessions():
 @app.post("/sessions/{name}/sign-in")
 async def sign_in(name: str, body: SignInIn):
     name = _check_name(name)
+    _refuse_blocked(body.url)
     if _windows_unavailable():
         return await _start_handoff(name, body)
     ctx = await _ctx_for(name, headless=False)
@@ -510,6 +590,8 @@ async def browse(name: str, body: BrowseIn):
     url = body.url or (meta.get(name) or {}).get("url")
     if not url:
         raise HTTPException(400, "pass url, or sign_in first so a default url is stored")
+    if _broker_state is not None or (HOME / "policy.toml").exists():
+        _refuse_blocked(url)
     if name in live:
         ctx = live[name]
     elif system_ctx is not None:
@@ -589,6 +671,7 @@ async def login(name: str, body: LoginIn):
     from agent_auth.vault.base import Account
 
     name = _check_name(name)
+    _refuse_blocked(body.url)
     if _handoff_live(name):
         return {"status": "needs_human", "detail": f"The user is signing in to '{name}' on their approver app. Wait for them."}
     try:
@@ -794,6 +877,7 @@ async def browser_agent_fill(body: AgentFillIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
     from agent_auth.approvals.models import Method
 
+    _refuse_blocked(body.url)
     origin, site = _fill_site(body.url)
     broker = _broker()
     where = f'[site."{origin}"] in the agent-auth policy file'
@@ -862,6 +946,7 @@ class AgentSessionIn(BaseModel):
 async def browser_agent_session(body: AgentSessionIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
 
+    _refuse_blocked(body.url)
     origin, site = _fill_site(body.url)
     broker = _broker()
     where = f'[site."{origin}"] in the agent-auth policy file'
@@ -1236,3 +1321,46 @@ async def _enrol_enclave(page, origin: str, body: EnrolIn, holder) -> dict:
         "detail": f"passkey for {passkey.rp_id} created on {holder.name} and recorded as {origin} [{body.account}]",
         "enclave": holder.name,
     }
+
+
+# -- admin ops that need this process's browser state (protocol/ADMIN.md) -----
+
+from agent_auth.admin_api import AdminError, Scope, op  # noqa: E402
+
+_loop_for_admin: asyncio.AbstractEventLoop | None = None
+
+
+@app.on_event("startup")
+async def _remember_loop():
+    global _loop_for_admin
+    _loop_for_admin = asyncio.get_running_loop()
+
+
+@op("sessions.list", Scope.READ, summary="The agent's browser sessions on this computer")
+def _admin_sessions_list(broker, args: dict, ctx) -> dict:
+    data = _meta()
+    return {
+        "sessions": [
+            {
+                "name": n,
+                "url": row.get("url", ""),
+                "last_used": row.get("last_used", ""),
+                "open": n in live,
+                "signing_in": n in headed,
+            }
+            for n, row in data.items()
+        ]
+    }
+
+
+@op("sessions.revoke", Scope.WRITE, summary="Close an agent browser session and delete its sign-ins")
+def _admin_sessions_revoke(broker, args: dict, ctx) -> dict:
+    name = args.get("name")
+    if not isinstance(name, str) or name not in _meta():
+        raise AdminError("not_found", "no such session")
+    if _loop_for_admin is None:
+        raise AdminError("unavailable", "the daemon is not running")
+    # Handlers run off the event loop; closing a browser must happen on it.
+    asyncio.run_coroutine_threadsafe(revoke(name), _loop_for_admin).result(timeout=30)
+    broker.audit.append("session.revoked", session=name, by=ctx.device_id)
+    return {"revoked": name}
