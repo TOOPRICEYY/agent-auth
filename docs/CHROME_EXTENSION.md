@@ -7,7 +7,8 @@ session that results is an ordinary one, made by your own browser: your
 cookies, your profile, nothing automated.
 
 It fills a username and password, an authenticator (TOTP) code, or a code you
-type on your phone. It does not fill passkeys yet.
+type on your phone. For the agent, it can also sign a page in with the agent's
+passkey (below); the passkey's private key stays with the broker.
 
 ## Set it up
 
@@ -130,6 +131,30 @@ for any agent that is watching the tab. If the agent must never be able to
 read a site's password, do not allow agent fills there: let agent-auth sign in
 inside its own browser instead, where the agent never sees the page while the
 secret is in it.
+
+### Passkeys, at the agent's request
+
+`fill_in_my_browser(url, fill="passkey", account, reason)` signs a page in your
+Chrome in with a passkey stored for the agent (`agent-auth passkey add`).
+
+1. As for a fill, the extension checks the tab in front is on the site named.
+2. It wraps the page's `navigator.credentials.get` for that one question,
+   then presses the page's passkey button (the same button rule as
+   `passkey_button` in policy) unless the page asked by itself already.
+3. The page's question (its challenge, its relying-party id and the passkeys it
+   will take) goes to the broker. A relying-party id that is not the tab's own
+   host or one of its parent domains is refused before your phone is asked.
+4. Your phone shows an ordinary passkey sign-in for that site and account,
+   marked as asked by the agent for a page in your Chrome. Each one is its
+   own Approve: an earlier "for an hour" approval does not cover it, and it
+   cannot be approved for longer than once.
+5. On Approve the broker signs a WebAuthn assertion, the same bytes a
+   hardware authenticator would sign, naming the tab's origin and the site's
+   relying-party id. The extension hands it to the page's waiting promise and
+   puts `navigator.credentials.get` back.
+
+The private key never leaves the broker. What crosses is the signature, which
+is good for that site and that one challenge.
 
 An older phone app, from before this existed, would show an agent's request as
 "You asked Chrome to fill". The broker therefore accepts an approval of an

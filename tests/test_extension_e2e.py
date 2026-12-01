@@ -36,7 +36,7 @@ from agent_auth.approvals import signing  # noqa: E402
 from agent_auth.approvals.canonical import b64u_encode  # noqa: E402
 from agent_auth.approvals.devices import DeviceRegistry  # noqa: E402
 from agent_auth.approvals.fill import wire as fill_wire  # noqa: E402
-from agent_auth.approvals.models import SignedFillRequest, SignedSessionRequest, Verdict  # noqa: E402
+from agent_auth.approvals.models import SignedFillRequest, SignedRequest, SignedSessionRequest, Verdict  # noqa: E402
 from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
 from agent_auth.vault.local import LocalVault  # noqa: E402
 
@@ -113,6 +113,7 @@ class Rig:
         devices = DeviceRegistry(self.home / "devices.json")
         devices.add(self.phone.device_id, self.phone.name, self.phone.public_key, self.phone.enc_public_key)
         vault = LocalVault(self.home / "vault.json", devices)
+        self.vault = vault  # the daemon reads the same file
         for label in ("work", "spare"):
             vault.set_password(self.site.origin, label, PasswordLogin(USERNAME, Secret(PASSWORD)))
         vault.set_totp(self.site.origin, "work", SEED)
@@ -642,6 +643,48 @@ def test_a_hand_over_for_a_tab_not_in_front_changes_nothing(rig):
 
 
 # Last: a Deny quiets the agent on the site for a minute, which would stop the tests after it.
+def test_a_page_in_this_chrome_gets_a_passkey_the_broker_signs_after_the_phone_approves(rig):
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from test_extension_passkey import make_passkey
+
+    credential, public = make_passkey("localhost")
+    rig.vault.save_passkey(rig.site.origin, "keys", credential)
+    rig.page.goto(f"{rig.site.origin}/passkey")
+    rig.page.bring_to_front()
+    tab = rig.tab()
+    answer = rig.agent_asks(fill="passkey", account="keys")
+    # The extension presses the page's own passkey button and catches its question. The phone gets an ordinary sign-in.
+    waiting = until(lambda: (p := rig.relay.get(f"/v1/mailboxes/{rig.mailbox}/requests").json()["requests"]) and p[0]["envelope"],
+                    30, "a request on the phone")
+    signed = SignedRequest.model_validate(waiting)
+    assert signing.verify(rig.broker_public, signed.request.model_dump(mode="json"), signed.sig)
+    assert (signed.request.origin, signed.request.account, [m.value for m in signed.request.methods]) == (
+        rig.site.origin, "keys", ["passkey"])
+    assert signed.request.agent.client == "chrome-extension" and "Asked by the agent" in signed.request.reason
+    decision = rig.phone.decide(signed)
+    r = rig.relay.post(f"/v1/mailboxes/{rig.mailbox}/requests/{signed.request.id}/decision",
+                       json={"envelope": decision.model_dump(mode="json")})
+    assert r.status_code == 202
+    until(lambda: answer, 30, "the agent's answer")
+    assert answer["status"] == "filled", answer
+    # The page's own promise resolved with a credential, and the signature is good for this site and its challenge.
+    until(lambda: rig.page.title() == "asserted", 10, "the page to be signed in")
+    got = rig.page.evaluate("window.assertion")
+    client = base64.b64decode(got["clientDataJSON"])
+    assert json.loads(client)["origin"] == rig.site.origin and json.loads(client)["type"] == "webauthn.get"
+    auth = base64.b64decode(got["authData"])
+    assert auth[:32] == hashlib.sha256(b"localhost").digest()
+    public.verify(base64.b64decode(got["signature"]), auth + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+    # The page's credentials.get is its own again.
+    assert rig.page.evaluate("navigator.credentials.get.toString()").count("native code") == 1
+    assert rig.badge(tab) == ""
+    rig.send({"type": "seen", "tabId": tab})
+
+
 def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
     rig.page.goto(f"{rig.site.origin}/login")
     rig.page.bring_to_front()

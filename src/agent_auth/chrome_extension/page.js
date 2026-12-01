@@ -116,3 +116,121 @@ export function fillFrame(origin, what, how = {}) {
   }
   return { filled, submitted };
 }
+
+// -- a passkey for the agent, answered by the broker ----------------------------------
+//
+// These four run in the page's own JavaScript world ("MAIN"), because that is
+// where navigator.credentials.get lives. Anything there is the page's to see
+// and change, and nothing secret passes through: the page's question goes
+// out (a challenge it chose), and an assertion comes back that is good for
+// this site and that challenge only. The private key stays in the broker.
+
+/** Catch the page's next passkey question, for this origin only. Removed again once answered. */
+export function hookPasskey(origin) {
+  if (location.origin !== origin || !navigator.credentials?.get) return false;
+  const K = Symbol.for("agent-auth.passkey");
+  if (window[K]) return true;
+  const original = navigator.credentials.get;
+  const state = { ask: null, settle: null, original };
+  window[K] = state;
+  const b64u = (data) => {
+    const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    let s = "";
+    for (const b of bytes) s += String.fromCharCode(b);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  };
+  navigator.credentials.get = function (options) {
+    if (!options?.publicKey || state.ask) return original.call(navigator.credentials, options);
+    return new Promise((resolve, reject) => {
+      const pk = options.publicKey;
+      try {
+        state.ask = {
+          challenge: b64u(pk.challenge),
+          rpId: String(pk.rpId || location.hostname),
+          allow: (pk.allowCredentials || []).map((c) => b64u(c.id)),
+          taken: false,
+        };
+      } catch {
+        return reject(new DOMException("The request could not be read.", "NotSupportedError"));
+      }
+      state.settle = { resolve, reject };
+      options.signal?.addEventListener("abort", () => reject(options.signal.reason ?? new DOMException("Aborted", "AbortError")));
+    });
+  };
+  return true;
+}
+
+/** The page's passkey question, if it has asked one. Handed out once. */
+export function takePasskeyAsk() {
+  const state = window[Symbol.for("agent-auth.passkey")];
+  if (!state?.ask || state.ask.taken) return null;
+  state.ask.taken = true;
+  const { challenge, rpId, allow } = state.ask;
+  return { challenge, rpId, allow };
+}
+
+/** Give the page its answer (an assertion), or a refusal, and take the hook away. */
+export function settlePasskey(answer) {
+  const K = Symbol.for("agent-auth.passkey");
+  const state = window[K];
+  if (!state) return false;
+  navigator.credentials.get = state.original;
+  delete window[K];
+  if (!state.settle) return false;
+  if (!answer) {
+    state.settle.reject(new DOMException("The operation either timed out or was not allowed.", "NotAllowedError"));
+    return true;
+  }
+  const buf = (s) => {
+    const t = s.replace(/-/g, "+").replace(/_/g, "/");
+    return Uint8Array.from(atob(t + "===".slice((t.length + 3) % 4)), (c) => c.charCodeAt(0)).buffer;
+  };
+  const response = {
+    clientDataJSON: buf(answer.clientDataJSON),
+    authenticatorData: buf(answer.authenticatorData),
+    signature: buf(answer.signature),
+    userHandle: answer.userHandle ? buf(answer.userHandle) : null,
+  };
+  const credential = {
+    id: answer.id,
+    rawId: buf(answer.id),
+    type: "public-key",
+    authenticatorAttachment: "cross-platform",
+    response,
+    getClientExtensionResults: () => ({}),
+    toJSON: () => ({
+      id: answer.id,
+      rawId: answer.id,
+      type: "public-key",
+      authenticatorAttachment: "cross-platform",
+      response: {
+        clientDataJSON: answer.clientDataJSON,
+        authenticatorData: answer.authenticatorData,
+        signature: answer.signature,
+        userHandle: answer.userHandle || null,
+      },
+      clientExtensionResults: {},
+    }),
+  };
+  // So that `instanceof PublicKeyCredential` checks in the page pass. The own
+  // properties above are what is read; the prototypes' getters never run.
+  if (typeof AuthenticatorAssertionResponse === "function") Object.setPrototypeOf(response, AuthenticatorAssertionResponse.prototype);
+  if (typeof PublicKeyCredential === "function") Object.setPrototypeOf(credential, PublicKeyCredential.prototype);
+  state.settle.resolve(credential);
+  return true;
+}
+
+/** Press the page's "sign in with a passkey" button, as the broker does in its own browser. Never a register button. */
+export function pressPasskeyButton(origin, recipe) {
+  if (location.origin !== origin) return false;
+  const pattern = recipe
+    ? new RegExp(`^\\s*${recipe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i")
+    : /(sign in|log in|continue) with (a |your )?(passkey|security key)|use (a |your )?passkey|^\s*authenticate\s*$/i;
+  const target = [...document.querySelectorAll("button, a, [role=button], input[type=submit], input[type=button]")].find((el) => {
+    const box = el.getBoundingClientRect();
+    const text = (el.innerText || el.value || el.getAttribute("aria-label") || "").trim();
+    return box.width > 0 && box.height > 0 && !el.disabled && pattern.test(text);
+  });
+  target?.click();
+  return Boolean(target);
+}

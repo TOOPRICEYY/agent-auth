@@ -149,7 +149,9 @@ is level 2, or level 0.
 - A login that moves to another origin, legitimately (a Google or Okta hop) or
   not, is handed to you rather than followed.
 - Passkeys are presented through Chrome's own WebAuthn implementation, which
-  binds the signature to the real origin.
+  binds the signature to the real origin. In your own Chrome the broker builds
+  the assertion itself, naming the origin Chrome reports for the tab, and
+  refuses a relying-party id that is not that host or a parent domain of it.
 - A site can still put hostile text in front of the agent through `browse`.
   See prompt injection above.
 
@@ -242,6 +244,15 @@ stored login into the browser you use yourself, for sites where you set
   against the approved host again in the extension before they are set.
   What this trusts beyond a fill: the broker sees the session, as it does for
   every login in its own browser.
+- **Passkeys in your Chrome (`fill="passkey"`): a signature, never the key.**
+  The broker signs the page's challenge after the phone approves an ordinary
+  passkey request marked as the agent's. Each is its own approval, never
+  covered by an earlier timed grant. The assertion names the origin from
+  Chrome's record of the tab and the site's own relying-party id, so it is
+  good for that site and that challenge only. Anything that can talk to the
+  daemon (the agent included) could take that one assertion instead of the
+  extension; what it gets is the sign-in to the site the phone approved, which
+  is what the approval was for.
 - **For an agent that also drives that Chrome: the password, once you approve a fill.**
   This is the one place an approval can put a secret where the agent can read
   it. The agent can read the page it is on, so a password filled at its

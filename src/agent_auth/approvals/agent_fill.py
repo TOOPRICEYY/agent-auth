@@ -182,8 +182,8 @@ class AgentFills:
         wish.claimed = True
         return wish
 
-    def claim_session(self, wish_id: str, origin: str) -> Wish:
-        """The same for a hand-over: the extension names the wish and the site its tab is on; the rest is the wish's."""
+    def claim_kind(self, wish_id: str, origin: str, kind: str) -> Wish:
+        """For a hand-over or a passkey: the extension names the wish and the site its tab is on; the rest is the wish's."""
         wish = self._wish
         if (
             wish is None
@@ -191,12 +191,15 @@ class AgentFills:
             or wish.claimed
             or wish.outcome.done()
             or self._clock() >= wish.expires_at
-            or wish.kind != "session"
+            or wish.kind != kind
             or wish.origin != origin
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.claimed = True
         return wish
+
+    def claim_session(self, wish_id: str, origin: str) -> Wish:
+        return self.claim_kind(wish_id, origin, "session")
 
     def finish(self, wish_id: str, status: str, detail: str) -> bool:
         wish = self._wish

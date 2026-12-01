@@ -97,8 +97,11 @@ def fill_in_my_browser(url: str, fill: str = "password", account: str | None = N
     You do not choose a tab: the fill happens only if the tab in front in
     Chrome is on that site, so bring that tab to the front first.
     `fill` is "password" (username and password, and the form is submitted),
-    "code" (authenticator code) or "phone_code" (a code the user types on
-    their phone). Ask for the code only once the page asks for it.
+    "code" (authenticator code), "phone_code" (a code the user types on
+    their phone) or "passkey" (the agent's own passkey for the site: the
+    extension presses the page's passkey button and answers the page's
+    passkey question; no secret enters the page). Ask for the code only once
+    the page asks for it.
     `account` is needed only when several are stored for the site.
 
     If the answer is denied, off or refused, do not retry: tell the user.

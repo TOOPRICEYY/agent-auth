@@ -619,8 +619,10 @@ async def browser_agent_fill(body: AgentFillIn):
     if not site.agent_fill:
         return {"status": "off", "detail": f"The owner set agent_fill = false under {where}: the agent may not ask "
                 "for fills on this site. Do not retry; tell the user."}
+    if body.fill == "passkey":
+        return await _agent_passkey(origin, site, body)
     if body.fill not in _AGENT_FILL_KINDS:
-        raise HTTPException(400, "fill must be one of: password, code, phone_code")
+        raise HTTPException(400, "fill must be one of: password, code, phone_code, passkey")
     method = Method(_AGENT_FILL_KINDS[body.fill])
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
@@ -815,6 +817,120 @@ async def browser_session(body: SessionIn):
         "decision": decision.model_dump(mode="json"),
         "session": box.model_dump(),
     }
+
+
+# A passkey for a page in the person's own Chrome. The page asks
+# navigator.credentials.get(); the extension catches that question and brings
+# it here; the phone approves an ordinary sign-in (origin, account, passkey);
+# the broker signs and hands back the assertion. The private key never leaves
+# this process. See auth/webauthn.py.
+
+PASSKEY_WISH_S = 240
+
+
+async def _agent_passkey(origin: str, site, body) -> dict:
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+
+    broker = _broker()
+    if not site.allows(Method.PASSKEY):
+        return {"status": "refused", "detail": f"policy does not allow passkeys on {origin}"}
+    labels = [a.label for a in broker.vault.accounts(origin) if a.passkey_rp_ids]
+    if body.account is not None:
+        labels = [label for label in labels if label == body.account]
+    if len(labels) != 1:
+        return {
+            "status": "refused",
+            "detail": f"no agent passkey is stored for {origin}" + (f" [{body.account}]" if body.account else "")
+            + ". Enrol one with `agent-auth passkey add`."
+            if not labels
+            else f"several accounts have a passkey for {origin}; name one of: {', '.join(labels)}",
+        }
+    try:
+        return await broker.agent_fills.ask(
+            origin=origin, url=origin + "/", account=labels[0], methods=["passkey"], reason=body.reason,
+            kind="passkey", ttl_s=PASSKEY_WISH_S,
+        )
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+
+class PasskeyAskIn(BaseModel):
+    url: str
+    agent_request: str
+    challenge: str
+    rp_id: str
+    allow: list[str] = []
+    tab_title: str = ""
+
+
+@app.post("/browser/passkey")
+async def browser_passkey(body: PasskeyAskIn):
+    """The extension bringing the page's passkey question. Answers with a signed assertion, or why not."""
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import AgentInfo, Method
+    from agent_auth.approvals.service import ApprovalDenied, ApprovalError
+    from agent_auth.auth.passkey import rp_id_matches
+    from agent_auth.auth.webauthn import WebAuthnError, assertion, credential_id_b64u
+
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    if not site.fill_in_browser or not site.agent_fill or not site.allows(Method.PASSKEY):
+        return {"status": "off", "detail": f"passkeys for the agent are off for {origin}"}
+    try:
+        wish = broker.agent_fills.claim_kind(body.agent_request, origin, "passkey")
+    except AgentFillRefused as e:
+        return {"status": "refused", "detail": str(e)}
+
+    def ended(status: str, detail: str) -> dict:
+        broker.agent_fills.finish(wish.id, status, detail)
+        return {"status": status, "detail": detail}
+
+    rp_id = body.rp_id.lower().strip(".")
+    if not rp_id_matches(rp_id, origin):
+        return ended("rejected", f"the page asked for a passkey for {rp_id}, which is not {origin}'s to ask for")
+    account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
+    if account is None or rp_id not in account.passkey_rp_ids:
+        return ended("refused", f"no agent passkey for {rp_id} is stored for {origin} [{wish.account}]")
+
+    tab = f" The page calls itself “{body.tab_title[:80]}”." if body.tab_title else ""
+    try:
+        keys = broker.vault.key_requests(origin, account.label, [Method.PASSKEY])
+        # Always the phone, never an earlier grant, and never a lasting one:
+        # like a fill, each passkey into the person's Chrome is its own Approve.
+        grant = await broker.approvals.request(
+            origin=origin,
+            account=account.label,
+            methods=[Method.PASSKEY],
+            agent=AgentInfo(client="chrome-extension", session="your-chrome"),
+            reason=f"Asked by the agent, for a page in your own Chrome.{tab} The agent says: {wish.reason}"[:280],
+            max_ttl_s=0,
+            keys=keys,
+        )
+    except ApprovalDenied as e:
+        return ended("denied", str(e))
+    except ApprovalError as e:
+        return ended("unavailable", str(e))
+    try:
+        unlocked = broker.vault.unlock(origin, account.label, [Method.PASSKEY], grant.keys)
+        allow = set(body.allow)
+        creds = [c for c in unlocked.passkeys if c.rp_id == rp_id and (not allow or credential_id_b64u(c) in allow)]
+        if not creds:
+            return ended("refused", "the page asked for a passkey other than the agent's")
+        cred = creds[0]
+        # Recorded before signing, for the reason given in auth/passkey.py: the vault must never be behind.
+        count = cred.sign_count + 1
+        broker.vault.bump_sign_count(cred.credential_id, count)
+        signed = assertion(cred, origin=origin, rp_id=rp_id, challenge_b64u=body.challenge, sign_count=count)
+    except WebAuthnError as e:
+        return ended("rejected", str(e))
+    except Exception as e:
+        return ended("failed", f"could not sign: {type(e).__name__}")
+    finally:
+        grant.keys.clear()
+    broker.audit.append("passkey.signed", origin=origin, account=account.label, rp_id=rp_id, asked_by="agent")
+    # Not a secret: good for this page's challenge, on this site, once.
+    return {"status": "approved", "credential": signed}
 
 
 @app.get("/browser/agent-fill/next")
