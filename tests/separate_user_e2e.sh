@@ -212,6 +212,21 @@ sleep 1
 as_agent "$B doctor" >/tmp/aa-doctor.log 2>&1 || true
 grep -q "PROBLEM  the relay does not answer" /tmp/aa-doctor.log || fail "doctor did not notice the relay is down"
 
+# The installer is root, and each service account owns a directory it could
+# fill with links. Root must not follow one: a chown through a link hands the
+# target to that account, a read through one copies it out to the agent.
+CANARY=/etc/aa-canary
+echo "root-only-secret" > "$CANARY"; chmod 600 "$CANARY"
+sudo -u agentauthrelay /bin/sh -c "rm -f $R/admin.token && ln -s $CANARY $R/admin.token"
+sudo -u agentauth /bin/sh -c "rm -f $S/daemon.token && ln -s $CANARY $S/daemon.token"
+scripts/install-separate-user.sh --user "$AGENT" >/tmp/aa-install.log 2>&1 || true
+[ "$(stat -c '%U %a' "$CANARY")" = "root 600" ] || fail "re-running the installer handed a root-owned file to a service account"
+[ "$(cat "$CANARY")" = "root-only-secret" ] || fail "re-running the installer overwrote a root-owned file through a link"
+grep -q "root-only-secret" /etc/agent-auth/client.token 2>/dev/null && fail "the installer copied a root-only file to where the agent can read it"
+sudo -u agentauthrelay rm -f "$R/admin.token"; sudo -u agentauth rm -f "$S/daemon.token"
+rm -f "$CANARY"
+[ -d /run/systemd/system ] && systemctl stop agent-auth-relay.service || pkill -u agentauthrelay -f agent-auth-relay 2>/dev/null || true
+
 # Without Tailscale the install still completes, and says what is missing.
 rm -f /usr/local/bin/tailscale /usr/local/bin/tailscale.aa-test
 scripts/install-separate-user.sh --user "$AGENT" >/tmp/aa-install.log 2>&1 || fail "install without Tailscale failed outright"

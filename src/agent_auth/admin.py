@@ -88,7 +88,11 @@ def pair(
             config = {"base_url": relay_url, **({"local_url": local_url} if local_url else {}), **r.json()}
             state.save_relay_config(home, config)
         elif config.get("local_url") != local_url:
-            config = {**config, **({"local_url": local_url} if local_url else {})}
+            # Also when it is now None: a relay named with --relay is reached at
+            # that address, not at a loopback one left over from before.
+            config = {k: v for k, v in config.items() if k != "local_url"}
+            if local_url:
+                config["local_url"] = local_url
             state.save_relay_config(home, config)
 
         offer = pairing.PairingOffer(
