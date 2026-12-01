@@ -2,6 +2,8 @@ import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import type { StoredPasskey } from "@/passkeys/ceremony";
+import { forgetPasskey, listPasskeys } from "@/passkeys/enclave";
 import { deviceCard, destroyIdentity, loadIdentity } from "@/storage/identity";
 import { type Pairing, clearPairings, loadPairings, removePairing } from "@/storage/pairingStore";
 import { deviceCardUri } from "@/transfer/transfer";
@@ -13,9 +15,11 @@ export default function SettingsScreen() {
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [me, setMe] = useState<{ name: string; deviceId: string; code: string } | null>(null);
   const [showCode, setShowCode] = useState(false);
+  const [passkeys, setPasskeys] = useState<StoredPasskey[]>([]);
 
   const load = useCallback(async () => {
     setPairings(await loadPairings());
+    setPasskeys(await listPasskeys());
     const identity = await loadIdentity();
     setMe(
       identity
@@ -48,16 +52,35 @@ export default function SettingsScreen() {
     );
   }
 
+  function forget(passkey: StoredPasskey) {
+    Alert.alert(
+      "Delete this passkey?",
+      `The agent will no longer be able to sign in to ${passkey.rpId} with it. Also remove it from the site's own passkey list.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            await forgetPasskey(passkey.credentialId);
+            await load();
+          },
+        },
+      ],
+    );
+  }
+
   function reset() {
     Alert.alert(
       "Erase this phone's keys?",
-      "Saved logins that only this phone can unlock will be lost for good. If you have another phone, add it as an approver first.",
+      "Saved logins that only this phone can unlock, and the agent passkeys held here, will be lost for good. If you have another phone, add it as an approver first.",
       [
         { text: "Cancel", style: "cancel" },
         {
           text: "Erase",
           style: "destructive",
           onPress: async () => {
+            for (const p of await listPasskeys()) await forgetPasskey(p.credentialId).catch(() => {});
             await clearPairings();
             await destroyIdentity();
             router.replace("/");
@@ -91,6 +114,29 @@ export default function SettingsScreen() {
           <Text style={[styles.buttonText, { color: theme.accent }]}>Pair another computer</Text>
         </Pressable>
       </Link>
+
+      {passkeys.length > 0 ? (
+        <>
+          <Text style={[styles.heading, { color: theme.muted }]}>Agent passkeys on this phone</Text>
+          {passkeys.map((p) => (
+            <View key={p.credentialId} style={[styles.row, { borderColor: theme.border }]}>
+              <View style={styles.grow}>
+                <Text style={[styles.value, { color: theme.text }]}>{p.rpId}</Text>
+                <Text style={{ color: theme.muted }}>
+                  {p.account}
+                  {p.userName ? ` · ${p.userName}` : ""} · made {new Date(p.createdAt * 1000).toLocaleDateString()}
+                </Text>
+              </View>
+              <Pressable onPress={() => forget(p)} hitSlop={12}>
+                <Text style={{ color: theme.deny }}>Delete</Text>
+              </Pressable>
+            </View>
+          ))}
+          <Text style={{ color: theme.muted }}>
+            Held in the Secure Enclave. They cannot be backed up or moved; erasing this phone deletes them.
+          </Text>
+        </>
+      ) : null}
 
       {me ? (
         <>
