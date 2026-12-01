@@ -34,8 +34,37 @@ any listen address that is neither loopback nor a Tailscale address unless
 | `RELAY_ADMIN_TOKEN_FILE` | unset | File holding the token that creating a mailbox needs. Preferred. |
 | `RELAY_ADMIN_TOKEN` | unset | The same, in the environment. Without either, anyone who can reach the relay can create mailboxes. |
 | `RELAY_STATE` | unset | File for the mailbox list (tokens hashed). Unset, mailboxes are lost on restart and phones must pair again. |
-| `RELAY_PUSH` | `expo` | `expo`, `ntfy` or `none`. |
+| `RELAY_PUSH` | `expo` | `apns`, `expo`, `ntfy` or `none`, or several with commas (`apns,expo`). |
+| `APNS_KEY_FILE` | unset | With `apns`: the `AuthKey_<KEY ID>.p8` from the Apple Developer account. Readable by the relay's account only. |
+| `APNS_KEY_ID` | from the file name | The key's ten-character id. |
+| `APNS_TEAM_ID` | unset | Your Apple team id. |
+| `APNS_TOPIC` | unset | The app's bundle id, `com.gabrielprice.agentauth`. |
 | `NTFY_URL` | `https://ntfy.sh` | ntfy server, when `RELAY_PUSH=ntfy`. |
+
+### Push straight to Apple
+
+`RELAY_PUSH=apns` sends to Apple's push service directly over HTTP/2, signed
+with a token made from your APNs key: no Expo account, and nothing between
+the relay and Apple. It runs both of Apple's environments, as providers
+`apns` (TestFlight and App Store builds) and `apns-sandbox` (development
+builds); the app registers under the one its build uses. A key made for
+production only rings production builds.
+
+The push is the same doorbell as every other provider: a title, a fixed
+sentence and the request id. Set it up with
+
+    agent-auth relay install --apns-key ~/Downloads/AuthKey_XXXXXXXXXX.p8 --apns-team TEAMID
+
+or, in separate-user mode,
+
+    sudo scripts/install-separate-user.sh --relay-apns-key ~/Downloads/AuthKey_XXXXXXXXXX.p8 --relay-apns-team TEAMID
+
+Either copies the key into the relay's own directory (mode 600, owned by the
+relay's account in separate-user mode) and remembers which key, team and
+topic, so later runs without the options keep push on. The service definition
+names the file, never its contents. Your downloaded copy can then be deleted.
+If the key or team is wrong the relay still starts, logs why, and rings
+nothing through Apple.
 
 Requests in flight are in memory only. A restart drops them; they time out on
 the broker, which asks again.

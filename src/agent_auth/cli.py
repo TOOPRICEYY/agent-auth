@@ -5,6 +5,7 @@ import os
 import json
 import sys
 import urllib.request
+from pathlib import Path
 
 
 # Commands that touch the vault, the approvers, the policy or the audit log.
@@ -23,6 +24,11 @@ def main(argv: list[str] | None = None) -> None:
     pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
     pair.add_argument("--relay", default=None, help="URL of a relay elsewhere (default: the relay installed on this computer)")
     pair.add_argument("--relay-token", default=None, help="relay admin token, if the relay requires one")
+    pair.add_argument(
+        "--start",
+        action="store_true",
+        help="print only the pairing link and return; pairing finishes in the background (used by the Mac app)",
+    )
     dev = sub.add_parser("devices", help="list or remove paired phones")
     dev.add_argument("--remove", metavar="DEVICE_ID", default=None)
     dev.add_argument(
@@ -77,7 +83,13 @@ def main(argv: list[str] | None = None) -> None:
     relay_install.add_argument("--url", default=None, help="your own HTTPS address for it, instead of Tailscale")
     relay_install.add_argument("--port", type=int, default=8787)
     relay_install.add_argument("--https-port", type=int, default=8443)
-    relay_install.add_argument("--push", default="expo", choices=["expo", "ntfy", "none"])
+    relay_install.add_argument(
+        "--push", default=None, help="expo, apns, ntfy or none; several with commas (default: apns once a key is given, else expo)"
+    )
+    relay_install.add_argument("--apns-key", type=Path, default=None, help="the AuthKey_<KEY ID>.p8 from your Apple Developer account")
+    relay_install.add_argument("--apns-team", default=None, help="your Apple team id")
+    relay_install.add_argument("--apns-topic", default=None, help="the app's bundle id (default com.gabrielprice.agentauth)")
+    relay_install.add_argument("--apns-key-id", default="", help="only if the .p8 is not named as Apple named it")
     relay_sub.add_parser("status", help="is it running, and reachable only the way it should be")
     relay_sub.add_parser("uninstall", help="stop it and remove the service (keeps mailboxes and token)")
     sub.add_parser("doctor", help="show which isolation level this installation gives, and what weakens it")
@@ -97,7 +109,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.relay_cmd == "install":
             sys.exit(
                 relay_service.install_user(
-                    ensure_home(), port=args.port, https_port=args.https_port, url=args.url, push=args.push
+                    ensure_home(), port=args.port, https_port=args.https_port, url=args.url, push=args.push,
+                    apns_key=args.apns_key, apns_team=args.apns_team, apns_topic=args.apns_topic,
+                    apns_key_id=args.apns_key_id,
                 )
             )
         sys.exit(relay_service.uninstall_user(ensure_home()))
@@ -198,7 +212,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(admin.vault_remove(args.url, args.label, args.kind))
 
         if cmd == "pair":
-            sys.exit(admin.pair(args.relay, args.relay_token))
+            sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))
         if cmd == "devices":
             if args.grant:
                 sys.exit(admin.grant_keys(args.grant, args.via))

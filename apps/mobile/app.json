@@ -9,13 +9,14 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.example.agentauth",
+      "bundleIdentifier": "com.gabrielprice.agentauth",
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Face ID confirms it is you before an agent login is approved."
+        "NSFaceIDUsageDescription": "Face ID confirms it is you before an agent login is approved.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
-      "package": "com.example.agentauth",
+      "package": "com.gabrielprice.agentauth",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -27,8 +28,18 @@
       "expo-router",
       "expo-secure-store",
       "expo-notifications",
-      ["expo-local-authentication", { "faceIDPermission": "Face ID confirms it is you before an agent login is approved." }],
-      ["expo-camera", { "cameraPermission": "The camera scans the pairing code shown on your computer." }]
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Face ID confirms it is you before an agent login is approved."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "The camera scans the pairing code shown on your computer."
+        }
+      ]
     ]
   }
 }
