@@ -79,6 +79,19 @@ def test_mac_approver_is_not_trusted_until_confirmed(world):
     assert "NOT AN APPROVER YET" in out, out
 
 
+def test_an_unconfirmed_macs_answer_is_passed_over(world):
+    """A device that does not count yet cannot end a login: its answer is ignored and the real approver still decides."""
+    site = world.sites["work"]
+    pending = world.agent.call_async("login", name="pending-mac", url=f"{site.origin}/login", reason="the Mac is not confirmed yet")
+    item = world.mac.wait_for("approval", origin=site.origin)
+    world.mac.decide(item["id"], "approve")
+    time.sleep(3)
+    assert not pending.done(), f"an unconfirmed device's answer ended the login: {pending.result()}"
+    item = world.phone.wait_for("approval", origin=site.origin)
+    world.phone.decide(item["id"], "approve")
+    answer = w.Agent.text(pending)
+    assert "signed" in answer.lower(), answer
+
 
 def test_phone_can_start_confirming_the_new_mac(world):
     """What the control centre's "Give the Mac the vault keys" sends. It must accept a device that is waiting."""

@@ -3,7 +3,10 @@
 # Results land in sandbox/out/ (report.md, junit.xml, every service's log).
 #
 #   sandbox/run.sh                 everything
-#   sandbox/run.sh -k extension    only matching scenarios (the world is still set up first)
+#   sandbox/run.sh -x              stop at the first failure (extra arguments go to pytest)
+#
+# The scenarios build on each other (pairing and the import come first), so
+# selecting later ones alone with -k does not work.
 #
 # Needs Docker (Docker Desktop on a Mac works; the image is Linux either way).
 set -euo pipefail

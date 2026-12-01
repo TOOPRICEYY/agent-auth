@@ -6,7 +6,7 @@ install, with stand-ins only where the real thing is Apple hardware.
 
 ```
 sandbox/run.sh                 # build the image from this checkout, run every scenario
-sandbox/run.sh -k extension    # only matching scenarios (the world is still set up first)
+sandbox/run.sh -x             # stop at the first failure
 ```
 
 Results land in `sandbox/out/`: `report.md` (what passed, what failed and
@@ -37,11 +37,12 @@ iOS App Transport Security does for this app.
 
 ## Scenarios
 
-Files run in order and build on each other, like a first hour with agent-auth.
+Files run in order and build on each other, like a first hour with agent-auth:
+pairing and the import happen in the first two, so a later file cannot be run on its own.
 
 - `test_10_install_and_pair.py`: installer output, `doctor` clean from the agent's account, the agent cannot read the broker's files, relay over HTTPS, the phone refuses an http relay, pairing through the real QR link.
 - `test_20_agent_login.py`: import from a Bitwarden export over stdin, the agent's tools, a login approved on the phone (one Face ID covers password and TOTP), the push says nothing about the site, browse signed in, deny and lockout, a blocked site never rings the phone.
-- `test_30_control_centre.py`: the Home screen's four reads cost one Face ID, a write costs one more, a Mac approver is pending until confirmed and then approves a login, a 673-account import through the relay, a cancelled Face ID, an admin call right after a broker restart.
+- `test_30_control_centre.py`: the Home screen's four reads cost one Face ID, a write costs one more, a Mac approver is pending until confirmed (its answers are passed over meanwhile) and then approves a login, a 673-account import through the relay, a cancelled Face ID, an admin call right after a broker restart.
 - `test_40_chrome_extension.py`: native host for the agent's Chromium, `fill_in_my_browser` (digits match the toolbar, password then code), `sign_in_my_browser` (session hand-over, nothing typed in that Chrome), per-site fill policy, blocked site, deny with "never".
 
 ## What only real Apple hardware can test

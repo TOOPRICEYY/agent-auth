@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs inside the sandbox container: every scenario, in order, then a report.
-#   extra arguments go to pytest, e.g.  -k extension   or   -x
+#   extra arguments go to pytest, e.g.  -x
 set -uo pipefail
 mkdir -p "${SANDBOX_OUT:=/out}"
 cd /src
