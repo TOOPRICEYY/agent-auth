@@ -107,8 +107,10 @@ goes to the most recently paired phone only.
 
 A Mac can also approve, as a second approver beside the phone. The menu-bar
 app is in `apps/mac`; it keeps its keys in the Secure Enclave and asks for
-Touch ID on every decision. It has not yet been proven on real hardware, so
-run its self-test first, and keep the phone as your main approver. By default
+Touch ID (or the login password on a Mac without it) on every decision. It
+builds and passes its Secure Enclave self-test on a real Mac, but pairing and
+approving with it have not been tried end to end yet, so keep the phone as
+your main approver. By default
 it is not accepted for logins requested on the same Mac (see
 [CONFIGURATION.md](CONFIGURATION.md#policytoml)). Setup:
 [apps/mac/README.md](../apps/mac/README.md).
