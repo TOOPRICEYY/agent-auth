@@ -8,6 +8,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
+KINDS = ("phone", "mac")
+
+
 @dataclass(frozen=True)
 class Device:
     device_id: str
@@ -17,6 +20,11 @@ class Device:
     # Separate key for sealed boxes. Signing and decryption never share a key:
     # a flaw or misuse in one job must not expose the other.
     enc_public_key: str = ""
+    # What sort of approver this is. Policy can require a phone for a site.
+    kind: str = "phone"  # "phone" | "mac"
+    # Set by desktop approvers: agent_auth.machine.machine_id() of the computer
+    # they run on. Empty for phones.
+    machine_id: str = ""
 
 
 class DeviceRegistry:
@@ -39,9 +47,19 @@ class DeviceRegistry:
     def get(self, device_id: str) -> Device | None:
         return self._load().get(device_id)
 
-    def add(self, device_id: str, name: str, public_key: str, enc_public_key: str = "") -> Device:
+    def add(
+        self,
+        device_id: str,
+        name: str,
+        public_key: str,
+        enc_public_key: str = "",
+        kind: str = "phone",
+        machine_id: str = "",
+    ) -> Device:
+        if kind not in KINDS:
+            raise ValueError(f"unknown device kind {kind!r}")
         devices = self._load()
-        device = Device(device_id, name, public_key, int(time.time()), enc_public_key)
+        device = Device(device_id, name, public_key, int(time.time()), enc_public_key, kind, machine_id)
         devices[device_id] = device
         self._save(devices)
         return device

@@ -18,7 +18,7 @@ from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
 from agent_auth.approvals.channels.base import ApprovalChannel
-from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     AgentInfo,
     ApprovalRequest,
@@ -71,7 +71,10 @@ class ApprovalService:
         channels: list[ApprovalChannel],
         audit: AuditLog,
         clock: Callable[[], float] = time.time,
+        may_approve: Callable[[Device, str], bool] | None = None,
     ):
+        # Policy: which approvers a site accepts (PolicyEngine.may_approve).
+        self._may_approve = may_approve or (lambda device, origin: True)
         self.broker_id = broker_id
         self._key = key
         self._devices = devices
@@ -166,6 +169,10 @@ class ApprovalService:
             raise ApprovalRejected("decision from an unknown device")
         if not signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
             raise ApprovalRejected("bad decision signature")
+        if not self._may_approve(device, request.origin):
+            # Checked for a Deny too: an approver that may not say yes to a
+            # site should not be able to lock it out for ten minutes either.
+            raise ApprovalRejected("policy does not accept this approver for this site")
         if decision.request_id != request.id:
             raise ApprovalRejected("decision is for a different request")
         if decision.request_hash != sha256_b64u(canonical_bytes(request.model_dump(mode="json"))):

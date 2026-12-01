@@ -91,6 +91,8 @@ def main() -> None:
         "name": "Test phone",
         "public_key": "BPUBLICKEY",
         "enc_public_key": signing.public_key_b64u(DEVICE_ENC),
+        "kind": "phone",
+        "machine_id": "",
     }
     secret = "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0"
     new_device = NewDevice(device_id="dev_new", name="New phone", enc_public_key=signing.public_key_b64u(NEW_DEVICE))

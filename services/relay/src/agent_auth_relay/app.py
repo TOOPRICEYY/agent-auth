@@ -29,6 +29,8 @@ class PairingIn(BaseModel):
     name: str = Field(max_length=64)
     public_key: str = Field(max_length=128)
     enc_public_key: str = Field(max_length=128)
+    kind: str = Field(default="phone", max_length=16)
+    machine_id: str = Field(default="", max_length=64)
     proof: str = Field(max_length=128)
 
 

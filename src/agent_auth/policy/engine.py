@@ -17,6 +17,21 @@ File: ~/.agent-auth/policy.toml
 
     [site."https://mybank.example"]
     methods = ["human"]          # never automate, always hand the window to me
+
+    [site."https://payroll.example"]
+    approvers = ["phone"]        # a Mac approver is not accepted here
+
+    [site."https://staging.example"]
+    same_machine = true          # allow the approver app on this same computer
+
+By default an approver must be a separate device from the computer the agent
+runs on. `same_machine = true` relaxes that for one site (or under [default]
+for all).
+
+Approver rules are enforced twice. The broker refuses a decision from an
+approver the site does not accept. More importantly, the site's vault keys are
+never sealed to such an approver in the first place, so it has nothing to
+release even if the broker were made to ask it.
 """
 
 from __future__ import annotations
@@ -28,6 +43,7 @@ from enum import Enum
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from agent_auth.approvals.devices import KINDS, Device
 from agent_auth.approvals.models import Method
 
 MAX_TTL_CEILING_S = 8 * 3600
@@ -44,6 +60,18 @@ class SitePolicy:
     approval: ApprovalMode = ApprovalMode.ALWAYS
     max_grant_ttl_s: int = 3600
     methods: frozenset[Method] = field(default_factory=lambda: frozenset(Method))
+    # Which kinds of approver are accepted. Any kind by default.
+    approvers: frozenset[str] = frozenset(KINDS)
+    # Whether an approver on the agent's own computer is accepted. Off by
+    # default: the point of approval is that it happens on a separate device,
+    # out of reach of whatever is running here. A site can opt in.
+    same_machine: bool = False
+
+    def accepts(self, device: Device, broker_machine: str) -> bool:
+        if device.kind not in self.approvers:
+            return False
+        local = bool(device.machine_id) and device.machine_id == broker_machine
+        return self.same_machine or not local
 
     def allows(self, method: Method) -> bool:
         return method in self.methods
@@ -99,13 +127,41 @@ def _site(raw: dict, base: SitePolicy) -> SitePolicy:
             MAX_TTL_CEILING_S,
         ),
         methods=frozenset(Method(m) for m in raw["methods"]) if "methods" in raw else base.methods,
+        approvers=_approvers(raw["approvers"]) if "approvers" in raw else base.approvers,
+        same_machine=_flag(raw["same_machine"]) if "same_machine" in raw else base.same_machine,
     )
 
 
+def _approvers(raw: object) -> frozenset[str]:
+    if not isinstance(raw, list) or not raw or any(k not in KINDS for k in raw):
+        raise ValueError(f"approvers must be a non-empty list drawn from {list(KINDS)}")
+    return frozenset(raw)
+
+
+def _flag(raw: object) -> bool:
+    if not isinstance(raw, bool):
+        raise ValueError("same_machine must be true or false")
+    return raw
+
+
 class PolicyEngine:
-    def __init__(self, default: SitePolicy | None = None, sites: dict[str, SitePolicy] | None = None):
+    def __init__(
+        self,
+        default: SitePolicy | None = None,
+        sites: dict[str, SitePolicy] | None = None,
+        machine: str | None = None,
+    ):
         self.default = default or SitePolicy()
         self.sites = sites or {}
+        self._machine = machine
+
+    def may_approve(self, device: Device, origin: str) -> bool:
+        """Is this approver accepted for this site? Used both to seal keys and to accept decisions."""
+        if self._machine is None:
+            from agent_auth.machine import machine_id
+
+            self._machine = machine_id()
+        return self.for_origin(origin).accepts(device, self._machine)
 
     @classmethod
     def load(cls, path: Path) -> "PolicyEngine":

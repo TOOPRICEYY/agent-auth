@@ -40,6 +40,7 @@ import os
 import re
 import secrets
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -48,7 +49,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from agent_auth import sealed
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
-from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import Method, WrappedKey
 from agent_auth.vault.base import (
     Account,
@@ -158,9 +159,20 @@ def merge(mine: dict, theirs: dict) -> dict:
 
 
 class LocalVault:
-    def __init__(self, path: Path, devices: DeviceRegistry):
+    def __init__(self, path: Path, devices: DeviceRegistry, may_approve: Callable[[Device, str], bool] | None = None):
+        """`may_approve(device, origin)` is the policy: which approvers a site accepts.
+
+        It decides who an item's key is sealed to. An approver a site does not
+        accept never receives that site's keys, which is a stronger statement
+        than "its approvals will be refused".
+        """
         self._path = path
         self._devices = devices
+        self._may_approve = may_approve or (lambda device, origin: True)
+
+    def eligible(self, device_id: str, origin: str) -> bool:
+        device = self._devices.get(device_id)
+        return device is not None and self._may_approve(device, origin)
 
     # -- file handling ----------------------------------------------------
 
@@ -206,9 +218,12 @@ class LocalVault:
     # -- writing ----------------------------------------------------------
 
     def _put(self, origin: str, label: str, kind: str, secret: dict, meta: dict, *, replace: bool) -> str:
-        phones = [d for d in self._devices.list() if d.enc_public_key]
-        if not phones:
+        paired = [d for d in self._devices.list() if d.enc_public_key]
+        if not paired:
             raise NoDevice("pair a phone first (`agent-auth pair`): vault keys are sealed to it")
+        phones = [d for d in paired if self._may_approve(d, origin)]
+        if not phones:
+            raise NoDevice(f"policy accepts none of your paired approvers for {origin}; nothing could unlock this")
         item_id = "itm_" + secrets.token_urlsafe(12)
         key = AESGCM.generate_key(bit_length=256)
         nonce = os.urandom(12)
@@ -281,7 +296,7 @@ class LocalVault:
         return [
             (item_id, item)
             for item_id, item in sorted(self._read()["items"].items())
-            if holder in item["keys"] and new_device not in item["keys"]
+            if holder in item["keys"] and new_device not in item["keys"] and self.eligible(new_device, item["origin"])
         ]
 
     def add_keys(self, device_id: str, boxes: dict[str, dict]) -> int:
@@ -325,6 +340,9 @@ class LocalVault:
             WrappedKey(item=item_id, device_id=device_id, **box)
             for item_id, item in self._items(origin, label, methods)
             for device_id, box in item["keys"].items()
+            # Unknown ids are kept: they can be phones paired with another of
+            # your machines, whose boxes arrived by sync.
+            if self._devices.get(device_id) is None or self.eligible(device_id, origin)
         ]
 
     def unlock(self, origin: str, label: str, methods: list[Method], keys: dict[str, bytes]) -> Unlocked:

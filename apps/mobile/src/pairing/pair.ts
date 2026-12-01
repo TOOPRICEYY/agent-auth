@@ -3,7 +3,7 @@ import { RelayClient } from "@/relay/client";
 import { deviceCard, ensureIdentity } from "@/storage/identity";
 import { type Pairing, loadPairings, savePairing } from "@/storage/pairingStore";
 
-import { pairingProof, parseOffer } from "./offer";
+import { type PairingDevice, pairingProof, parseOffer } from "./offer";
 
 /**
  * Scan result in, paired phone out. See agent_auth/pairing.py for why it is
@@ -17,7 +17,7 @@ export async function pairFromQr(uri: string): Promise<Pairing> {
   const offer = parseOffer(uri);
   await loadPairings(); // runs the upgrade from the single-computer layout before identity is touched
   const identity = await ensureIdentity();
-  const device = await deviceCard(identity);
+  const device: PairingDevice = { ...(await deviceCard(identity)), kind: "phone", machine_id: "" };
 
   const relay = new RelayClient(offer.relay, offer.mailbox, offer.device_token);
   await relay.sendPairing({ ...device, proof: pairingProof(offer.secret, device) });

@@ -30,6 +30,25 @@ export function parseOffer(uri: string): PairingOffer {
   return offer;
 }
 
-export function pairingProof(secret: string, device: { device_id: string; name: string; public_key: string; enc_public_key: string }): string {
-  return b64uEncode(hmac(sha256, b64uDecode(secret), canonicalBytes(device)));
+/** What the broker records about an approver. Every field is covered by the proof. */
+export interface PairingDevice {
+  device_id: string;
+  name: string;
+  public_key: string;
+  enc_public_key: string;
+  /** This app is always a phone. Desktop approvers send "mac" and their machine id. */
+  kind: "phone" | "mac";
+  machine_id: string;
+}
+
+export function pairingProof(secret: string, device: PairingDevice): string {
+  const covered = {
+    device_id: device.device_id,
+    name: device.name,
+    public_key: device.public_key,
+    enc_public_key: device.enc_public_key,
+    kind: device.kind,
+    machine_id: device.machine_id,
+  };
+  return b64uEncode(hmac(sha256, b64uDecode(secret), canonicalBytes(covered)));
 }

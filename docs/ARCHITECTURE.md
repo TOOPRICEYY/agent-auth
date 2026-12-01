@@ -301,6 +301,40 @@ Removing a phone (`agent-auth devices --remove`) stops its approvals being
 accepted. It does not un-share what that phone could already unlock; if a
 phone is lost or stolen, change the passwords it had access to.
 
+### Approvers: phones, Macs, and the separate-device rule
+
+An approver is any device holding a paired key. Two kinds exist: `phone` (the
+app in `apps/mobile`) and `mac` (a menu-bar app specified in
+[MAC_APPROVER.md](MAC_APPROVER.md), not built yet). A Mac approver keeps its
+keys in the Secure Enclave and needs Touch ID for every approval, so its key
+storage is stronger than the current phone app's.
+
+What a Mac cannot always offer is distance from the agent. Approval is worth
+something because it happens on a device the agent's computer cannot reach
+into. So the default is: **an approver on the same computer as the agent is
+not accepted.** A Mac approves for your other machines; a login requested on
+that Mac needs the phone or a different Mac. Policy can relax or tighten this
+per site:
+
+```toml
+[site."https://staging.example"]
+same_machine = true        # accept the approver app on this computer
+
+[site."https://payroll.example"]
+approvers = ["phone"]      # Macs are never accepted here
+```
+
+The rule is applied in three places, in increasing order of strength. The
+broker refuses a decision from an approver the site does not accept. The vault
+never seals that site's keys to such an approver, so it has nothing to release
+even if asked. And the Mac app enforces the same-machine rule itself, with its
+own opt-in list behind Touch ID, because a compromised broker is the one party
+that cannot be trusted to refuse.
+
+"Same computer" is recognised by a hashed operating-system machine identifier
+that both sides compute. It is a declaration, not proof; it prevents the
+default-on convenience, and the hard guarantee is the key sealing above.
+
 ### The authentication methods
 
 Each is one module in `src/agent_auth/auth/` behind a single interface: given
@@ -386,6 +420,8 @@ sites you sign in to is itself sensitive.
 | Daemon token, Host check, memory hardening | Implemented, tested (memory hardening is Linux only) |
 | Mobile app | Screens and logic written, type-checks, pure logic unit-tested; **not yet run on a device** |
 | Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
+| Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
+| Mac approver app | Specified in `docs/MAC_APPROVER.md`; not built |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
 | `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation | Stubs or not started |
 
