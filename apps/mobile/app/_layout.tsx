@@ -31,6 +31,7 @@ export default function RootLayout() {
         <Stack.Screen name="index" options={{ title: "Approvals" }} />
         <Stack.Screen name="pair" options={{ title: "Pair a computer", presentation: "modal" }} />
         <Stack.Screen name="approval/[id]" options={{ title: "Sign-in request" }} />
+        <Stack.Screen name="transfer/[id]" options={{ title: "Add a phone" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
       </Stack>
     </>

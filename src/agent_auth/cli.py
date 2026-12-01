@@ -20,6 +20,13 @@ def main(argv: list[str] | None = None) -> None:
     pair.add_argument("--relay-token", default=None, help="relay admin token, if the relay requires one")
     dev = sub.add_parser("devices", help="list or remove paired phones")
     dev.add_argument("--remove", metavar="DEVICE_ID", default=None)
+    dev.add_argument(
+        "--grant",
+        metavar="DEVICE_ID",
+        default=None,
+        help="give a newly paired phone the existing vault keys; approved on a phone that already has them",
+    )
+    dev.add_argument("--via", metavar="DEVICE_ID", default=None, help="which existing phone to ask (default: any)")
     aud = sub.add_parser("audit", help="show the audit log, or check it has not been altered")
     aud.add_argument("--verify", action="store_true")
     aud.add_argument("-n", type=int, default=20)
@@ -37,6 +44,17 @@ def main(argv: list[str] | None = None) -> None:
     vrm.add_argument("url")
     vrm.add_argument("--label", default="default")
     vrm.add_argument("--kind", choices=["password", "totp", "passkey"], default=None)
+
+    sync = sub.add_parser("sync", help="keep the vault the same on your computers, over Tailscale")
+    ssub = sync.add_subparsers(dest="sync_cmd", required=True)
+    ssub.add_parser("invite", help="print a one-time code to paste on the other computer")
+    sjoin = ssub.add_parser("join", help="link to the computer that made an invite code")
+    sjoin.add_argument("code", nargs="?", default=None, help="omit to be asked for it (keeps it out of shell history)")
+    ssub.add_parser("now", help="sync with every linked computer")
+    ssub.add_parser("peers", help="list linked computers")
+    srm = ssub.add_parser("remove", help="stop syncing with a computer")
+    srm.add_argument("node_id")
+    ssub.add_parser("serve", help="run the sync listener in the foreground")
 
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
@@ -60,6 +78,11 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(json.load(r), indent=2))
         return
 
+    if cmd == "sync":
+        from agent_auth.sync import admin as sync_admin
+
+        sys.exit(sync_admin.run(args))
+
     if cmd in ("pair", "devices", "audit", "vault"):
         from agent_auth import admin
 
@@ -77,6 +100,8 @@ def main(argv: list[str] | None = None) -> None:
         if cmd == "pair":
             sys.exit(admin.pair(args.relay, args.relay_token))
         if cmd == "devices":
+            if args.grant:
+                sys.exit(admin.grant_keys(args.grant, args.via))
             sys.exit(admin.devices(args.remove))
         sys.exit(admin.audit(args.verify, args.n))
 

@@ -1,9 +1,14 @@
 # Protocol v1
 
-Two signed JSON messages cross the trust boundary between the broker and the phone.
+Four signed JSON messages cross the trust boundary between the broker and the phone.
 
-- `SignedRequest`: broker to phone. "May I use these methods on this origin, as this account?"
-- `SignedDecision`: phone to broker. "Approve / deny the request with this hash."
+- `SignedRequest`: broker to phone. "May I use these methods on this origin, as this account?" Carries the sealed vault keys the login needs.
+- `SignedDecision`: phone to broker. "Approve / deny the request with this hash." Carries those keys re-sealed to the request's one-time key.
+- `SignedTransferRequest` / `SignedTransferDecision`: the same pair for giving a second phone the vault keys. They carry a required `kind`, so they cannot be read as the login messages.
+
+Sealed boxes (ECDH P-256, HKDF-SHA256, AES-256-GCM) are specified in
+`src/agent_auth/sealed.py`. The vectors include boxes sealed in Python and
+opened in TypeScript, and the reverse.
 
 Signing: ECDSA P-256 with SHA-256 over the canonical form of the inner object.
 Signature is raw `r || s`, base64url. Public keys are uncompressed SEC1 points,

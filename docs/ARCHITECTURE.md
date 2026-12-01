@@ -76,9 +76,12 @@ dialled directly, so something must hold a message until the phone collects it
 and ask Apple/Google to wake the phone. That is all it does. Self-hosted; a
 tailnet address is the simplest home for it.
 
-**Phone app** (`apps/mobile`, Expo/React Native). Pairs with one computer,
-shows requests, signs decisions, and on Approve releases the vault keys that
-one login needs.
+**Phone app** (`apps/mobile`, Expo/React Native). Pairs with one or more of
+your computers under a single identity, shows requests, signs decisions, and
+on Approve releases the vault keys that one login needs.
+
+**Sync listener** (`src/agent_auth/sync`). A separate small process that
+exchanges the encrypted vault with your other computers over Tailscale.
 
 **Protocol** (`protocol/`). JSON Schemas and cross-language test vectors for
 the two signed messages. The Python models are the source; the schemas and
@@ -218,7 +221,85 @@ signed, so someone who can write to it can delete entries or plant their own
 (they cannot read yours).
 
 The file keeps items immutable and remembers deletions, so two copies merge
-without conflicts. That is groundwork for syncing between machines.
+without conflicts. Sync between machines is built on that.
+
+### Sync between your computers, over Tailscale
+
+What moves is `vault.json`: ciphertext and labels. No key that opens it ever
+leaves a phone, so sync has to protect *integrity* (nobody else may add or
+delete entries) far more than secrecy. Three layers, each covering what the
+one below cannot:
+
+1. **Tailscale** encrypts the traffic (WireGuard) and decides which devices
+   can connect at all. The listener binds to the machine's tailnet address
+   only, never a wildcard, and refuses any source address outside the tailnet
+   ranges. It does not exist on your LAN or the internet.
+2. **Signed messages.** Being on the tailnet is not enough. Each machine has a
+   sync key, used for nothing else, and every message is signed with it and
+   checked for recipient, freshness and reuse. A shared or compromised tailnet
+   node that was never linked is ignored.
+3. **The vault's own encryption.** Even a linked machine that turns hostile
+   reads nothing.
+
+Linking two machines uses the same idea as pairing a phone: each must learn the
+other's public key by a path the network cannot tamper with. `agent-auth sync
+invite` prints a one-time code; you paste it into `agent-auth sync join` on
+the other machine. The code carries the first machine's key and a secret. The
+second machine proves it holds the code with an HMAC (a keyed hash) over its
+own key, so the secret itself never crosses the network.
+
+A sync is one round trip: send my vault, receive the merged result. Merging
+is order-free and repeat-safe (a deletion anywhere wins, everything else is a
+union), so lost, duplicated or replayed messages cannot corrupt anything, and
+an old copy turning up later cannot bring back something you deleted. Sync
+runs after each `vault add` or `remove`, every five minutes, and on `agent-auth
+sync now`.
+
+The listener is its own process, not part of the daemon. The daemon is the one
+process that ever holds a decrypted secret; the listener parses messages from
+the network. Kept apart, a bug in the listener exposes ciphertext and a sync
+key, not passwords.
+
+The limit: a linked machine can delete entries or plant its own. That is the
+unavoidable power of anything allowed to write to a shared store. Unlink a
+machine you no longer trust with `agent-auth sync remove`.
+
+Each computer pairs with the phone itself (scan its QR code once). Trust in a
+phone's key comes from that scan on that screen, not from another machine
+vouching for it. The phone presents the same identity everywhere, which is
+what lets a secret added on one machine be unlocked on another.
+
+### Adding a second phone: transferring keys without moving a private key
+
+A new phone can unlock anything saved after it was paired, because new items
+are sealed to every paired phone. Older items are sealed only to the old
+phone. The obvious fix, copying the old phone's private key across, is the
+wrong one: a key that can be moved can be copied, and it could never live in
+secure hardware. What the new phone needs is the vault's item keys, sealed to
+its *own* key. So the old phone re-seals them:
+
+1. Pair the new phone with the computer as usual.
+2. `agent-auth devices --grant <new phone>` sends the old phone a signed
+   request holding every item key (still sealed to the old phone) and naming
+   the new phone's key.
+3. On the old phone you scan a code shown on the new phone's screen. That scan
+   is the only place the new phone's key is trusted from. If it is not the key
+   the computer named, the old phone stops and shares nothing.
+4. The old phone opens each key and re-seals it to the scanned key. The
+   computer stores the new boxes beside the old ones.
+
+Step 3 is the point of the design. A compromised computer is exactly the party
+that would name its own key as "the new phone" and collect the whole vault.
+It cannot, because nothing the computer sends can change what is on the new
+phone's screen. The computer never sees an item key; it carries boxes it
+cannot open in both directions.
+
+Transfer messages are a separate signed type from login approvals, with a
+required `kind` field, so one can never be mistaken for the other.
+
+Removing a phone (`agent-auth devices --remove`) stops its approvals being
+accepted. It does not un-share what that phone could already unlock; if a
+phone is lost or stolen, change the passwords it had access to.
 
 ### The authentication methods
 
@@ -304,7 +385,8 @@ sites you sign in to is itself sensitive.
 | Vault with phone-held keys, `agent-auth vault add/list/remove` | Implemented; tested in both languages and by a real login from the encrypted file |
 | Daemon token, Host check, memory hardening | Implemented, tested (memory hardening is Linux only) |
 | Mobile app | Screens and logic written, type-checks, pure logic unit-tested; **not yet run on a device** |
-| Vault sync between machines, moving keys to a new phone | Not started; the file format is ready for it |
+| Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
+| Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
 | `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation | Stubs or not started |
 
 ## Prior art, and what was taken from each
@@ -322,8 +404,8 @@ sites you sign in to is itself sensitive.
 
 ## Next, in the order I would do it
 
-1. Vault sync between your machines over Tailscale, and moving keys to a new phone.
-2. Run the app on a device; add the EAS project id so push tokens are issued.
+1. Run the app on a device and sync across your real tailnet; add the EAS project id so push tokens are issued.
+2. Per-phone push targets on the relay (today the last phone paired gets the push; others must open the app).
 3. Hardware-backed phone keys (Secure Enclave / StrongBox), then metadata encryption.
 4. Level 2 isolation packaging.
 5. Per-site recipes for detection, starting with the sites you use.

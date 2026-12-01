@@ -1,0 +1,139 @@
+{
+  "$defs": {
+    "NewDevice": {
+      "additionalProperties": false,
+      "properties": {
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "enc_public_key": {
+          "title": "Enc Public Key",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "name",
+        "enc_public_key"
+      ],
+      "title": "NewDevice",
+      "type": "object"
+    },
+    "TransferItem": {
+      "additionalProperties": false,
+      "description": "One vault key as the existing phone holds it, with the labels needed to open it.",
+      "properties": {
+        "account": {
+          "title": "Account",
+          "type": "string"
+        },
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "origin",
+        "account",
+        "epk",
+        "ct"
+      ],
+      "title": "TransferItem",
+      "type": "object"
+    },
+    "TransferRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "broker_id": {
+          "title": "Broker Id",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "integer"
+        },
+        "device_id": {
+          "description": "The phone being asked: one that already holds the keys.",
+          "title": "Device Id",
+          "type": "string"
+        },
+        "expires_at": {
+          "title": "Expires At",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/TransferItem"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "kind": {
+          "const": "key_transfer",
+          "title": "Kind",
+          "type": "string"
+        },
+        "new_device": {
+          "$ref": "#/$defs/NewDevice",
+          "description": "Who the broker says should receive them. The phone checks this itself."
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "broker_id",
+        "created_at",
+        "expires_at",
+        "device_id",
+        "new_device",
+        "items"
+      ],
+      "title": "TransferRequest",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/TransferRequest"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request",
+    "sig"
+  ],
+  "title": "SignedTransferRequest",
+  "type": "object"
+}

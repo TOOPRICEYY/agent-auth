@@ -24,7 +24,12 @@ from agent_auth.approvals.models import (
     ApprovalRequest,
     Method,
     SignedDecision,
+    NewDevice,
     SignedRequest,
+    SignedTransferDecision,
+    SignedTransferRequest,
+    TransferItem,
+    TransferRequest,
     WrappedKey,
 )
 
@@ -42,6 +47,7 @@ def _fixed(first: int) -> tuple[bytes, ec.EllipticCurvePrivateKey]:
 # item key. All public test values, so both languages can check every step.
 DEVICE_ENC_RAW, DEVICE_ENC = _fixed(101)
 REPLY_RAW, REPLY = _fixed(151)
+NEW_DEVICE_RAW, NEW_DEVICE = _fixed(61)  # a second phone's encryption key
 _, EPHEMERAL = _fixed(201)
 ITEM_KEY = bytes(range(32, 64))
 ORIGIN = "https://github.com"
@@ -49,7 +55,7 @@ ACCOUNT = "work – “Gabriel”"  # non-ASCII on purpose
 
 
 def main() -> None:
-    for model in (SignedRequest, SignedDecision):
+    for model in (SignedRequest, SignedDecision, SignedTransferRequest, SignedTransferDecision):
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n")
 
@@ -87,6 +93,24 @@ def main() -> None:
         "enc_public_key": signing.public_key_b64u(DEVICE_ENC),
     }
     secret = "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0"
+    new_device = NewDevice(device_id="dev_new", name="New phone", enc_public_key=signing.public_key_b64u(NEW_DEVICE))
+    transfer = TransferRequest(
+        kind="key_transfer",
+        id="xfer_test_0001",
+        broker_id="brk_test",
+        created_at=1_800_000_000,
+        expires_at=1_800_000_300,
+        device_id="dev_test",
+        new_device=new_device,
+        items=[TransferItem(item="itm_test", origin=ORIGIN, account=ACCOUNT, epk=wrapped.epk, ct=wrapped.ct)],
+    ).model_dump(mode="json")
+    card = {
+        "v": 1,
+        "device_id": "dev_new",
+        "name": "New phone",
+        "public_key": "BPUBLICKEY",
+        "enc_public_key": new_device.enc_public_key,
+    }
     vector = {
         "note": "Every key in this file is a fixed, public test value. Never use them for anything.",
         "broker_public_key": signing.public_key_b64u(TEST_KEY),
@@ -97,6 +121,12 @@ def main() -> None:
         "device_enc_secret": b64u_encode(DEVICE_ENC_RAW),
         "reply_secret": b64u_encode(REPLY_RAW),
         "item_key": b64u_encode(ITEM_KEY),
+        "transfer": {
+            "request": transfer,
+            "sig": signing.sign(TEST_KEY, transfer),
+            "new_device_secret": b64u_encode(NEW_DEVICE_RAW),
+            "new_device_card": "agentauth://device#" + b64u_encode(json.dumps(card, separators=(",", ":")).encode()),
+        },
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
     }
     (HERE / "testvectors" / "broker-v1.json").write_text(json.dumps(vector, indent=2, ensure_ascii=False) + "\n")

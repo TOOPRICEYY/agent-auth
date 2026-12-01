@@ -1,31 +1,65 @@
-import { router } from "expo-router";
-import { useEffect, useState } from "react";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Link, router, useFocusEffect } from "expo-router";
+import { useCallback, useState } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { SoftwareDeviceKey } from "@/crypto/deviceKey";
-import { type Pairing, clearPairing, loadPairing } from "@/storage/pairingStore";
+import { deviceCard, destroyIdentity, loadIdentity } from "@/storage/identity";
+import { type Pairing, clearPairings, loadPairings, removePairing } from "@/storage/pairingStore";
+import { deviceCardUri } from "@/transfer/transfer";
+import { QrCode } from "@/ui/QrCode";
 import { useTheme } from "@/ui/theme";
 
 export default function SettingsScreen() {
   const theme = useTheme();
-  const [pairing, setPairing] = useState<Pairing | null>(null);
+  const [pairings, setPairings] = useState<Pairing[]>([]);
+  const [me, setMe] = useState<{ name: string; deviceId: string; code: string } | null>(null);
+  const [showCode, setShowCode] = useState(false);
 
-  useEffect(() => {
-    void loadPairing().then(setPairing);
+  const load = useCallback(async () => {
+    setPairings(await loadPairings());
+    const identity = await loadIdentity();
+    setMe(
+      identity
+        ? { name: identity.name, deviceId: identity.deviceId, code: deviceCardUri(await deviceCard(identity)) }
+        : null,
+    );
   }, []);
 
-  function unpair() {
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  function unpair(pairing: Pairing) {
     Alert.alert(
-      "Unpair this phone?",
-      "This phone will stop receiving requests. Also run “agent-auth devices --remove” on the computer so it stops trusting this phone's key.",
+      "Unpair this computer?",
+      "This phone will stop receiving its requests. Also run “agent-auth devices --remove” there so it stops trusting this phone.",
       [
         { text: "Cancel", style: "cancel" },
         {
           text: "Unpair",
           style: "destructive",
           onPress: async () => {
-            await (await SoftwareDeviceKey.load())?.destroy();
-            await clearPairing();
+            await removePairing(pairing.brokerId);
+            await load();
+          },
+        },
+      ],
+    );
+  }
+
+  function reset() {
+    Alert.alert(
+      "Erase this phone's keys?",
+      "Saved logins that only this phone can unlock will be lost for good. If you have another phone, add it as an approver first.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Erase",
+          style: "destructive",
+          onPress: async () => {
+            await clearPairings();
+            await destroyIdentity();
             router.replace("/");
           },
         },
@@ -33,40 +67,66 @@ export default function SettingsScreen() {
     );
   }
 
-  const rows: [string, string][] = pairing
-    ? [
-        ["Computer", pairing.brokerId],
-        ["This phone", `${pairing.deviceName} (${pairing.deviceId})`],
-        ["Relay", pairing.relay],
-        ["Paired", new Date(pairing.pairedAt * 1000).toLocaleDateString()],
-      ]
-    : [];
-
   return (
-    <View style={styles.screen}>
-      {rows.map(([label, value]) => (
-        <View key={label} style={[styles.row, { borderColor: theme.border }]}>
-          <Text style={{ color: theme.muted }}>{label}</Text>
-          <Text style={[styles.value, { color: theme.text }]} selectable>
-            {value}
-          </Text>
+    <ScrollView contentContainerStyle={styles.screen}>
+      <Text style={[styles.heading, { color: theme.muted }]}>Computers</Text>
+      {pairings.length === 0 ? <Text style={{ color: theme.muted }}>None paired.</Text> : null}
+      {pairings.map((p) => (
+        <View key={p.brokerId} style={[styles.row, { borderColor: theme.border }]}>
+          <View style={styles.grow}>
+            <Text style={[styles.value, { color: theme.text }]} selectable>
+              {p.brokerId}
+            </Text>
+            <Text style={{ color: theme.muted }}>
+              {p.relay} · since {new Date(p.pairedAt * 1000).toLocaleDateString()}
+            </Text>
+          </View>
+          <Pressable onPress={() => unpair(p)} hitSlop={12}>
+            <Text style={{ color: theme.deny }}>Unpair</Text>
+          </Pressable>
         </View>
       ))}
-      {pairing ? (
-        <Pressable onPress={unpair} style={[styles.button, { borderColor: theme.deny }]}>
-          <Text style={[styles.buttonText, { color: theme.deny }]}>Unpair</Text>
+      <Link href="/pair" asChild>
+        <Pressable style={[styles.button, { borderColor: theme.accent }]}>
+          <Text style={[styles.buttonText, { color: theme.accent }]}>Pair another computer</Text>
         </Pressable>
-      ) : (
-        <Text style={{ color: theme.muted }}>Not paired.</Text>
-      )}
-    </View>
+      </Link>
+
+      {me ? (
+        <>
+          <Text style={[styles.heading, { color: theme.muted }]}>This phone</Text>
+          <Text style={[styles.value, { color: theme.text }]} selectable>
+            {me.name} ({me.deviceId})
+          </Text>
+          <Pressable onPress={() => setShowCode((v) => !v)} style={[styles.button, { borderColor: theme.accent }]}>
+            <Text style={[styles.buttonText, { color: theme.accent }]}>
+              {showCode ? "Hide this phone's code" : "Show this phone's code"}
+            </Text>
+          </Pressable>
+          {showCode ? (
+            <>
+              <QrCode value={me.code} size={280} />
+              <Text style={{ color: theme.muted }}>
+                To let this phone unlock logins saved before it was paired, scan this with a phone that already can. It
+                holds only public keys, so it is safe to show.
+              </Text>
+            </>
+          ) : null}
+          <Pressable onPress={reset} style={[styles.button, { borderColor: theme.deny }]}>
+            <Text style={[styles.buttonText, { color: theme.deny }]}>Erase this phone's keys</Text>
+          </Pressable>
+        </>
+      ) : null}
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, padding: 20, gap: 4 },
-  row: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, gap: 2 },
+  screen: { padding: 20, gap: 10 },
+  heading: { fontSize: 13, textTransform: "uppercase", letterSpacing: 0.5, marginTop: 12 },
+  row: { flexDirection: "row", alignItems: "center", paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  grow: { flex: 1, gap: 2 },
   value: { fontSize: 16 },
-  button: { marginTop: 24, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, alignItems: "center" },
+  button: { marginTop: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, alignItems: "center" },
   buttonText: { fontSize: 16, fontWeight: "600" },
 });

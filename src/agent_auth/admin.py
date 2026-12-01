@@ -103,6 +103,72 @@ def devices(remove: str | None = None) -> int:
     return 0
 
 
+def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = None) -> int:
+    """Ask a phone that holds the vault keys to re-seal them for a newly paired phone."""
+    import asyncio
+
+    from agent_auth.approvals import transfer
+    from agent_auth.approvals.channels.relay import RelayChannel
+    from agent_auth.approvals.models import TRANSFER_TTL_S, SignedTransferDecision
+    from agent_auth.vault.local import LocalVault
+
+    home = ensure_home()
+    registry = DeviceRegistry(home / "devices.json")
+    new = registry.get(new_id)
+    if new is None or not new.enc_public_key:
+        print(f"{new_id} is not a paired phone. Pair it first with `agent-auth pair`.")
+        return 1
+    vault = LocalVault(home / "vault.json", registry)
+    holders = [d for d in registry.list() if d.device_id != new_id and (via is None or d.device_id == via)]
+    holder, items = None, []
+    for candidate in holders:  # the phone that can hand over the most
+        found = vault.missing_for(new_id, candidate.device_id)
+        if len(found) > len(items):
+            holder, items = candidate, found
+    if holder is None:
+        print(f"Nothing to do: {new.name} can already unlock everything another paired phone can.")
+        return 0
+    relay = state.load_relay_config(home)
+    if not relay:
+        print("No relay is configured. Run `agent-auth pair` first.")
+        return 1
+
+    broker_id, key = state.load_identity(home)
+    log = AuditLog(home / "audit.jsonl")
+    channel = RelayChannel(relay["base_url"], relay["mailbox_id"], relay["broker_token"])
+
+    async def run() -> int:
+        total = 0
+        for start in range(0, len(items), transfer.MAX_ITEMS):
+            signed = transfer.build_request(
+                broker_id=broker_id, key=key, holder=holder, new=new, items=items[start : start + transfer.MAX_ITEMS]
+            )
+            await channel.deliver(signed)
+            print(f"Open agent-auth on {holder.name}, then scan the code shown on {new.name} (Settings, This phone's code).")
+            try:
+                answer = await channel.wait(signed.request.id, timeout_s or TRANSFER_TTL_S, SignedTransferDecision)
+            finally:
+                await channel.cancel(signed.request.id)
+            if answer is None:
+                raise transfer.TransferRejected("no answer before the request expired")
+            total += vault.add_keys(new.device_id, transfer.accept(signed, answer, registry))
+        return total
+
+    try:
+        total = asyncio.run(run())
+    except transfer.TransferDenied as e:
+        log.append("vault.transfer_denied", to=new.device_id, via=holder.device_id)
+        print(e)
+        return 1
+    except (transfer.TransferRejected, httpx.HTTPError) as e:
+        print(f"Transfer failed: {e}")
+        return 1
+    log.append("vault.keys_transferred", to=new.device_id, via=holder.device_id, items=total)
+    print(f"{new.name} can now unlock {total} more item(s).")
+    _sync(home)
+    return 0
+
+
 def audit(verify: bool = False, n: int = 20) -> int:
     log = AuditLog(ensure_home() / "audit.jsonl")
     if verify:
@@ -124,6 +190,12 @@ def _vault(home):
     from agent_auth.vault.local import LocalVault
 
     return LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"))
+
+
+def _sync(home) -> None:
+    from agent_auth.sync.admin import sync_quietly
+
+    sync_quietly(home)
 
 
 def parse_totp(text: str):
@@ -204,6 +276,7 @@ def vault_add(url: str, label: str, username: str | None, want_password: bool, w
         print(e)
         return 2
     AuditLog(home / "audit.jsonl").append("vault.added", origin=origin, account=label, kinds=stored)
+    _sync(home)
     print(f"Stored {' and '.join(stored)} for {origin} [{label}]. Only your phone can unlock it.")
     return 0
 
@@ -226,5 +299,6 @@ def vault_remove(url: str, label: str, kind: str | None) -> int:
     n = _vault(home).remove(origin, label, kind)
     if n:
         AuditLog(home / "audit.jsonl").append("vault.removed", origin=origin, account=label, count=n)
+        _sync(home)
     print(f"Removed {n} item(s) for {origin} [{label}].")
     return 0 if n else 1

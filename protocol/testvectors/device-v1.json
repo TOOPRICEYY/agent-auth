@@ -19,5 +19,24 @@
     ],
     "otp": null
   },
-  "sig": "VDr_Mp489ArfOKpTX2oH9tnCTfJwQPMVTL8hWGr8WZlf-Pnh1upRp6r8Yqw2tvqSApZeLIqwqmOJU4RvTUZyYQ"
+  "sig": "VDr_Mp489ArfOKpTX2oH9tnCTfJwQPMVTL8hWGr8WZlf-Pnh1upRp6r8Yqw2tvqSApZeLIqwqmOJU4RvTUZyYQ",
+  "transfer": {
+    "decision": {
+      "v": 1,
+      "kind": "key_transfer",
+      "request_id": "xfer_test_0001",
+      "request_hash": "zSzEoeSMOkXfFUWsy1pDVexXbzVSH58Zazdzb494di4",
+      "verdict": "approve",
+      "device_id": "dev_test",
+      "decided_at": 1800000010,
+      "keys": [
+        {
+          "item": "itm_test",
+          "epk": "BKKOONyrFom5wvQTFBk5QW_qncyOatdqihNCK7TBHm4yaVsaDRQAM-fg6qVjT7Xm02vu3LxnrT7rWot_R3pZv9o",
+          "ct": "JygpKissLS4vMDEyH7y3bpZ8JHG7TV8Sh9VY5W2G1rj8Fnrvat8QfSHxcWeTivs6a-NlioD79Q00kTOx"
+        }
+      ]
+    },
+    "sig": "YOW0ibsCRaoL1ZlPbcYodCV11TLyADSx0FytdWkT4hEo1i_JmTeWdGUuE80LJAPqSPFh_PVl1GC2sVtQ9O5A6Q"
+  }
 }

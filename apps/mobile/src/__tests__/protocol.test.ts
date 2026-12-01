@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { classify } from "../approvals/classify";
 import { type Releaser, buildDecision, checkRequest, grantChoices, signDecision } from "../approvals/decide";
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
 import { OpenError, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
@@ -8,7 +9,16 @@ import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalString, sha256B64u } from "../protocol/canonical";
-import type { SignedRequest } from "../protocol/types";
+import type { SignedRequest, SignedTransferRequest } from "../protocol/types";
+import {
+  TransferMismatch,
+  buildTransferDecision,
+  cardMatches,
+  checkTransfer,
+  deviceCardUri,
+  parseDeviceCard,
+  transferSummary,
+} from "../transfer/transfer";
 
 const VECTORS = new URL("../../../../protocol/testvectors/", import.meta.url);
 const broker = JSON.parse(readFileSync(new URL("broker-v1.json", VECTORS), "utf8"));
@@ -46,7 +56,14 @@ describe("interop with the Python broker", () => {
     const choice = { verdict: "approve", scope: "timed", ttlS: 900 } as const;
     const decision = buildDecision(broker.request, "dev_test", choice, LIVE, releaser());
     const out = await signDecision(decision, async (obj) => signObject(DEVICE_SK, obj));
-    const vector = { note: "Signed with a fixed test key.", device_public_key: publicKeyOf(DEVICE_SK), ...out };
+    // The same phone answering the key transfer in the broker vector.
+    const built = buildTransferDecision(transfer.request, "dev_test", "approve", LIVE, newPhone, releaser());
+    const vector = {
+      note: "Signed with a fixed test key.",
+      device_public_key: publicKeyOf(DEVICE_SK),
+      ...out,
+      transfer: { decision: built.decision, sig: signObject(DEVICE_SK, built.decision) },
+    };
     const file = new URL("device-v1.json", VECTORS);
     if (process.env.GEN_VECTORS === "1" || !existsSync(file)) {
       writeFileSync(file, `${JSON.stringify(vector, null, 2)}\n`);
@@ -103,6 +120,82 @@ describe("sealed boxes", () => {
   it("round-trips its own boxes", () => {
     const box = seal(publicKeyOf(DEVICE_ENC_SK), utf8("hello"), utf8("ctx"), counter());
     expect(new TextDecoder().decode(openBox(DEVICE_ENC_SK, box, utf8("ctx")))).toBe("hello");
+  });
+});
+
+const transfer: SignedTransferRequest = { request: broker.transfer.request, sig: broker.transfer.sig };
+const newPhone = parseDeviceCard(broker.transfer.new_device_card);
+const NEW_PHONE_SK = b64uDecode(broker.transfer.new_device_secret);
+
+describe("key transfer to a second phone", () => {
+  it("accepts a transfer the broker signed, addressed to this phone", () => {
+    expect(checkTransfer(transfer, brokerKey, "dev_test", LIVE)).toBeNull();
+    expect(checkTransfer(transfer, brokerKey, "dev_new", LIVE)).toBe("not_for_me");
+    expect(checkTransfer(transfer, brokerKey, "dev_test", transfer.request.expires_at)).toBe("expired");
+    const edited = { request: { ...transfer.request, new_device: { ...transfer.request.new_device, name: "x" } }, sig: transfer.sig };
+    expect(checkTransfer(edited, brokerKey, "dev_test", LIVE)).toBe("bad_signature");
+  });
+
+  it("re-seals each key so the new phone, and only it, can open them", () => {
+    const { decision, skipped } = buildTransferDecision(transfer.request, "dev_test", "approve", LIVE, newPhone, releaser());
+    expect(skipped).toBe(0);
+    expect(decision.keys.map((k) => k.item)).toEqual(["itm_test"]);
+    const info = vaultKeyInfo(broker.request.origin, broker.request.account, "itm_test");
+    expect(b64uEncode(openBox(NEW_PHONE_SK, decision.keys[0], info))).toBe(broker.item_key);
+    expect(() => openBox(REPLY_SK, decision.keys[0], info)).toThrow(OpenError);
+  });
+
+  it("shares nothing when the scanned phone is not the one the computer named", () => {
+    // The attack this exists for: a compromised computer names its own key as "the new phone".
+    const attackerKey = publicKeyOf(REPLY_SK);
+    const lying = { ...transfer.request, new_device: { ...transfer.request.new_device, enc_public_key: attackerKey } };
+    expect(cardMatches(lying, newPhone)).toBe(false);
+    expect(() => buildTransferDecision(lying, "dev_test", "approve", LIVE, newPhone, releaser())).toThrow(TransferMismatch);
+    // Same device id with a different key, and the reverse, are both mismatches.
+    expect(cardMatches(transfer.request, { ...newPhone, enc_public_key: attackerKey })).toBe(false);
+    expect(cardMatches(transfer.request, { ...newPhone, device_id: "dev_other" })).toBe(false);
+  });
+
+  it("cannot be approved without a scan, and a deny carries no keys", () => {
+    expect(() => buildTransferDecision(transfer.request, "dev_test", "approve", LIVE)).toThrow();
+    const { decision } = buildTransferDecision(transfer.request, "dev_test", "deny", LIVE);
+    expect(decision).toMatchObject({ kind: "key_transfer", verdict: "deny", keys: [] });
+  });
+
+  it("leaves out items whose labels were changed, and shares the rest", () => {
+    const relabelled = { ...transfer.request.items[0], item: "itm_two", origin: "https://bank.example" };
+    const request = { ...transfer.request, items: [...transfer.request.items, relabelled] };
+    const { decision, skipped } = buildTransferDecision(request, "dev_test", "approve", LIVE, newPhone, releaser());
+    expect(skipped).toBe(1);
+    expect(decision.keys.map((k) => k.item)).toEqual(["itm_test"]);
+    expect(transferSummary(request)).toEqual({ items: 2, sites: ["https://bank.example", "https://github.com"] });
+  });
+
+  it("round-trips a device card and rejects other codes", () => {
+    expect(parseDeviceCard(deviceCardUri(newPhone))).toEqual(newPhone);
+    expect(() => parseDeviceCard("agentauth://pair#abc")).toThrow();
+    expect(() => parseDeviceCard("agentauth://device#!!!")).toThrow();
+    expect(() => parseDeviceCard(`agentauth://device#${b64uEncode(utf8(JSON.stringify({ v: 1, device_id: "d" })))}`)).toThrow();
+  });
+});
+
+describe("sorting what the relay hands over", () => {
+  it("tells sign-in requests from transfers and never mixes them", () => {
+    expect(classify(signed, brokerKey, "dev_test", LIVE).kind).toBe("approval");
+    expect(classify(transfer, brokerKey, "dev_test", LIVE).kind).toBe("transfer");
+    // A validly signed transfer is still not a sign-in request, and the reverse.
+    expect(checkRequest(transfer as unknown as SignedRequest, brokerKey, LIVE)).toBe("bad_version");
+    expect(checkTransfer(signed as unknown as SignedTransferRequest, brokerKey, "dev_test", LIVE)).toBe("bad_version");
+  });
+
+  it("ignores what is expired or for another phone, and drops what fails checks", () => {
+    expect(classify(transfer, brokerKey, "dev_new", LIVE).kind).toBe("ignore");
+    expect(classify(signed, brokerKey, "dev_test", broker.request.expires_at).kind).toBe("ignore");
+    const other = { ...brokerKey, publicKey: publicKeyOf(DEVICE_SK) };
+    expect(classify(signed, other, "dev_test", LIVE).kind).toBe("dropped"); // another computer's key
+    for (const junk of [null, 5, {}, { request: 1 }, { request: { v: 1, x: 1.5 }, sig: "AA" }, { request: {}, sig: 3 }]) {
+      expect(classify(junk, brokerKey, "dev_test", LIVE).kind).toBe("dropped");
+    }
   });
 });
 

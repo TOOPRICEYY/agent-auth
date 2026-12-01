@@ -203,6 +203,10 @@ async def _startup():
     ensure_home()
     harden_process()
     pw = await async_playwright().start()
+    # Sync runs as its own process (see agent_auth/sync/server.py for why).
+    from agent_auth.sync.admin import start_if_linked
+
+    asyncio.get_running_loop().run_in_executor(None, start_if_linked, ensure_home())
 
 
 @app.on_event("shutdown")
