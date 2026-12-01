@@ -1,6 +1,13 @@
 import type { PairingDevice } from "@/pairing/offer";
 import type { PendingEnvelope, SignedDecision, SignedFillDecision, SignedSessionDecision, SignedTransferDecision } from "@/protocol/types";
 
+/** The relay answered, and the answer was no. Unlike a dropped connection, this means it did not take the message. */
+export class RelayRefused extends Error {
+  constructor(readonly status: number) {
+    super(`relay answered ${status}`);
+  }
+}
+
 /** The phone's side of the relay API (services/relay/README.md). */
 export class RelayClient {
   constructor(
@@ -15,7 +22,7 @@ export class RelayClient {
       headers: { Authorization: `Bearer ${this.deviceToken}`, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`relay answered ${response.status}`);
+    if (!response.ok) throw new RelayRefused(response.status);
     return response;
   }
 

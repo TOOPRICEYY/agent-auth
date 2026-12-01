@@ -38,7 +38,7 @@
   },
   "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"keys\":[{\"ct\":\"AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo\",\"device_id\":\"dev_test\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"},{\"ct\":\"AAAA\",\"device_id\":\"dev_other\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"}],\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"reply_key\":\"BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE\",\"v\":1,\"wants_otp\":false}",
   "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
-  "sig": "SnzIkArYQUnoFvuk2THsUKtb96RnMcGC2MDvCmibM2pJ-q_bwHrCJvDX5VjnNdvx00TmlMVqafkCK6QY-W_uZg",
+  "sig": "qn94VbRt_-5fQhKaPFAXufth_KRY-RCMzcRdjz4LEVEBlIxKEol9au1vxTwJc-ohsck-fZ66P2HIGIvPV1Lqbw",
   "device_enc_secret": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
   "reply_secret": "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tbY",
   "item_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
@@ -66,7 +66,7 @@
         }
       ]
     },
-    "sig": "Cz-XRoO4k6n3ICsuZAELcxkIy7cwKwFxbvtlpGw3jx4lN_LHdvSioV3zMsEaVDgS-GxZ3n5sH83V8TBCmRGLVg",
+    "sig": "RSDJ_4Ah3FiiHocr5w6-IYoZQ6M3vsfKq6KYQGZr0MJmOVL4alsTU9ZWndI_JvWSPWkb52uMQ8qHr2Tz3aTmXQ",
     "new_device_secret": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
     "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMifQ"
   },
@@ -107,7 +107,7 @@
       "reason": "",
       "tab_title": ""
     },
-    "sig": "F5mruOZ7uesQqHsPo0NsOrM2R5l3TPUIxqDlC36EqGN0N8y6cV09TIBdxAeBaaISu5N9WE7p4ZamvBrWdBSvKw",
+    "sig": "-Ln5coPLNiKZY2QnvD8l7RosiMIMbsGVp4-Ib7rJdzgyVbf1I-1DbhC0J89gQNA_1pQHn5HqISHo_NGmZGp57A",
     "browser_secret": "HyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4",
     "browser_card": "agentauth://browser#eyJ2IjoxLCJuYW1lIjoiQ2hyb21lIiwiZW5jX3B1YmxpY19rZXkiOiJCRDFhUzVkcVBzT1lvOG1JTHNyVi1LcldINVhaRHpvZlhXaXJ4Z1NGMXJYZTU3aWJoVnFPeDh1WnNhZk5kdFFyNjJldTVjcWx1dkhhbDIzVmo2dUhRSkUiLCJwaW4iOiJXbHRjWFY1ZllHRmlZMlJsWm1kb2FXcHJiRzF1YjNCeGNuTjBkWFozZUhrIn0",
     "items": [
@@ -157,7 +157,7 @@
       "reason": "Signing in to read your invoices.",
       "tab_title": "Sign in – Example"
     },
-    "agent_sig": "1cdEzFDJVwcFAYiEqQBTiC8Vu3CyG1qUEgH3NC0wToLlzR2C7NutIhWAjJrKRg2rppfRBKneeI79WnV0jgoXdA"
+    "agent_sig": "tF_t0O-zMMsYn5BdEshGQZRWuzreXv9pYmt9r2J3euTCsSF-86VtAloPrwFE9a4ANZEP67gVYAJ3inbxAXhvSg"
   },
   "session": {
     "request": {
@@ -198,7 +198,7 @@
       "reason": "Signing in to read your invoices.",
       "tab_title": "Sign in – Example"
     },
-    "sig": "fjZ43vVrYBZ3IlgexKTIiBChdVoLXsanQg_1L_4H_BYPaIl19nulOwdMjmsfiLmWTZxTCwswomBFpuqCQPQmBA",
+    "sig": "3Hc8f7yQokJQqKqQmBMhHnaugZMzjpdo-V5MJgnQ4ImlMWrpGPW5s3vkeyNAFWB9W-jt3M-slgUwzZ4x2vFzDg",
     "box": {
       "epk": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
       "ct": "KCkqKywtLi8wMTIzNhadUsguWG6j7HyJZ7RqeyPy2E4g6-kZ6p9LhiUaY6iUJSTW9BOk0HtNzaULbdjjDGmVIk4gyeTtO0ltpXEAjDl4AgzKNKABYz1MRvA8DZzjGOQzH2YZdtmYS3Jh6-nGCotMSiK_4kaiA8A7kFTldxC_HPaUHeOHqU25AuFJbgVoTxOUoOyty3I3VJjIOLF5-sLlIoo2T2FIFymYB7EaBzmbIxQq4zhTmWwZ1vSmBglGyT6BWVk6VHD_ZcMgb56vonW5KZTL-V6BFZPI6C6XvCgP15IUFL9ZMX6KavDCe1HR_6cGCF5rhNZe9eAU6YSyxpKGk6Q0P4zIedd5mal6zdDk7efqUN0cYR8zj8hHxewiF4ArVOPoKmnSyzrrS1aQlmXIPnm1IW9YNlBBCWh-XrMMonMyiJJSRXOuSEqV58uG7BWz4X1uY7BBW9QWhhgI8D_R1wdZm5Wxz76yF_mvA0GwyUpOkyHuIsVpzg"
@@ -242,5 +242,393 @@
       "machine_id": ""
     },
     "proof": "BpNk8XI8RVqAMdRlEwacnMpp_2AcG-_vBJTdbiMJTRc"
+  },
+  "webauthn": {
+    "note": "passkey_secret is a fixed, public test key standing in for one held in a Secure Enclave.",
+    "passkey_secret": "CwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSo",
+    "passkey_public_key": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
+    "credential_id": "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc",
+    "stored": {
+      "credential_id": "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc",
+      "rp_id": "github.com",
+      "origin": "https://github.com"
+    },
+    "get": {
+      "request": {
+        "v": 1,
+        "id": "req_wa_get",
+        "broker_id": "brk_test",
+        "created_at": 1800000000,
+        "expires_at": 1800000120,
+        "origin": "https://github.com",
+        "account": "work – “Gabriel”",
+        "methods": [
+          "passkey"
+        ],
+        "agent": {
+          "client": "claude-code",
+          "session": "demo"
+        },
+        "reason": "",
+        "max_ttl_s": 0,
+        "wants_otp": false,
+        "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+        "keys": [],
+        "webauthn": {
+          "op": "get",
+          "device_id": "dev_test",
+          "rp_id": "github.com",
+          "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+          "credential_ids": [
+            "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+          ],
+          "user_name": ""
+        }
+      },
+      "sig": "zYFARU1xbv-PE6w0GXPofxr010xRW33zboRBCV8m2PK5NmcOKXe_WkfXT-hMuYVRFXIvq2YPnXkeDi12G1fREQ",
+      "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAA",
+      "message": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAG12dZSC0alA1wVAFLEEKztE_LAtNhp149Z0XKnJmlf1"
+    },
+    "create": {
+      "request": {
+        "v": 1,
+        "id": "req_wa_create",
+        "broker_id": "brk_test",
+        "created_at": 1800000000,
+        "expires_at": 1800000120,
+        "origin": "https://github.com",
+        "account": "work – “Gabriel”",
+        "methods": [
+          "passkey"
+        ],
+        "agent": {
+          "client": "claude-code",
+          "session": "demo"
+        },
+        "reason": "",
+        "max_ttl_s": 0,
+        "wants_otp": false,
+        "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+        "keys": [],
+        "webauthn": {
+          "op": "create",
+          "device_id": "dev_test",
+          "rp_id": "github.com",
+          "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+          "credential_ids": [],
+          "user_name": "gabriel"
+        }
+      },
+      "sig": "SqUu5FwUZu2pjZIqihg3Tg_SGWzO9YU2GoMK5NJtvdyYVgbYJplqw89nC4SGLWCTPCl0-S0QemgVM9qGsYHuSw",
+      "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIMjJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebnpQECAyYgASFYIDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDIlggAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4"
+    },
+    "refuse": {
+      "origin_differs": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "github.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbS5ldmlsLmV4YW1wbGUiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "tmIOvJWlHhTDI_09kmy3lFpxIy_T5nwnSg2nORhfj6W15xDa8O1kLSCFo0GcPYzUYB3LYTM4cOrYbxpuryEZ2A"
+      },
+      "wrong_type": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "github.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "vuTbA9sFip5UdSYCrp1tnhR2IhTldoGqUtTKNR_9OI_dAoWVlhDS4UxR-55ZuMfg4UBSfIOO6w7C9YNY7Gu6Og"
+      },
+      "cross_origin": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "github.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjp0cnVlfQ",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "OCR6GolxIFlmz8E5RgBZc2anPycu_D119BV7SYJKtbyfJMNAYdFcOrvyEWIKMVW2dCXfn9nlKhhbgaZBCOzjmg"
+      },
+      "rp_id_foreign": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "evil.example",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "xLaW1kQ4uAECDE9a2BqbIvqqZ96Q7G0h9Ck33e7e4qwHgYP0FPaTd1XxnSKa7X3ssbhCxnkqlzsj0ytCTKHZhw"
+      },
+      "rp_id_suffix_trick": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "hub.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "OwctK6-rsWIENA5KUGKmOOehv9m03MDa9Nj3CK7eXBqqCUbiwgPUB9lnCQGj_KKydFChfWGA-Umuxajc2ebYkw"
+      },
+      "other_device": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_other",
+            "rp_id": "github.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "J_LILtJck6UI_RWYkwc7qBb5n6ZfsvomiWP-Ip1_r2MEzGL1HAYynM4bX9DBFBKQUfAtEe_lyOtdbapXxcG7cw"
+      },
+      "not_held": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "github.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "credential_ids": [
+              "AAAAAAAAAAAAAAAAAAAAAA"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "KLGTR3wI82uhrJjbDFtUGlfqCFnC5W33GGcgGjfioAt-eMykSR4wg6Ds3YRfXPbe1mK27geeRzrNfUzk7F5yEQ"
+      },
+      "insecure_origin": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "http://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "github.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EeEFSRWhNVUZSWVhHQmthR3h3ZEhoOCIsIm9yaWdpbiI6Imh0dHA6Ly9naXRodWIuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "GSEMp2UpHZWNYJ3UUcik3OsEDETDBVWX3a8Uaah9Ylfnh6vMC-2ZmjJBNXFEYfSvLEyS6Br3PJs5Q9YcKkgH7A"
+      },
+      "short_challenge": {
+        "request": {
+          "v": 1,
+          "id": "req_wa_get",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "passkey"
+          ],
+          "agent": {
+            "client": "claude-code",
+            "session": "demo"
+          },
+          "reason": "",
+          "max_ttl_s": 0,
+          "wants_otp": false,
+          "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+          "keys": [],
+          "webauthn": {
+            "op": "get",
+            "device_id": "dev_test",
+            "rp_id": "github.com",
+            "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFBQSIsIm9yaWdpbiI6Imh0dHBzOi8vZ2l0aHViLmNvbSIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+            "credential_ids": [
+              "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc"
+            ],
+            "user_name": ""
+          }
+        },
+        "sig": "x7_Pogm6bCh-qGYnCRu7LtWFPA9QXu6oi62pzTwr7zLw2__dM7y815N9WNYDKyTuDB68sylptAvTCNpUoc4lMA"
+      }
+    }
   }
 }

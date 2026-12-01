@@ -30,6 +30,31 @@ export interface ApprovalRequest {
   reply_key: string;
   /** Vault keys this login needs, each sealed to a paired phone. */
   keys: WrappedKey[];
+  /** Enclave mode only: a passkey ceremony this approver performs itself. Absent otherwise, never null. */
+  webauthn?: WebAuthnRequest;
+}
+
+/** A passkey ceremony for the approver holding the key. See passkeys/ceremony.ts for the checks. */
+export interface WebAuthnRequest {
+  op: "create" | "get";
+  /** The approver that holds (get) or will create (create) the key. */
+  device_id: string;
+  rp_id: string;
+  /** base64url of the exact clientDataJSON the page will receive. */
+  client_data_json: string;
+  /** get: which of that approver's keys may answer (base64url). */
+  credential_ids: string[];
+  /** create: the account name the site gave. */
+  user_name: string;
+}
+
+export interface WebAuthnResult {
+  credential_id: string;
+  authenticator_data: string;
+  /** get: DER ECDSA signature, base64url. Empty for create. */
+  signature: string;
+  /** create: the new key, uncompressed point, base64url. Empty for get. */
+  public_key: string;
 }
 
 /** A vault item's key, sealed to one phone's encryption key. */
@@ -69,6 +94,8 @@ export interface Decision {
   keys: ReleasedKey[];
   /** Always present, null when unused, to match the broker's serialisation. */
   otp: SealedText | null;
+  /** Enclave mode only. Absent (not null) otherwise, to match the broker. */
+  webauthn?: WebAuthnResult;
 }
 
 export interface SignedDecision {

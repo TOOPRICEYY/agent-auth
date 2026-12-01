@@ -5,10 +5,15 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import { buildDecision, grantChoices, type Choice } from "@/approvals/decide";
 import { fetchInbox, relayFor } from "@/approvals/inbox";
-import type { ApprovalRequest, Method } from "@/protocol/types";
+import { RelayRefused } from "@/relay/client";
+import { type CeremonyPlan, type CeremonyProblem, PROBLEM_TEXT, planCeremony } from "@/passkeys/ceremony";
+import { listPasskeys, perform } from "@/passkeys/enclave";
+import type { ApprovalRequest, Method, WebAuthnResult } from "@/protocol/types";
 import { loadIdentity } from "@/storage/identity";
 import { type Pairing, loadPairings } from "@/storage/pairingStore";
 import { type Theme, useTheme } from "@/ui/theme";
+
+import { available as enclaveAvailable, isCancelled } from "../../modules/enclave-passkeys";
 
 const METHOD_TEXT: Record<Method, string> = {
   password: "type your saved password",
@@ -20,10 +25,19 @@ const METHOD_TEXT: Record<Method, string> = {
   session: "reuse a browser session you already opened",
 };
 
+/** For a passkey request in enclave mode: what this phone would do, or why it will not. */
+type Ceremony = CeremonyPlan | CeremonyProblem | "no_enclave" | null;
+
+async function planFor(request: ApprovalRequest, deviceId: string): Promise<Ceremony> {
+  if (!request.webauthn) return null;
+  if (request.webauthn.device_id === deviceId && !enclaveAvailable()) return "no_enclave";
+  return planCeremony(request, deviceId, await listPasskeys());
+}
+
 type State =
   | { kind: "loading" }
   | { kind: "gone" }
-  | { kind: "ready"; pairing: Pairing; request: ApprovalRequest }
+  | { kind: "ready"; pairing: Pairing; request: ApprovalRequest; ceremony: Ceremony }
   | { kind: "sent"; verdict: "approve" | "deny" };
 
 export default function ApprovalScreen() {
@@ -53,7 +67,9 @@ export default function ApprovalScreen() {
         return router.replace({ pathname: "/session/[id]", params: { id } });
       }
       const match = inbox.requests.find((r) => r.signed.request.id === id);
-      setState(match ? { kind: "ready", pairing: match.pairing, request: match.signed.request } : { kind: "gone" });
+      if (!match) return setState({ kind: "gone" });
+      const ceremony = await planFor(match.signed.request, match.pairing.deviceId);
+      if (alive) setState({ kind: "ready", pairing: match.pairing, request: match.signed.request, ceremony });
     })().catch(() => alive && setState({ kind: "gone" }));
     return () => {
       alive = false;
@@ -76,24 +92,55 @@ export default function ApprovalScreen() {
     if (state.kind !== "ready") return;
     setBusy(true);
     setError(null);
+    let undo = async () => {};
     try {
       const key = (await loadIdentity())?.key;
       if (!key) throw new Error("This phone is no longer paired.");
       const { request, pairing } = state;
+      let webauthn: WebAuthnResult | undefined;
+      if (choice.verdict === "approve" && request.webauthn) {
+        // Planned again from what is stored now, not from what the screen
+        // computed earlier. The Enclave asks for Face ID itself.
+        const plan = await planFor(request, pairing.deviceId);
+        if (plan === null || typeof plan === "string") throw new Error(problemText(plan));
+        ({ result: webauthn, undo } = await perform(request, plan, pairing.brokerId));
+      }
       const prompt = choice.verdict === "approve" ? `Approve sign-in to ${request.origin}` : "Deny sign-in";
       // One biometric check covers both steps: releasing the vault keys this
       // login needs and signing the answer.
       const signed = await key.unlock(prompt, (k) => {
-        const decision = buildDecision(request, pairing.deviceId, choice, Math.floor(Date.now() / 1000), {
-          open: k.open,
-          random: Crypto.getRandomBytes,
-        });
+        const decision = buildDecision(
+          request,
+          pairing.deviceId,
+          choice,
+          Math.floor(Date.now() / 1000),
+          { open: k.open, random: Crypto.getRandomBytes },
+          webauthn,
+        );
         return { decision, sig: k.sign(decision) };
       });
-      await relayFor(state.pairing).decide(state.request.id, signed);
+      const sending = undo;
+      // From here a new key may already be on its way to the site. Delete it
+      // only if the relay plainly refused the answer: a dropped connection
+      // can come after the relay passed it on, and the site would then hold
+      // a passkey whose private key no longer exists.
+      undo = async () => {};
+      try {
+        await relayFor(state.pairing).decide(state.request.id, signed);
+      } catch (e) {
+        if (e instanceof RelayRefused && e.status >= 400 && e.status < 500) await sending().catch(() => {});
+        throw e;
+      }
       setState({ kind: "sent", verdict: choice.verdict });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not send your answer.");
+      await undo().catch(() => {});
+      setError(
+        isCancelled(e)
+          ? "Cancelled. Nothing was signed."
+          : e instanceof Error
+            ? e.message
+            : "Could not send your answer.",
+      );
     } finally {
       setBusy(false);
     }
@@ -122,8 +169,10 @@ export default function ApprovalScreen() {
     );
   }
 
-  const { request } = state;
+  const { request, ceremony } = state;
   const needsCode = request.wants_otp && !/^\d{4,10}$/.test(otp);
+  // A passkey request this phone cannot carry out can only be denied.
+  const blocked = ceremony !== null && typeof ceremony === "string";
 
   return (
     <ScrollView contentContainerStyle={styles.scroll}>
@@ -162,6 +211,26 @@ export default function ApprovalScreen() {
         ) : null}
       </View>
 
+      {request.webauthn ? (
+        <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.label, { color: theme.muted }]}>Passkey held on this phone</Text>
+          {blocked ? (
+            <Text style={[styles.body, styles.left, { color: theme.deny }]}>{problemText(ceremony)}</Text>
+          ) : ceremony && ceremony.op === "create" ? (
+            <Text style={[styles.body, styles.left, { color: theme.text }]}>
+              Create the agent&apos;s passkey for <Text style={styles.bold}>{ceremony.rpId}</Text>
+              {ceremony.userName ? ` (account ${ceremony.userName})` : ""} in this iPhone&apos;s Secure Enclave. It
+              can never be copied off this phone, and every sign-in with it will ask you here.
+            </Text>
+          ) : ceremony ? (
+            <Text style={[styles.body, styles.left, { color: theme.text }]}>
+              Sign in to <Text style={styles.bold}>{ceremony.rpId}</Text> with the agent&apos;s passkey from this
+              iPhone&apos;s Secure Enclave. The signature works for this one sign-in only.
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
       {request.wants_otp ? (
         <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text style={[styles.label, { color: theme.muted }]}>Code the site sent you</Text>
@@ -186,11 +255,11 @@ export default function ApprovalScreen() {
         theme={theme}
         color={theme.approve}
         label="Approve once"
-        disabled={busy || needsCode}
+        disabled={busy || needsCode || blocked}
         onPress={() => send({ verdict: "approve", scope: "once", otp })}
       />
       {/* A code is single-use, so a timed grant makes no sense alongside one. */}
-      {request.wants_otp
+      {request.wants_otp || request.webauthn
         ? null
         : grantChoices(request.max_ttl_s).map((c) => (
             <Button
@@ -206,6 +275,11 @@ export default function ApprovalScreen() {
       <Button theme={theme} color={theme.deny} outline label="Deny" disabled={busy} onPress={() => send({ verdict: "deny" })} />
     </ScrollView>
   );
+}
+
+function problemText(problem: CeremonyProblem | "no_enclave" | null): string {
+  if (problem === "no_enclave") return "This phone has no Secure Enclave, so it cannot hold the agent's passkey.";
+  return problem ? PROBLEM_TEXT[problem] : "This passkey request cannot be carried out here.";
 }
 
 function Centered({ theme, children }: { theme: Theme; children: React.ReactNode }) {
