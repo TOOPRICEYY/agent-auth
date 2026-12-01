@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "agent-auth",
+    "slug": "agent-auth",
+    "scheme": "agentauth",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.example.agentauth",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Face ID confirms it is you before an agent login is approved."
+      }
+    },
+    "android": {
+      "package": "com.example.agentauth",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-notifications",
+      ["expo-local-authentication", { "faceIDPermission": "Face ID confirms it is you before an agent login is approved." }],
+      ["expo-camera", { "cameraPermission": "The camera scans the pairing code shown on your computer." }]
+    ]
+  }
+}

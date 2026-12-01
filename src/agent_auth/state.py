@@ -1,0 +1,89 @@
+"""Builds the broker's long-lived objects from ~/.agent-auth.
+
+Files (all 0600, all local):
+  broker.json      broker id
+  broker_key.pem   P-256 key that signs approval requests   TODO: OS keystore
+  devices.json     paired phones and their public keys
+  relay.json       relay URL, mailbox id and tokens (set by `agent-auth pair`)
+  policy.toml      per-site rules, written by the human
+  audit.jsonl      hash-chained log
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from dataclasses import dataclass
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from agent_auth import HOME, ensure_home
+from agent_auth.approvals import signing
+from agent_auth.approvals.channels.base import ApprovalChannel
+from agent_auth.approvals.channels.relay import RelayChannel
+from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.service import ApprovalService
+from agent_auth.audit.log import AuditLog
+from agent_auth.auth.orchestrator import Orchestrator
+from agent_auth.policy.engine import PolicyEngine
+from agent_auth.vault.base import Vault
+from agent_auth.vault.local import LocalVault
+
+
+@dataclass
+class Broker:
+    broker_id: str
+    key: ec.EllipticCurvePrivateKey
+    devices: DeviceRegistry
+    audit: AuditLog
+    policy: PolicyEngine
+    vault: Vault
+    approvals: ApprovalService
+    orchestrator: Orchestrator
+
+
+def _private(path: Path, data: bytes) -> None:
+    path.write_bytes(data)
+    path.chmod(0o600)
+
+
+def load_identity(home: Path) -> tuple[str, ec.EllipticCurvePrivateKey]:
+    id_path, key_path = home / "broker.json", home / "broker_key.pem"
+    if id_path.exists() and key_path.exists():
+        return json.loads(id_path.read_text())["broker_id"], signing.private_key_from_pem(key_path.read_bytes())
+    broker_id = "brk_" + secrets.token_urlsafe(9)
+    key = signing.generate_private_key()
+    _private(id_path, json.dumps({"broker_id": broker_id}).encode())
+    _private(key_path, signing.private_key_to_pem(key))
+    return broker_id, key
+
+
+def load_relay_config(home: Path) -> dict | None:
+    path = home / "relay.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def save_relay_config(home: Path, config: dict) -> None:
+    _private(home / "relay.json", json.dumps(config, indent=2).encode())
+
+
+def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Broker:
+    home = home or ensure_home()
+    broker_id, key = load_identity(home)
+    devices = DeviceRegistry(home / "devices.json")
+    audit = AuditLog(home / "audit.jsonl")
+    policy = PolicyEngine.load(home / "policy.toml")
+    vault = vault or LocalVault(home / "vault.bin")
+
+    channels: list[ApprovalChannel] = []
+    relay = load_relay_config(home)
+    if relay:
+        channels.append(RelayChannel(relay["base_url"], relay["mailbox_id"], relay["broker_token"]))
+
+    approvals = ApprovalService(broker_id=broker_id, key=key, devices=devices, channels=channels, audit=audit)
+    orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit)
+    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator)
+
+
+__all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_relay_config", "save_relay_config"]

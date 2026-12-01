@@ -1,0 +1,69 @@
+"""The contract every authentication method implements.
+
+A login is a short conversation with a site: it shows a challenge (password
+box, code box, passkey prompt, "approve on your phone"), we answer, it shows the
+next one or lets us in. So the unit here is one *step*: given the challenge on
+screen, answer it. The orchestrator loops over steps; methods never loop.
+
+Rules for a method:
+  * It receives secrets only through `ctx.vault` or `ctx.grant`, and only after
+    the orchestrator has checked policy and obtained approval.
+  * It types into the page; it never returns a secret, and never puts one in a
+    StepResult, an exception message or a log line.
+  * If it cannot proceed unattended it returns NEEDS_HUMAN. It does not guess.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Protocol
+
+from agent_auth.approvals.models import Grant, Method
+from agent_auth.policy.engine import PolicyEngine
+from agent_auth.vault.base import Account, Vault
+
+
+class Challenge(str, Enum):
+    NONE = "none"  # no login wall: already signed in
+    PASSWORD = "password"
+    TOTP = "totp"  # code from an authenticator app
+    OTP = "otp"  # code sent by SMS or email
+    PASSKEY = "passkey"
+    PUSH_2FA = "push_2fa"  # "approve the prompt on your phone"
+    CAPTCHA = "captcha"
+    UNKNOWN = "unknown"  # looks like a login wall, but we cannot tell what it wants
+
+
+class StepStatus(str, Enum):
+    ADVANCED = "advanced"  # answered; look at the page again
+    NEEDS_HUMAN = "needs_human"  # hand the visible window to the human
+    FAILED = "failed"  # the site rejected the answer; do not retry blindly
+
+
+@dataclass(frozen=True)
+class StepResult:
+    status: StepStatus
+    detail: str = ""  # shown to the agent; must never contain a secret
+
+
+@dataclass
+class AuthContext:
+    session: str
+    page: Any  # playwright.async_api.Page
+    origin: str  # origin of the account, i.e. where secrets are pinned
+    account: Account
+    vault: Vault
+    policy: PolicyEngine
+    grant: Grant | None = None  # set by the orchestrator once approval is in hand
+
+
+class AuthMethod(Protocol):
+    method: Method
+    challenges: frozenset[Challenge]
+
+    def available(self, ctx: AuthContext) -> bool:
+        """True if the vault holds what this method needs for ctx.account."""
+        ...
+
+    async def perform(self, ctx: AuthContext, challenge: Challenge) -> StepResult: ...

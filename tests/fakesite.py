@@ -1,0 +1,92 @@
+"""A tiny fake website with a password + TOTP login and a passkey page.
+
+Runs on localhost in a thread. It records what was posted to it so tests can
+assert that nothing was typed when it should not have been.
+"""
+
+from __future__ import annotations
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+from agent_auth.auth.totp import totp
+from agent_auth.vault.base import Secret, TotpSeed
+
+USERNAME, PASSWORD = "gabriel", "correct horse battery staple"
+SEED = TotpSeed(Secret("JBSWY3DPEHPK3PXP"))
+
+LOGIN = """<h1>Sign in</h1><form method="post" action="/login">
+<input name="username" autocomplete="username"><input name="password" type="password">
+<button>Sign in</button></form>"""
+TOTP = """<h1>Two-factor</h1><p>Enter the code from your authenticator app.</p>
+<form method="post" action="/login/totp"><input name="otp" autocomplete="one-time-code" inputmode="numeric">
+<button>Verify</button></form>"""
+HOME = "<h1>Welcome back</h1><p>Dashboard</p>"
+PASSKEY = """<h1>Passkeys</h1>
+<button id="register" onclick="register()">Add a passkey</button>
+<button id="login" onclick="login()">Sign in with a passkey</button>
+<script>
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const challenge = Uint8Array.from("0123456789abcdef0123456789abcdef", c => c.charCodeAt(0));
+async function register() {
+  try {
+    const cred = await navigator.credentials.create({publicKey: {
+      challenge, rp: {name: "Test site", id: "localhost"},
+      user: {id: Uint8Array.from([1, 2, 3, 4]), name: "gabriel", displayName: "Gabriel"},
+      pubKeyCredParams: [{type: "public-key", alg: -7}],
+      authenticatorSelection: {residentKey: "required", userVerification: "required"},
+    }});
+    document.title = "registered";
+  } catch (e) { document.title = "error:" + e.name; }
+}
+async function login() {
+  try {
+    const a = await navigator.credentials.get({publicKey: {challenge, rpId: "localhost", userVerification: "required"}});
+    window.assertion = {
+      id: a.id, authData: b64(a.response.authenticatorData), signature: b64(a.response.signature),
+      clientDataJSON: b64(a.response.clientDataJSON), userHandle: b64(a.response.userHandle),
+    };
+    document.title = "asserted";
+  } catch (e) { document.title = "error:" + e.name; }
+}
+</script>"""
+
+
+class Site:
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, dict]] = []
+        site = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, body: str, status: int = 200, location: str | None = None):
+                self.send_response(status)
+                if location:
+                    self.send_header("Location", location)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(f"<!doctype html><title>t</title>{body}".encode())
+
+            def do_GET(self):
+                pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY}
+                self._send(pages.get(self.path.split("?")[0], "not found"))
+
+            def do_POST(self):
+                form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
+                site.posts.append((self.path, form))
+                if self.path == "/login":
+                    ok = form.get("username") == USERNAME and form.get("password") == PASSWORD
+                    self._send("", 303, "/login/totp" if ok else "/login")
+                elif self.path == "/login/totp":
+                    self._send("", 303, "/home" if form.get("otp") == totp(SEED) else "/login/totp")
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        self.origin = f"http://localhost:{self.port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()

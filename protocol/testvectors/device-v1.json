@@ -1,0 +1,16 @@
+{
+  "note": "Signed with a fixed test key.",
+  "device_public_key": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+  "decision": {
+    "v": 1,
+    "request_id": "req_test_0001",
+    "request_hash": "jr0IUceU1E_8sqfxyFW_V0r-ViXv4PYH-M2D8OdH2AE",
+    "verdict": "approve",
+    "scope": "timed",
+    "ttl_s": 900,
+    "device_id": "dev_test",
+    "decided_at": 1800000010,
+    "otp": null
+  },
+  "sig": "yX3Dp9XIGv3edCsP0hg05e6unHIOiWsLNJKoV2Epkj4C06Nz55_Y62Y3dIV27vTEGeUBUK8E6Fg6_LeLiHAsUA"
+}

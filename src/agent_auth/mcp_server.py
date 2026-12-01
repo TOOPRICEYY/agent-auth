@@ -1,0 +1,146 @@
+"""Stdio MCP process. Auto-starts the daemon, then proxies tools to it."""
+
+from __future__ import annotations
+
+import httpx
+
+from agent_auth import BASE
+from agent_auth.ensure import ensure_daemon
+
+from mcp.server import MCPServer
+
+mcp = MCPServer("agent-auth")
+http = httpx.Client(base_url=BASE, timeout=120.0)
+
+
+def _err(e: httpx.HTTPStatusError) -> str:
+    try:
+        d = e.response.json()
+        return d.get("detail") or d.get("message") or e.response.text
+    except Exception:
+        return e.response.text
+
+
+@mcp.tool()
+def sign_in(name: str, url: str) -> str:
+    """Open the user's real installed browser (Chrome, Brave, Arc, Edge, …) with
+    their existing profile so they are already logged in. `name` is just a label.
+    Chromium locks the profile: if that browser is already running, ask them to
+    quit it, then retry. After the signed-in page is visible, call complete_sign_in.
+    Never ask for a password. Safari cannot be driven this way.
+    """
+    try:
+        r = http.post(f"/sessions/{name}/sign-in", json={"url": url})
+        r.raise_for_status()
+        return r.json()["message"]
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+@mcp.tool()
+def complete_sign_in(name: str) -> str:
+    """Call after the user says they finished logging in. Saves the session
+    (cookies stay in a local browser profile) and closes the login window.
+    """
+    try:
+        r = http.post(f"/sessions/{name}/complete")
+        r.raise_for_status()
+        return r.json()["message"]
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+@mcp.tool()
+def browse(name: str, url: str | None = None) -> str:
+    """Read a page using a named session. Omit url to reuse the sign_in url.
+
+    If the result is LOGIN_REQUIRED, call sign_in, wait, complete_sign_in, retry.
+    """
+    try:
+        r = http.post(f"/sessions/{name}/browse", json={"url": url})
+        r.raise_for_status()
+        data = r.json()
+        if data.get("login_required"):
+            return data["text"]
+        return f"URL: {data['url']}\n\n{data['text']}"
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+@mcp.tool()
+def list_sessions() -> str:
+    """List saved website sessions and whether a login window is open."""
+    try:
+        r = http.get("/sessions")
+        r.raise_for_status()
+        rows = r.json()["sessions"]
+        if not rows:
+            return "No sessions yet."
+        lines = []
+        for s in rows:
+            flags = []
+            if s.get("signing_in"):
+                flags.append("signing-in")
+            elif s.get("open"):
+                flags.append("open")
+            flag = f" ({', '.join(flags)})" if flags else ""
+            lines.append(f"- {s['name']}: {s.get('url', '')}{flag}")
+        return "\n".join(lines)
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+@mcp.tool()
+def revoke(name: str) -> str:
+    """Delete a named session and its local browser profile."""
+    try:
+        r = http.delete(f"/sessions/{name}")
+        r.raise_for_status()
+        return r.json()["message"]
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+@mcp.tool()
+def login(name: str, url: str, account: str | None = None, reason: str = "") -> str:
+    """Sign into a site using credentials the user stored in agent-auth, after
+    they approve on their phone. You never see the password, code or passkey.
+
+    `reason` is shown to the user on the approval screen: say what you are
+    about to do and why, in one sentence. `account` picks between several
+    stored logins for the same site (see list_accounts).
+
+    Results: signed_in (carry on with browse), needs_human (ask the user to
+    finish in the open window, then call complete_sign_in), needs_choice (ask
+    which account), denied (the user said no: do not retry, tell them), failed.
+    """
+    try:
+        r = http.post(
+            f"/sessions/{name}/login",
+            json={"url": url, "account": account, "reason": reason, "client": "mcp"},
+            timeout=200.0,
+        )
+        r.raise_for_status()
+        data = r.json()
+        return f"{data['status']}: {data['detail']}"
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+@mcp.tool()
+def list_accounts(url: str | None = None) -> str:
+    """List stored logins (site, label, available methods). Labels only, no secrets."""
+    try:
+        r = http.get("/accounts", params={"url": url} if url else None)
+        r.raise_for_status()
+        rows = r.json()["accounts"]
+        if not rows:
+            return "No stored accounts. Use sign_in so the user can log in themselves."
+        return "\n".join(f"- {a['origin']} [{a['label']}]: {', '.join(a['methods']) or 'none'}" for a in rows)
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+
+
+def run_mcp() -> None:
+    ensure_daemon()
+    mcp.run()

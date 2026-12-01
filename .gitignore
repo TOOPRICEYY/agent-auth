@@ -3,5 +3,7 @@ __pycache__/
 *.pyc
 *.egg-info/
 dist/
-.agent-login/
+.agent-auth/
 node_modules/
+.pytest_cache/
+.expo/

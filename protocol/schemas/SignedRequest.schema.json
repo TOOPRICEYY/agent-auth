@@ -1,0 +1,136 @@
+{
+  "$defs": {
+    "AgentInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "description": "MCP client name, e.g. 'claude-code'. A label, not an identity.",
+          "title": "Client",
+          "type": "string"
+        },
+        "session": {
+          "description": "agent-auth session name the request belongs to.",
+          "title": "Session",
+          "type": "string"
+        }
+      },
+      "required": [
+        "client",
+        "session"
+      ],
+      "title": "AgentInfo",
+      "type": "object"
+    },
+    "ApprovalRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "description": "Human label of the account, never the secret.",
+          "title": "Account",
+          "type": "string"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentInfo"
+        },
+        "broker_id": {
+          "title": "Broker Id",
+          "type": "string"
+        },
+        "created_at": {
+          "description": "Unix seconds.",
+          "title": "Created At",
+          "type": "integer"
+        },
+        "expires_at": {
+          "description": "Unix seconds. Decisions after this are rejected.",
+          "title": "Expires At",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "max_ttl_s": {
+          "default": 0,
+          "description": "Longest timed grant the policy allows. 0 means once only.",
+          "title": "Max Ttl S",
+          "type": "integer"
+        },
+        "methods": {
+          "description": "Every method this approval would cover.",
+          "items": {
+            "$ref": "#/$defs/Method"
+          },
+          "title": "Methods",
+          "type": "array"
+        },
+        "origin": {
+          "description": "Scheme + host + port the secret would be used on.",
+          "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "Free text from the agent. Untrusted; shown as such.",
+          "title": "Reason",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "wants_otp": {
+          "default": false,
+          "description": "True if the phone should relay a one-time code.",
+          "title": "Wants Otp",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "broker_id",
+        "created_at",
+        "expires_at",
+        "origin",
+        "account",
+        "methods",
+        "agent"
+      ],
+      "title": "ApprovalRequest",
+      "type": "object"
+    },
+    "Method": {
+      "description": "What the broker wants to do on the human's behalf.",
+      "enum": [
+        "password",
+        "totp",
+        "otp",
+        "passkey",
+        "push_2fa",
+        "human",
+        "session"
+      ],
+      "title": "Method",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/ApprovalRequest"
+    },
+    "sig": {
+      "description": "base64url ECDSA P-256/SHA-256 signature (raw r||s) by the broker key.",
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request",
+    "sig"
+  ],
+  "title": "SignedRequest",
+  "type": "object"
+}
