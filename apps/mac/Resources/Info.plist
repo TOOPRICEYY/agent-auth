@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>dev.agent-auth.approver</string>
+    <key>CFBundleName</key>
+    <string>agent-auth approver</string>
+    <key>CFBundleDisplayName</key>
+    <string>agent-auth approver</string>
+    <key>CFBundleExecutable</key>
+    <string>AgentAuthApprover</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
+    <!-- Menu bar app: no Dock icon. -->
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Touch ID confirms that you are the one approving a sign-in.</string>
+    <!-- No CFBundleURLTypes and no NSAppleScriptEnabled, on purpose: nothing
+         outside the app's own window can ask it to approve. -->
+</dict>
+</plist>
