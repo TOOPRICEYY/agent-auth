@@ -173,7 +173,12 @@ class Orchestrator:
                 # The passkey was presented and the site still shows a login.
                 # Signing again would not change its mind, and each signature
                 # is a use of the key, so stop rather than repeat.
-                return done("needs_human", "the site did not complete the passkey sign-in")
+                return done(
+                    "needs_human",
+                    "the site did not complete the passkey sign-in. If it reports a problem with the passkey "
+                    "(a signature counter that went backwards reads as a cloned key), remove the agent's "
+                    "passkey on the site and enrol it again with `agent-auth passkey add`",
+                )
 
             if site.needs_approval(method.method):
                 try:

@@ -167,6 +167,14 @@ class PasskeyMethod:
                 await authenticator.load(cred)
             before = {c.credential_id: c.sign_count for c in creds}
             started_at = ctx.page.url
+            # Record the counter the next signature will carry before asking
+            # for it. A site rejects a passkey whose counter goes backwards (it
+            # looks like a clone), so the vault must never be behind the
+            # browser. Written first, a crash between "the site accepted" and
+            # "we saved" cannot leave it behind; being one ahead after a
+            # ceremony that never happened is harmless, counters only rise.
+            for cred in creds:
+                ctx.vault.bump_sign_count(cred.credential_id, cred.sign_count + 1)
 
             # Many passkey pages want the account name first. It is not a
             # secret, and it was recorded when the passkey was enrolled.
