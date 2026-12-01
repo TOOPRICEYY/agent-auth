@@ -172,3 +172,12 @@ async def test_where_the_owner_said_no_or_nothing_is_stored_the_phone_never_ring
     # A question for a request nobody made is refused too.
     assert (await rig.page_asks("made-up"))["status"] == "refused"
     assert rig.channel.delivered == []
+
+
+async def test_the_sites_own_passkey_button_wording_goes_to_chrome_with_the_request(rig):
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\npasskey_button = "Proceed"\n')
+    wish = await rig.wish()
+    assert wish["kind"] == "passkey" and wish["button"] == "Proceed"
+    rig.asking.cancel()
+    rig.load()
+    await asyncio.sleep(0)

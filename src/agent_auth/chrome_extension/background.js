@@ -593,10 +593,16 @@ async function agentPasskey(wish) {
   }
   const tabId = tab.id;
   let documentIds = [];
-  const settle = (answer) =>
-    documentIds.length
-      ? chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: settlePasskey, args: [answer] }).catch(() => {})
-      : Promise.resolve();
+  // Answer the page's waiting request. True only if a document that asked took the answer.
+  const settle = async (answer) => {
+    if (!documentIds.length) return false;
+    try {
+      const results = await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: settlePasskey, args: [answer] });
+      return results.some((r) => r.result === true);
+    } catch {
+      return false; // the document that asked is gone
+    }
+  };
   const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true };
   job = mine;
   try {
@@ -611,7 +617,8 @@ async function agentPasskey(wish) {
     await new Promise((r) => setTimeout(r, 300));
     let ask = await pending();
     if (!ask) {
-      const pressed = await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: pressPasskeyButton, args: [site.origin] });
+      const recipe = typeof wish.button === "string" ? wish.button.slice(0, 80) : "";
+      const pressed = await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: pressPasskeyButton, args: [site.origin, recipe] });
       if (!pressed.some((p) => p.result)) throw new Error("found no “sign in with a passkey” button on the page, and the page did not ask for a passkey by itself");
       const until = Date.now() + ASK_WAIT_MS;
       while (!ask && Date.now() < until) {
@@ -640,7 +647,9 @@ async function agentPasskey(wish) {
       await settle(null);
       throw new Error("the tab was no longer the one in front");
     }
-    await settle(answer.credential);
+    if (!(await settle(answer.credential))) {
+      throw new Error("the page that asked had reloaded or moved on, so its passkey request was not answered");
+    }
     Object.assign(mine, { status: "done", detail: "The agent asked, you approved, and its passkey answered the page." });
     await done("filled", "The page's passkey request was answered with the agent's passkey. The page now checks it.");
   } catch (e) {

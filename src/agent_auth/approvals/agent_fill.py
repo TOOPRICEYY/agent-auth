@@ -48,13 +48,16 @@ class Wish:
     reason: str
     expires_at: float
     kind: str = "fill"  # "fill": put the secret in the page. "session": hand over a signed-in session instead.
+    button: str = ""  # passkey: the site's own wording for its passkey button (policy passkey_button), if set
     collected: bool = False
     claimed: bool = False
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
     def public(self) -> dict:
         out = {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
-        return out if self.kind == "fill" else {**out, "kind": self.kind}
+        if self.kind == "fill":
+            return out
+        return {**out, "kind": self.kind, **({"button": self.button} if self.button else {})}
 
 
 class AgentFillRefused(Exception):
@@ -103,7 +106,7 @@ class AgentFills:
 
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
-        ttl_s: float = WISH_TTL_S,
+        ttl_s: float = WISH_TTL_S, button: str = "",
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now = self._clock()
@@ -115,7 +118,7 @@ class AgentFills:
             raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
-        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind)
+        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80])
         self._wish = wish
         self._arrived.set()
         self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind)

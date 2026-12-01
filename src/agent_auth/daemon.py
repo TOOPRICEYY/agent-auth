@@ -849,7 +849,7 @@ async def _agent_passkey(origin: str, site, body) -> dict:
     try:
         return await broker.agent_fills.ask(
             origin=origin, url=origin + "/", account=labels[0], methods=["passkey"], reason=body.reason,
-            kind="passkey", ttl_s=PASSKEY_WISH_S,
+            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button,
         )
     except AgentFillRefused as e:
         return {"status": "refused", "detail": str(e)}
