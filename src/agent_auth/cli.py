@@ -12,6 +12,27 @@ from pathlib import Path
 _SERVICE_COMMANDS = {"serve", "pair", "devices", "audit", "vault", "passkey", "sync"}
 
 
+def _hand_over_export(given: list[str], path: str) -> list[str]:
+    """Open the export as you and pass it to the service account as stdin.
+
+    The service account then never needs permission to read your Downloads
+    folder, and never gets it: it receives one open file, not a path.
+    """
+    takes_value = {"--format", "--site", "--sites-from", "--kind"}
+    # Look only after the "vault import" words, so a file named "import" or "vault" is not mistaken for them.
+    start = next((i + 2 for i in range(len(given) - 1) if given[i] == "vault" and given[i + 1] == "import"), 0)
+    for i, arg in enumerate(given):
+        if i >= start and arg == path and given[i - 1] not in takes_value:
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except OSError as e:
+                raise SystemExit(f"Could not open the export: {e.strerror}") from None
+            os.dup2(fd, 0)
+            os.close(fd)
+            return [*given[:i], "-", *given[i + 1 :]]
+    return given
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["native-host"]:
@@ -212,7 +233,10 @@ def main(argv: list[str] | None = None) -> None:
     # Separate-user mode: everything that reads or changes the broker's own
     # files has to run as the service user. Hand over through sudo, which asks
     # for your password; that prompt is what keeps an agent from doing this.
-    if cmd in _SERVICE_COMMANDS:
+    importing = cmd == "vault" and args.vault_cmd == "import"
+    # A preview that only parses the file reads no vault, so it runs as you:
+    # the Mac app uses it before asking for an administrator's password.
+    if cmd in _SERVICE_COMMANDS and not (importing and args.parse_only):
         from agent_auth import separate
 
         installed = separate.load()
@@ -221,6 +245,8 @@ def main(argv: list[str] | None = None) -> None:
                 command = ["sudo", "-n", *installed.sudo("serve")[1:]]
             else:
                 given = list(sys.argv[1:] if argv is None else argv)
+                if importing and args.file != "-":
+                    given = _hand_over_export(given, args.file)
                 command = installed.sudo(*given)
                 print(f"This runs as {installed.service_user}: {' '.join(command)}", file=sys.stderr)
             os.execvp("sudo", command)

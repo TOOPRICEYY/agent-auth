@@ -221,6 +221,7 @@ struct VaultSection: View {
             Text("Passkeys for the agent: run `agent-auth passkey add <url>` in Terminal, which opens the site for you.")
                 .font(.caption).foregroundColor(.secondary)
         }
+        ImportCard()
         if control.accounts.isEmpty {
             Text("The vault is empty.").foregroundColor(.secondary)
         }
