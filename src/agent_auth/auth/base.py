@@ -59,6 +59,10 @@ class AuthContext:
     # What that approval unlocked. Methods read secrets from here and nowhere
     # else: `vault` itself has no way to hand one out.
     secrets: Unlocked = field(default_factory=Unlocked)
+    # What this login has already sent to the site: "username", "password",
+    # "totp" (value: the time step of the last code). A secret the site did
+    # not accept is not sent again; wrong answers in a row lock accounts.
+    sent: dict[str, int] = field(default_factory=dict)
 
 
 class AuthMethod(Protocol):

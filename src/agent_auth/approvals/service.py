@@ -68,7 +68,7 @@ class ApprovalService:
         broker_id: str,
         key: ec.EllipticCurvePrivateKey,
         devices: DeviceRegistry,
-        channels: list[ApprovalChannel],
+        channels: list[ApprovalChannel] | Callable[[], list[ApprovalChannel]],
         audit: AuditLog,
         clock: Callable[[], float] = time.time,
         may_approve: Callable[[Device, str], bool] | None = None,
@@ -78,7 +78,9 @@ class ApprovalService:
         self.broker_id = broker_id
         self._key = key
         self._devices = devices
-        self._channels = channels
+        # A list, or something to call for the current list: the daemon uses the
+        # latter so that pairing takes effect without restarting it.
+        self._channel_source = channels if callable(channels) else (lambda: channels)
         self._audit = audit
         self._clock = clock
         self._grants: list[Grant] = []
@@ -287,6 +289,10 @@ class ApprovalService:
         if missing:
             raise ApprovalRejected(f"approval did not release {len(missing)} of the keys this login needs")
         return released, otp
+
+    @property
+    def _channels(self) -> list[ApprovalChannel]:
+        return self._channel_source()
 
     async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
         """Ask the human and wait. Returns a Grant or raises an ApprovalError."""

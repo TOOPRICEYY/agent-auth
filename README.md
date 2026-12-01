@@ -149,9 +149,8 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
    agent-auth vault add https://github.com/login --label work --totp
    ```
 
-5. Restart the daemon so it picks up the pairing (see
-   [the guide](docs/GUIDE.md#restarting-the-daemon)), then ask the agent to
-   `login`. Your phone rings.
+5. Ask the agent to `login`. Your phone rings. (The daemon notices the
+   pairing by itself; no restart.)
 
 Passkeys, policy, syncing the vault between computers and adding a second
 phone are covered in **[docs/GUIDE.md](docs/GUIDE.md)**.

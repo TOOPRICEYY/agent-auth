@@ -317,3 +317,33 @@ async def test_passkey_is_presented_once_when_the_site_is_slow_to_accept_it(site
     assert outcome.status == "signed_in", outcome
     assert outcome.steps == ("passkey:advanced",) and page.url.endswith("/home")
     assert vault.accounts()[0] and len(channel.delivered) == 1
+
+
+async def test_a_rejected_password_is_typed_once_and_then_it_stops(site, page, devices, audit, phone):
+    # A stored password with a typo. Before this was guarded, the login typed
+    # it again on every look at the page: six wrong passwords in one go, which
+    # is how accounts get locked.
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    vault.set_password(site.origin, "work", PasswordLogin(USERNAME, Secret(PASSWORD + "x")))
+    await page.goto(site.origin + "/login")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT, reason="test")
+
+    assert outcome.status == "needs_human", outcome
+    assert "rejected" in outcome.detail and "not typed a second time" in outcome.detail
+    assert outcome.steps == ("password:advanced", "password:needs_human")
+    assert [path for path, _ in site.posts] == ["/login"]  # the site saw it exactly once
+    assert len(channel.delivered) == 1  # and the phone was not asked again for it
+
+
+async def test_a_wrong_authenticator_seed_gets_one_second_try_and_no_more(site, page, devices, audit, phone):
+    from agent_auth.vault.base import TotpSeed
+
+    vault, _, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    vault.set_totp(site.origin, "work", TotpSeed(Secret("GEZDGNBVGY3TQOJQ"), period=2))  # not this account's seed
+    await page.goto(site.origin + "/login")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT, reason="test")
+
+    assert outcome.status == "needs_human", outcome
+    assert "two authenticator codes" in outcome.detail
+    codes = [form["otp"] for path, form in site.posts if path == "/login/totp"]
+    assert len(codes) == 2 and codes[0] != codes[1]  # the second try was a new code, never the same one again

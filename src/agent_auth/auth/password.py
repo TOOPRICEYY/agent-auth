@@ -29,18 +29,53 @@ class PasswordMethod:
         has_user = await page.locator(detect.USERNAME).count() > 0
         has_pass = await page.locator(detect.PASSWORD).count() > 0
 
+        if has_pass and "password" in ctx.sent:
+            # The password went in once and the site is asking again. Either it
+            # is slow to move on, or it said no. Give it a moment; never type
+            # the same password twice, because a few wrong ones lock an account.
+            if await _gone(page, detect.PASSWORD):
+                return StepResult(StepStatus.ADVANCED, "waited for the site")
+            return StepResult(
+                StepStatus.NEEDS_HUMAN,
+                "the site asked for the password again after it was entered, so it most likely rejected the "
+                "stored one. It was not typed a second time, since repeated wrong passwords lock accounts. "
+                "Check the stored login (`agent-auth vault add` replaces it) or sign in by hand",
+            )
+        if not has_pass and has_user and "username" in ctx.sent:
+            if await _gone(page, detect.USERNAME):
+                return StepResult(StepStatus.ADVANCED, "waited for the site")
+            return StepResult(
+                StepStatus.NEEDS_HUMAN,
+                "the site did not move on after the username was entered; it may not recognise the stored one",
+            )
+
         if has_user:
             await user_box.fill(login.username)
         if has_pass:
             ctx.policy.check_fill(page_url=page.url, account_origin=ctx.origin)
             await pass_box.fill(login.password.reveal())
+            ctx.sent["password"] = 1
             await pass_box.press("Enter")
         elif has_user:
+            ctx.sent["username"] = 1
             await user_box.press("Enter")  # identifier-first: password box comes next
         else:
             return StepResult(StepStatus.NEEDS_HUMAN, "could not find the login fields")
 
-        # TODO: wait for navigation or an inline error instead of a fixed pause,
-        # and return FAILED on "incorrect password" so we never retry into a lockout.
+        # A fixed pause, then the orchestrator looks at the page again. If the
+        # same box is still there, the checks above decide; nothing is retyped.
         await page.wait_for_timeout(1500)
         return StepResult(StepStatus.ADVANCED, "submitted credentials")
+
+
+
+SLOW_SITE_MS = 6000
+
+
+async def _gone(page, selector: str) -> bool:
+    """True if the field disappears within a few seconds: the site was only slow."""
+    try:
+        await page.locator(selector).first.wait_for(state="detached", timeout=SLOW_SITE_MS)
+        return True
+    except Exception:
+        return False
