@@ -114,8 +114,12 @@ final class AppModel: ObservableObject {
         defer { busy = false }
         do {
             try await withKeys(reason: reason) { unlocked in
+                // Sign first. That is the fingerprint check, and it must come
+                // before anything leaves this Mac: if the person cancels, the
+                // computer must not have heard from us at all.
+                let signed = try SettingsStore.sign(toSave, keys: unlocked)
                 try await before(unlocked)
-                try SettingsStore.save(toSave, keys: unlocked)
+                try SettingsStore.write(signed, revision: toSave.revision)
             }
             settings = toSave
             return true
@@ -257,6 +261,9 @@ final class AppModel: ObservableObject {
             }
         }
         unreachable = failed
+        // The fetches above take time, and a computer may have been removed
+        // meanwhile. Only what belongs to a pairing that still stands is shown.
+        found = found.filter { settings.pairings.contains($0.pairing) }
         let isNew = found.contains { entry in !pending.contains { $0.id == entry.id } }
         pending = found
         if isNew { onNewRequest() }
@@ -265,6 +272,11 @@ final class AppModel: ObservableObject {
     func answer(_ item: PendingRequest, _ choice: Choice) async {
         notice = ""
         guard let identity else { return }
+        guard settings.pairings.contains(item.pairing) else {
+            pending.removeAll { $0.id == item.id }
+            notice = "That computer is no longer paired with this Mac. No answer was sent."
+            return
+        }
         // Decided again here, not taken from what the window showed.
         if choice.verdict == .approve, standing(of: item) == .blocked {
             notice = "Blocked: this request comes from this Mac, and \(item.request.origin) is not allowed here."

@@ -118,20 +118,24 @@ enum SettingsStore {
         return .ok(settings)
     }
 
-    /// Signs and writes. Signing uses the Enclave key, so this asks for a fingerprint.
-    static func save(_ settings: ApproverSettings, keys: UnlockedKeys) throws {
+    /// Signs the settings. Signing uses the Enclave key, so this is the step
+    /// that asks for a fingerprint; nothing is written yet.
+    static func sign(_ settings: ApproverSettings, keys: UnlockedKeys) throws -> Data {
         let inner = settings.json
         let sig = try keys.sign(try inner.canonicalData())
-        let body = JSON.object(["settings": inner, "sig": .string(B64U.encode(sig))])
+        return try JSON.object(["settings": inner, "sig": .string(B64U.encode(sig))]).canonicalData()
+    }
+
+    /// Writes settings already signed by `sign`.
+    static func write(_ signed: Data, revision: Int64) throws {
         try FileManager.default.createDirectory(
             at: Platform.supportDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let data = try body.canonicalData()
-        try data.write(to: file, options: [.atomic])
+        try signed.write(to: file, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         // Remember the newest revision outside the file. Best effort: it
         // raises the bar for putting an old file back, it is not a guarantee.
         Keychain.delete(revisionAccount)
-        _ = try? Keychain.add(revisionAccount, Data(String(settings.revision).utf8))
+        _ = try? Keychain.add(revisionAccount, Data(String(revision).utf8))
     }
 }
 
