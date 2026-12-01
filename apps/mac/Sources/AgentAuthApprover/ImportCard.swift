@@ -1,0 +1,285 @@
+import AppKit
+import ApproverCore
+import SwiftUI
+
+/// Importing passwords from a password manager's export, without the Terminal,
+/// into the vault of the computer chosen in Manage.
+@MainActor
+final class ImportModel: ObservableObject {
+    enum Stage: Equatable {
+        case idle
+        case needsPassword
+        case preview(LocalImport.Preview)
+        case done(LocalImport.Imported)
+    }
+
+    @Published var stage: Stage = .idle
+    @Published var chosen: Set<String> = []
+    @Published var notice = ""
+    @Published var busy = false
+    @Published private(set) var fileName = ""
+    private(set) var file: URL?
+    /// The export, kept in memory between the preview and the import, and wiped after.
+    private var export = Data()
+    private var password: String?
+
+    func pickFile(_ control: ControlModel) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a password export"
+        panel.message = "A CSV, JSON, 1PUX or ZIP export from a browser or password manager."
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        reset()
+        do {
+            let size = (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard size <= LocalImport.maxFileBytes else {
+                notice = "That file is larger than any password export should be."
+                return
+            }
+            export = try Data(contentsOf: url)
+        } catch {
+            notice = "The file could not be read."
+            return
+        }
+        file = url
+        fileName = url.lastPathComponent
+        Task { await preview(control) }
+    }
+
+    func submitPassword(_ text: String, _ control: ControlModel) {
+        password = text
+        Task { await preview(control) }
+    }
+
+    func preview(_ control: ControlModel) async {
+        busy = true
+        defer { busy = false }
+        notice = ""
+        do {
+            switch try await ImportRunner.preview(control, export: export, password: password) {
+            case .preview(let preview):
+                stage = .preview(preview)
+            case .needsPassword:
+                if password != nil { notice = "That password did not open the export." }
+                password = nil
+                stage = .needsPassword
+            case .failed(let said):
+                notice = said
+                // A wrong password for a protected export: ask again rather than start over.
+                stage = password != nil && stage == .needsPassword ? .needsPassword : .idle
+                password = nil
+            case .imported:
+                stage = .idle  // a preview never imports
+            }
+        } catch is KeyUseCancelled {
+            notice = "Cancelled. The file was not sent."
+        } catch {
+            notice = Self.describe(error)
+        }
+    }
+
+    func importChosen(_ control: ControlModel) async {
+        guard !chosen.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        notice = ""
+        do {
+            switch try await ImportRunner.importSites(control, Array(chosen), export: export, password: password) {
+            case .imported(let result):
+                wipe()
+                stage = .done(result)
+            case .failed(let said):
+                notice = "Nothing was imported. " + said
+            case .needsPassword:
+                notice = "Nothing was imported: the export's password was not accepted."
+            case .preview:
+                notice = "Nothing was imported."
+            }
+        } catch is KeyUseCancelled {
+            notice = "Cancelled. Nothing was imported."
+        } catch {
+            notice = "Nothing was imported. " + Self.describe(error)
+        }
+    }
+
+    func deleteExport() {
+        guard let file else { return }
+        do {
+            try ExportFile.delete(file)
+            notice = "Deleted \(file.lastPathComponent). Check for other copies (Downloads, iCloud Drive, the Trash)."
+            self.file = nil
+        } catch {
+            notice = "The export could not be deleted. Delete it in Finder and empty the Trash."
+        }
+    }
+
+    func reset() {
+        wipe()
+        stage = .idle
+        chosen = []
+        notice = ""
+        file = nil
+        fileName = ""
+    }
+
+    private func wipe() {
+        export.resetBytes(in: 0..<export.count)
+        export = Data()
+        password = nil
+    }
+
+    private static func describe(_ error: Error) -> String {
+        ControlModel.describe(error)
+    }
+}
+
+/// A card in Manage › Vault.
+struct ImportCard: View {
+    @EnvironmentObject var control: ControlModel
+    @StateObject private var importer = ImportModel()
+    @State private var password = ""
+    @State private var confirming = false
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        Card(title: "Import from a password manager") {
+            Text(
+                "Bring logins over from a Chrome, Edge, Firefox, Apple Passwords, 1Password or Bitwarden export, "
+                    + "into the vault of the computer chosen above. You choose the sites: nothing is imported for a "
+                    + "site you do not tick, because every imported site becomes one the agent can ask to sign in to "
+                    + "(each sign-in still needs your approval). The file is sent sealed to that computer, which keeps "
+                    + "it only for the one step; each login is sealed to your approvers as it is stored."
+            )
+            .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Button("Choose an export…") { importer.pickFile(control) }.disabled(importer.busy || control.busy)
+                if importer.stage != .idle || !importer.fileName.isEmpty {
+                    Button("Start over") { importer.reset() }.disabled(importer.busy)
+                }
+                if importer.busy { ProgressView().controlSize(.small) }
+                Spacer()
+            }
+
+            switch importer.stage {
+            case .idle:
+                EmptyView()
+            case .needsPassword:
+                Text(verbatim: "\(importer.fileName) is password-protected. Enter the password you set when exporting.")
+                    .font(.callout)
+                HStack {
+                    SecureField("Export password", text: $password)
+                    Button("Open with Touch ID…") {
+                        let given = password
+                        password = ""
+                        importer.submitPassword(given, control)
+                    }
+                    .disabled(password.isEmpty || importer.busy)
+                }
+            case .preview(let preview):
+                previewList(preview)
+            case .done(let result):
+                doneView(result)
+            }
+
+            if !importer.notice.isEmpty {
+                Text(verbatim: importer.notice).font(.callout).foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func previewList(_ preview: LocalImport.Preview) -> some View {
+        Text(verbatim: "\(importer.fileName): \(preview.format), \(preview.sites.count) site(s). Usernames and passwords are not shown.")
+            .font(.callout)
+        if preview.sites.isEmpty {
+            Text("Nothing in this file can be imported.").foregroundColor(.secondary)
+        }
+        ForEach(preview.sites) { site in
+            Toggle(isOn: Binding(
+                get: { importer.chosen.contains(site.origin) },
+                set: { on in
+                    if on { importer.chosen.insert(site.origin) } else { importer.chosen.remove(site.origin) }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: site.origin)
+                    Text(verbatim: Self.summary(site)).font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+        if !preview.skipped.isEmpty {
+            DisclosureGroup("Not importable (\(preview.skipped.reduce(0) { $0 + $1.origins.count }))") {
+                ForEach(preview.skipped, id: \.reason) { skip in
+                    Text(verbatim: "\(skip.reason): \(skip.origins.prefix(8).joined(separator: ", "))"
+                        + (skip.origins.count > 8 ? " and \(skip.origins.count - 8) more" : ""))
+                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        ForEach(preview.notes, id: \.self) { note in
+            Text(verbatim: "Note: \(note)").font(.caption).foregroundColor(.secondary)
+        }
+        if preview.hasPasskeys {
+            Text(
+                "Passkeys in this file are copies of your own. Revoking the agent's copy means removing your passkey "
+                    + "from the site, and a site that checks signature counters may see the two copies as a clone. "
+                    + "Where a site allows several passkeys, giving the agent its own is safer."
+            )
+            .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        Text("Logins already stored for the same site and username are left as they are.")
+            .font(.caption).foregroundColor(.secondary)
+        Button("Import \(importer.chosen.count) site(s)…") { confirming = true }
+            .disabled(importer.chosen.isEmpty || importer.busy)
+            .confirmationDialog(
+                "Import logins for \(importer.chosen.count) site(s)?", isPresented: $confirming, titleVisibility: .visible
+            ) {
+                Button("Import with Touch ID") { Task { await importer.importChosen(control) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(importer.chosen.sorted().joined(separator: "\n"))
+            }
+    }
+
+    @ViewBuilder
+    private func doneView(_ result: LocalImport.Imported) -> some View {
+        Text(
+            "Imported \(result.passwords) password(s), \(result.totps) authenticator seed(s) and \(result.passkeys) "
+                + "passkey(s) for \(result.sites.count) site(s); \(result.alreadyStored) already stored and left as "
+                + "they were. Your other linked computers receive them on their next sync."
+        )
+        .fixedSize(horizontal: false, vertical: true)
+        if importer.file != nil {
+            Divider()
+            Text("Delete the export").font(.headline)
+            Text(
+                "The file holds every password in plain text. Delete it now. Copies may remain where this app cannot "
+                    + "reach: the Downloads folder if you saved it twice, iCloud Drive if Desktop or Documents sync, "
+                    + "Time Machine and local snapshots, and the Trash. On this Mac's SSD, overwriting before deleting "
+                    + "is best effort only."
+            )
+            .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Delete \(importer.fileName)…") { confirmingDelete = true }
+                .confirmationDialog(
+                    "Overwrite and delete \(importer.fileName)?", isPresented: $confirmingDelete, titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) { importer.deleteExport() }
+                    Button("Keep it", role: .cancel) {}
+                } message: {
+                    Text("It is not moved to the Trash. This cannot be undone.")
+                }
+        }
+    }
+
+    static func summary(_ site: LocalImport.Site) -> String {
+        var parts = ["\(site.accounts) account(s)"]
+        if site.passwords > 0 { parts.append("\(site.passwords) password(s)") }
+        if site.totps > 0 { parts.append("\(site.totps) authenticator seed(s)") }
+        if site.passkeys > 0 { parts.append("\(site.passkeys) passkey(s)") }
+        if let already = site.alreadyStored, already > 0 { parts.append("\(already) already stored") }
+        return parts.joined(separator: " · ")
+    }
+}

@@ -273,19 +273,35 @@ Handling the export file, which holds every password in plain text:
   Downloads folder, and not into a directory Time Machine is about to copy.
 - Nothing from the file is written anywhere but the vault: it is parsed in
   memory, and the output and audit log name origins only.
-- In separate-user mode, feed the file on stdin so the broker's account never
-  needs permission to read it (your shell opens it, as you):
-
-  ```bash
-  sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth vault import - --choose < ~/Downloads/passwords.csv
-  ```
-
-  Prompts (`--choose`, the confirmation, an export password) are asked on the
-  terminal, not stdin.
+- In separate-user mode, run it as yourself as usual
+  (`agent-auth vault import ~/Downloads/passwords.csv --choose`). It opens the
+  file as you and hands the broker's account the open file, so that account
+  never gets permission to read your folders. Prompts (`--choose`, the
+  confirmation, an export password) are asked on the terminal, not stdin.
 - Delete it as soon as the import is done: `rm -P file` on macOS (then empty
   the Trash) or `shred -u file` on Linux. On SSDs and copy-on-write file
   systems overwriting is not guaranteed, so the real protection is not letting
   the file reach a backup or cloud folder in the first place.
+
+**From the Mac app.** Manage › Vault › *Import from a password manager*
+does the same for the computer chosen at the top of Manage, which can be this
+Mac or another paired computer:
+
+1. Choose the export. The app sends it, sealed to that computer's broker, in a
+   signed call that needs Touch ID. The broker parses it with the same code as
+   the command line and answers with the site list only (no usernames, no
+   secrets). For a password-protected Bitwarden export the app asks for its
+   password, which travels sealed the same way.
+2. Tick the sites to import (none are ticked to start with), then
+   *Import with Touch ID*. The file is sent once more, because the broker
+   keeps it no longer than one call.
+3. The app offers to overwrite and delete the export. It warns that copies
+   can remain in Downloads, iCloud Drive, Time Machine, local snapshots and the
+   Trash, and that overwriting on an SSD is best effort.
+
+Through a relay (a computer other than this Mac) the export must fit in one
+relay message, about 190 KB; larger files are refused with a pointer to the
+command line on that computer.
 
 **Imported passkeys are copies of your own.** That differs from
 `agent-auth passkey add`, which gives the agent a separate passkey:

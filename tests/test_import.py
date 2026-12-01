@@ -441,3 +441,19 @@ def test_json_import_with_app_confirmation(home, tmp_path, monkeypatch, capsys):
     assert result["imported"] == {"passwords": 1, "totps": 0, "passkeys": 0, "already_stored": 0, "sites": ["https://gitlab.com"]}
     vault = LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"))
     assert [a.origin for a in vault.accounts()] == ["https://gitlab.com"]
+
+
+def test_separate_user_hand_over_passes_an_open_file_not_a_path(tmp_path):
+    import os
+
+    from agent_auth.cli import _hand_over_export
+
+    path = _write(tmp_path, CHROME)
+    saved = os.dup(0)
+    try:
+        given = ["vault", "import", "--site", path, path, "--choose"]  # a site value equal to the path is left alone
+        assert _hand_over_export(given, path) == ["vault", "import", "--site", path, "-", "--choose"]
+        assert os.read(0, 4) == b"name"  # stdin is now the export
+    finally:
+        os.dup2(saved, 0)
+        os.close(saved)

@@ -221,3 +221,46 @@ def test_only_settings_this_broker_knows_are_settable(rig):
         code = refused(app.write(api, "policy.set_site", {"origin": "https://a.example", "set": {"fill_in_browser": True}}))
         assert code == "bad_policy"
         assert ((home / "policy.toml").read_text() if (home / "policy.toml").exists() else None) == before
+
+
+CHROME_EXPORT = (
+    b"name,url,username,password,note\n"
+    b"gh,https://github.com/login,gabe,hunter2-github,\n"
+    b"gl,https://gitlab.com/users/sign_in,gabe,hunter2-gitlab,\n"
+)
+
+
+def test_vault_import_previews_then_imports_only_named_sites(rig):
+    broker, api, app, home = rig
+    preview = ok(app.write(api, "vault.import", {}, {"file": CHROME_EXPORT}))
+    assert preview["imported"] is False
+    assert [s["origin"] for s in preview["preview"]["sites"]] == ["https://github.com", "https://gitlab.com"]
+    assert "hunter2" not in json.dumps(preview) and "gabe" not in json.dumps(preview)
+    assert broker.vault.accounts() == []
+
+    assert refused(app.write(api, "vault.import", {"sites": ["https://github.com"]}, {"file": CHROME_EXPORT})) == "bad_args"
+    assert refused(
+        app.write(api, "vault.import", {"sites": ["https://bank.example"], "confirm": "import"}, {"file": CHROME_EXPORT})
+    ) == "bad_args"
+
+    done = ok(app.write(api, "vault.import", {"sites": ["https://github.com"], "confirm": "import"}, {"file": CHROME_EXPORT}))
+    assert done == {"imported": True, "counts": {"password": 1, "totp": 0, "passkey": 0, "skipped": 0}, "sites": ["https://github.com"]}
+    assert [(a.origin, a.label) for a in broker.vault.accounts()] == [("https://github.com", "gabe")]
+    again = ok(app.write(api, "vault.import", {"sites": ["https://github.com"], "confirm": "import"}, {"file": CHROME_EXPORT}))
+    assert again["counts"]["skipped"] == 1 and len(broker.vault.accounts()) == 1
+    assert "vault.imported" in [e["event"] for e in broker.audit.tail(10)]
+
+
+def test_vault_import_asks_for_a_protected_exports_password(rig):
+    from test_import import _bw_encrypt, bitwarden_doc
+    from agent_auth.vault.importers import bitwarden_keys
+
+    broker, api, app, home = rig
+    header = {"encrypted": True, "passwordProtected": True, "salt": "c2FsdA==", "kdfType": 0, "kdfIterations": 600000}
+    enc, mac = bitwarden_keys(header, "export pw")
+    doc = json.dumps(dict(header, encKeyValidation_DO_NOT_EDIT=_bw_encrypt(enc, mac, b"x"),
+                          data=_bw_encrypt(enc, mac, json.dumps(bitwarden_doc()).encode()))).encode()
+    assert refused(app.write(api, "vault.import", {}, {"file": doc})) == "needs_password"
+    assert refused(app.write(api, "vault.import", {}, {"file": doc, "export_password": b"wrong"})) == "bad_export"
+    out = ok(app.write(api, "vault.import", {}, {"file": doc, "export_password": b"export pw"}))
+    assert [s["origin"] for s in out["preview"]["sites"]] == ["https://github.com"]
