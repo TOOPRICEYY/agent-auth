@@ -11,7 +11,7 @@ from agent_auth.approvals import transfer, signing
 from agent_auth.policy.engine import PolicyEngine
 from agent_auth.vault.base import PasswordLogin, Secret
 from agent_auth.vault.local import LocalVault, NoDevice
-from conftest import Phone
+from conftest import Phone, add_approver
 from test_approvals import service
 
 HERE, ELSEWHERE = "machine-here", "machine-elsewhere"
@@ -31,10 +31,10 @@ def policy(tmp_path) -> PolicyEngine:
 
 
 @pytest.fixture
-def macs(devices):
+def macs(devices, phone):
     local, remote = Phone("mac_local", "This Mac"), Phone("mac_remote", "MacBook")
-    devices.add(local.device_id, local.name, local.public_key, local.enc_public_key, "mac", HERE)
-    devices.add(remote.device_id, remote.name, remote.public_key, remote.enc_public_key, "mac", ELSEWHERE)
+    add_approver(devices, phone, local, "mac", HERE)
+    add_approver(devices, phone, remote, "mac", ELSEWHERE)
     return local, remote
 
 
@@ -93,7 +93,7 @@ def test_key_transfer_skips_sites_the_new_approver_is_not_accepted_for(tmp_path,
     assert [item["origin"] for _, item in missing] == [SITE]
     request = transfer.build_request(
         broker_id="b", key=signing.generate_private_key(), holder=devices.get("dev_test"),
-        new=devices.get("mac_remote"), items=missing,
+        new=devices.known("mac_remote"), items=missing,
     )
     assert {i.origin for i in request.request.items} == {SITE}
 

@@ -5,7 +5,7 @@ Four signed JSON messages cross the trust boundary between the broker and the ph
 - `SignedRequest`: broker to phone. "May I use these methods on this origin, as this account?" Carries the sealed vault keys the login needs.
 - `SignedDecision`: phone to broker. "Approve / deny the request with this hash." Carries those keys re-sealed to the request's one-time key.
 - `SignedHandoffRequest` / `SignedHandoffDecision`: asking the phone to show a page the broker opened without a window. Each carries a one-time public key; the stream keys are derived from the two (`src/agent_auth/handoff.py` describes the stream format).
-- `SignedTransferRequest` / `SignedTransferDecision`: the same pair for giving a second phone the vault keys. They carry a required `kind`, so they cannot be read as the login messages.
+- `SignedTransferRequest` / `SignedTransferDecision`: the same pair for giving a second phone the vault keys. They carry a required `kind`, so they cannot be read as the login messages. An approving `SignedTransferDecision` also carries an `endorsement`: the old phone's signature over the new device as scanned (`approver_endorsement`), which is what makes the new device count as an approver.
 
 Sealed boxes (ECDH P-256, HKDF-SHA256, AES-256-GCM) are specified in
 `src/agent_auth/sealed.py`. The vectors include boxes sealed in Python and

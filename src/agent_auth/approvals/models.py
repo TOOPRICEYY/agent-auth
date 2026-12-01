@@ -244,10 +244,40 @@ class TransferDecision(BaseModel):
     keys: list[ReleasedKey] = Field(default_factory=list, description="Item keys re-sealed to the new device.")
 
 
+class Endorsement(BaseModel):
+    """An approver's statement that another device is yours and may approve too.
+
+    Every field about the new device is what the signer's camera read from
+    that device's own screen, never what the computer said about it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = PROTOCOL_VERSION
+    kind: Literal["approver_endorsement"]
+    device_id: str
+    name: str
+    public_key: str
+    enc_public_key: str
+    device_kind: str
+    machine_id: str
+    endorser_id: str
+    endorsed_at: int
+
+
+class SignedEndorsement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endorsement: Endorsement
+    sig: str
+
+
 class SignedTransferDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: TransferDecision
     sig: str
+    # Sent with an approval. Without it the new device holds keys but does
+    # not count as an approver (see approvals/devices.py).
+    endorsement: SignedEndorsement | None = None
 
 
 class Grant(BaseModel):

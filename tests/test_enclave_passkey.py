@@ -36,7 +36,7 @@ from agent_auth.auth.orchestrator import Orchestrator
 from agent_auth.policy.engine import PolicyEngine
 from agent_auth.vault.base import EnclavePasskey
 from agent_auth.vault.local import LocalVault, validate
-from conftest import EnclavePhone, Phone, chromium_path
+from conftest import EnclavePhone, Phone, add_approver, chromium_path
 from fakesite import Site
 from test_approvals import FakeChannel
 
@@ -118,8 +118,8 @@ def test_only_the_holder_can_approve_a_ceremony(tmp_path, audit):
 
     holder, other = EnclavePhone("dev_holder"), EnclavePhone("dev_other")
     devices = DeviceRegistry(tmp_path / "devices.json")
-    for p in (holder, other):
-        devices.add(p.device_id, p.name, p.public_key, p.enc_public_key)
+    devices.add(holder.device_id, holder.name, holder.public_key, holder.enc_public_key)
+    add_approver(devices, holder, other)  # a second approver counts once an existing one signs for it
     service = ApprovalService(broker_id="b", key=signing.generate_private_key(), devices=devices, channels=[], audit=audit)
 
     signed = _ceremony(service, holder="dev_holder", op=WebAuthnOp.CREATE)

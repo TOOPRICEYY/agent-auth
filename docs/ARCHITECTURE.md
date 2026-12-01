@@ -301,6 +301,37 @@ cannot open in both directions.
 Transfer messages are a separate signed type from login approvals, with a
 required `kind` field, so one can never be mistaken for the other.
 
+### Who counts as an approver
+
+Pairing a device records it. It does not make it an approver. A device counts
+only if it is the first one paired with this computer, or if an approver that
+already counts has signed for it. That signature is made in step 3 above, in
+the same biometric unlock as the key transfer: the old phone signs an
+*endorsement* naming the new device's id, name, both public keys, its kind
+(phone or Mac) and the computer it runs on, all exactly as its camera read
+them from the new device's screen. The broker stores the signature in
+`devices.json` and re-checks the whole chain back to the first approver every
+time it reads the list. Anything that fails is treated as absent: no vault key
+is sealed to it and no decision from it is accepted.
+
+Why. The list decides who new secrets are sealed to. If being in the file
+were enough, anything able to write the file could add its own key and
+receive every secret stored from then on. A signature only your phone's key
+can make closes that. Because the kind and computer are signed from the scan,
+a computer also cannot record a same-machine Mac approver as "a phone" to get
+round the separate-device rule.
+
+Limits, stated plainly. The first approver is marked by a flag in the same
+file, and the check is code. Something that can rewrite both can replace the
+first approver (which cuts off every real one, so the next login fails) or
+remove the check. Removing a device is also only as strong as the file: its
+old signature would verify again if the entry were put back. Running the
+broker as a separate OS user ([SEPARATE_USER.md](SEPARATE_USER.md)) is what
+keeps an agent away from the file and the code; the signatures are a second
+layer under it, and the only layer in the default single-user setup. Only
+phones can sign for a new device today, because it takes a camera; a setup
+whose first approver is a Mac cannot add a second approver yet.
+
 Removing a phone (`agent-auth devices --remove`) stops its approvals being
 accepted, and ends at once any standing approvals it had given. `agent-auth
 grants` lists standing approvals and `agent-auth grants --revoke` ends them
@@ -472,6 +503,7 @@ sites you sign in to is itself sensitive.
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
 | Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings). On a real Mac mini: builds clean, 19 tests pass, the Secure Enclave self-test passes (password prompt; that Mac has no Touch ID), and a Developer ID, hardened-runtime, sandboxed build works. **Pairing and approving on a device not yet tried** |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
+| Approvers signed for by an existing phone | Implemented on the broker and in the phone app with shared vectors; the phone screen is untested on a device |
 | `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation, broker key in the OS keystore | Stubs or not started |
 
 ## Prior art, and what was taken from each

@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> None:
         "--grant",
         metavar="DEVICE_ID",
         default=None,
-        help="give a newly paired phone the existing vault keys; approved on a phone that already has them",
+        help="make a newly paired device an approver and give it the existing vault keys; confirmed on a phone that already counts",
     )
     dev.add_argument("--via", metavar="DEVICE_ID", default=None, help="which existing phone to ask (default: any)")
     gr = sub.add_parser("grants", help="show approvals that are still standing, or end them all now")
@@ -206,24 +206,28 @@ def main(argv: list[str] | None = None) -> None:
 
     if cmd in ("pair", "devices", "audit", "vault"):
         from agent_auth import admin
+        from agent_auth.approvals.devices import RegistryCorrupt
 
-        if cmd == "vault":
-            if args.vault_cmd == "add":
-                sys.exit(
-                    admin.vault_add(
-                        args.url, args.label, args.username, not args.totp_only, args.totp or args.totp_only
+        try:
+            if cmd == "vault":
+                if args.vault_cmd == "add":
+                    sys.exit(
+                        admin.vault_add(
+                            args.url, args.label, args.username, not args.totp_only, args.totp or args.totp_only
+                        )
                     )
-                )
-            if args.vault_cmd == "list":
-                sys.exit(admin.vault_list())
-            sys.exit(admin.vault_remove(args.url, args.label, args.kind))
-
-        if cmd == "pair":
-            sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))
-        if cmd == "devices":
-            if args.grant:
-                sys.exit(admin.grant_keys(args.grant, args.via))
-            sys.exit(admin.devices(args.remove))
+                if args.vault_cmd == "list":
+                    sys.exit(admin.vault_list())
+                sys.exit(admin.vault_remove(args.url, args.label, args.kind))
+            if cmd == "pair":
+                sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))
+            if cmd == "devices":
+                if args.grant:
+                    sys.exit(admin.grant_keys(args.grant, args.via))
+                sys.exit(admin.devices(args.remove))
+        except RegistryCorrupt as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
         sys.exit(admin.audit(args.verify, args.n))
 
     from agent_auth.mcp_server import run_mcp

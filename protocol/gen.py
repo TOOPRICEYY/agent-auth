@@ -64,7 +64,7 @@ def main() -> None:
     from agent_auth import handoff
 
     for model in (
-        SignedRequest, SignedDecision, SignedTransferRequest, SignedTransferDecision,
+        SignedRequest, SignedDecision, SignedTransferRequest, SignedTransferDecision,  # the last includes the endorsement
         handoff.SignedHandoffRequest, handoff.SignedHandoffDecision,
     ):
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
@@ -123,6 +123,8 @@ def main() -> None:
         "name": "New phone",
         "public_key": "BPUBLICKEY",
         "enc_public_key": new_device.enc_public_key,
+        "kind": "phone",
+        "machine_id": "",
     }
     vector = {
         "note": "Every key in this file is a fixed, public test value. Never use them for anything.",

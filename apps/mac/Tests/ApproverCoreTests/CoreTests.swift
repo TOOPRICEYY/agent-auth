@@ -91,7 +91,10 @@ final class CoreTests: XCTestCase {
         let body = try JSON.parse(try B64U.decode(String(uri.dropFirst("agentauth://device#".count))))
         XCTAssertEqual(body["v"]?.intValue, 1)
         XCTAssertEqual(body["enc_public_key"]?.stringValue, "EK")
-        XCTAssertNil(body["machine_id"])
+        // The phone signs these two as scanned; the computer cannot relabel this Mac.
+        XCTAssertEqual(body["kind"]?.stringValue, "mac")
+        XCTAssertEqual(body["machine_id"]?.stringValue, "m")
+        XCTAssertNil(body["proof"])
     }
 
     func testOTPIsSealedOnlyWhenAsked() throws {

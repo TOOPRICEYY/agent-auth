@@ -107,10 +107,19 @@ What such an agent **can** do, concretely:
    thing more simply. **At level 1, approving a login means trusting
    whatever is running as you with that secret.** Approve only logins you
    were expecting, for work you asked the agent to do.
-3. **Add itself as an approver.** It can write a key of its own into
-   `devices.json`. That key cannot open anything already in the vault, but
-   secrets you add afterwards are sealed to every paired approver, including
-   that one. Run `agent-auth devices` and check the list before `vault add`.
+3. **Add itself as an approver: no longer by writing a file.** A device
+   counts only if it was the first one paired, or if an approver that already
+   counts signed for it after you scanned the new device's code and confirmed
+   with a biometric. The signature covers the new device's keys, its kind and
+   the computer it runs on, and is checked every time the list is read. A key
+   written into `devices.json` by hand is ignored: nothing is sealed to it and
+   its approvals are refused. What is left at this level is cruder and
+   noticeable. It can rewrite the file so that its own key is the *first*
+   approver, which cuts your real approvers off (your next login fails and
+   `agent-auth devices` shows a device you do not know), or it can patch the
+   code that checks. Mark two devices as first and everything stops with an
+   error. Level 2 (a separate OS user) removes its ability to write the file
+   or the code at all.
 4. **Loosen policy.** It can edit `policy.toml`: switch a site to timed
    grants of up to 8 hours, re-enable methods you disabled, or set
    `same_machine = true`.

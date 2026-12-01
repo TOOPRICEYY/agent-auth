@@ -62,6 +62,8 @@ export async function deviceCard(identity: Identity): Promise<DeviceCard> {
     name: identity.name,
     public_key: await identity.key.publicKey(),
     enc_public_key: await identity.key.encPublicKey(),
+    kind: "phone",
+    machine_id: "",
   };
 }
 

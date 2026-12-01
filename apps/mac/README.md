@@ -30,7 +30,8 @@ checks that one prompt covered both. It never touches the real keys.
 1. Open the app (a shield appears in the menu bar) and choose **Create keys**.
 2. On the computer run `agent-auth pair`, copy the link it prints, paste it
    under **Computers** and choose **Pair**. Touch ID is asked for once.
-3. Give this Mac the vault keys: run `agent-auth devices --grant <device id>`
+3. Make this Mac an approver and give it the vault keys (pairing alone does
+   neither): run `agent-auth devices --grant <device id>`
    on the computer and scan the code shown under **This Mac** with the phone
    that already approves.
 4. When an agent asks to sign in, the window comes forward. Read the site and

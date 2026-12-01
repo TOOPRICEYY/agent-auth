@@ -1,5 +1,67 @@
 {
   "$defs": {
+    "Endorsement": {
+      "additionalProperties": false,
+      "description": "An approver's statement that another device is yours and may approve too.\n\nEvery field about the new device is what the signer's camera read from\nthat device's own screen, never what the computer said about it.",
+      "properties": {
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "device_kind": {
+          "title": "Device Kind",
+          "type": "string"
+        },
+        "enc_public_key": {
+          "title": "Enc Public Key",
+          "type": "string"
+        },
+        "endorsed_at": {
+          "title": "Endorsed At",
+          "type": "integer"
+        },
+        "endorser_id": {
+          "title": "Endorser Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "approver_endorsement",
+          "title": "Kind",
+          "type": "string"
+        },
+        "machine_id": {
+          "title": "Machine Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "public_key": {
+          "title": "Public Key",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "device_id",
+        "name",
+        "public_key",
+        "enc_public_key",
+        "device_kind",
+        "machine_id",
+        "endorser_id",
+        "endorsed_at"
+      ],
+      "title": "Endorsement",
+      "type": "object"
+    },
     "ReleasedKey": {
       "additionalProperties": false,
       "description": "The same key on its way back, re-sealed by the phone to the request's reply key.",
@@ -23,6 +85,24 @@
         "ct"
       ],
       "title": "ReleasedKey",
+      "type": "object"
+    },
+    "SignedEndorsement": {
+      "additionalProperties": false,
+      "properties": {
+        "endorsement": {
+          "$ref": "#/$defs/Endorsement"
+        },
+        "sig": {
+          "title": "Sig",
+          "type": "string"
+        }
+      },
+      "required": [
+        "endorsement",
+        "sig"
+      ],
+      "title": "SignedEndorsement",
       "type": "object"
     },
     "TransferDecision": {
@@ -91,6 +171,17 @@
   "properties": {
     "decision": {
       "$ref": "#/$defs/TransferDecision"
+    },
+    "endorsement": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignedEndorsement"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "sig": {
       "title": "Sig",

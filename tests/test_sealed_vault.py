@@ -14,7 +14,7 @@ from agent_auth.approvals.models import AgentInfo, Method, SealedText
 from agent_auth.approvals.service import ApprovalRejected
 from agent_auth.vault.base import PasskeyCredential, PasswordLogin, Secret, TotpSeed, VaultLocked
 from agent_auth.vault.local import LocalVault, NoDevice, merge
-from conftest import Phone
+from conftest import Phone, add_approver
 from test_approvals import service
 
 ORIGIN = "https://example.com"
@@ -188,7 +188,7 @@ def test_a_once_only_approval_leaves_no_keys_behind(vault, devices, audit, phone
 
 def test_every_paired_phone_can_unlock(tmp_path, devices, audit, phone):
     second = Phone("dev_two", "Second phone")
-    devices.add(second.device_id, second.name, second.public_key, second.enc_public_key)
+    add_approver(devices, phone, second)
     vault = LocalVault(tmp_path / "vault.json", devices)
     vault.set_password(ORIGIN, "work", PasswordLogin("gabriel", Secret(PASSWORD)))
     svc = service(devices, audit)
