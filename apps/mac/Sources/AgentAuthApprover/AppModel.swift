@@ -38,6 +38,8 @@ final class AppModel: ObservableObject {
 
     /// Called when a request arrives, so the window can come to the front.
     var onNewRequest: () -> Void = {}
+    /// Called when a Touch ID or password prompt has closed, approved or cancelled, to bring the window back.
+    var onAuthenticationEnded: () -> Void = {}
 
     private var answered: Set<String> = []
     private var countedDrops: Set<String> = []
@@ -102,6 +104,10 @@ final class AppModel: ObservableObject {
         async throws -> T
     {
         guard let keys else { throw EnclaveKeys.Problem.missing }
+        // The system's Touch ID or password prompt takes the focus, and when it
+        // closes macOS gives it to the app that was in front before. This is a
+        // menu bar app with no Dock icon, so its window would seem to vanish.
+        defer { onAuthenticationEnded() }
         return try await Task.detached {
             let unlocked = try keys.unlock(reason: reason)
             defer { unlocked.lock() }
