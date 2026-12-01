@@ -30,10 +30,9 @@ Lifecycle of the key material in the browser: it is injected only after
 approval, only for the one ceremony, and the authenticator is removed straight
 after, so the key does not sit in a browser the agent goes on to drive.
 
-STATUS: `VirtualAuthenticator` is implemented and covered by
-tests/test_passkey_integration.py against a local page. `PasskeyMethod.perform`
-(finding and clicking the right button on a real site) and enrolment UX are
-sketches.
+STATUS: implemented and covered by tests/test_browser_login.py against a local
+page, and confirmed against webauthn.io in real Chrome. Sites whose button
+wording is unusual need `passkey_button` in policy.toml.
 """
 
 from __future__ import annotations
@@ -59,6 +58,7 @@ _NAME_FIELD = (
     'input[id*="user" i]:visible, input[id*="email" i]:visible'
 )
 ASSERTION_WAIT_MS = 10_000
+ACCEPT_WAIT_MS = 8_000
 
 
 def rp_id_matches(rp_id: str, origin: str) -> bool:
@@ -166,6 +166,7 @@ class PasskeyMethod:
             for cred in creds:
                 await authenticator.load(cred)
             before = {c.credential_id: c.sign_count for c in creds}
+            started_at = ctx.page.url
 
             # Many passkey pages want the account name first. It is not a
             # secret, and it was recorded when the passkey was enrolled.
@@ -204,7 +205,20 @@ class PasskeyMethod:
                     if after.sign_count > before.get(after.credential_id, 0):
                         ctx.vault.bump_sign_count(after.credential_id, after.sign_count)
             if used:
-                await ctx.page.wait_for_timeout(1500)  # let the site act on the answer
+                # The site now checks the signature and moves on, which can
+                # take seconds. Looking again too soon finds the same login
+                # form and signs a second time, so wait until the page has
+                # actually left the form (or give up waiting and let the
+                # caller look).
+                waited = 0
+                while waited < ACCEPT_WAIT_MS:
+                    await ctx.page.wait_for_timeout(250)
+                    waited += 250
+                    try:
+                        if ctx.page.url != started_at or await ctx.page.locator(_NAME_FIELD).count() == 0:
+                            break
+                    except Exception:  # navigating right now, which is the point
+                        break
 
         if not used:
             return StepResult(

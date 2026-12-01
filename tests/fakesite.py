@@ -60,8 +60,18 @@ PASSKEY_LOGIN = (
 <button onclick="go()">Authenticate</button><button onclick="register()">Register</button>
 <script>async function go() {
   if (!document.getElementById("input-email").value) { document.title = "error:no-username"; return; }
-  await login(); if (document.title === "asserted") location = "/home"; }</script>"""
+  await login();
+  // ?slow: the site takes a while to check the signature, as real ones do.
+  if (document.title === "asserted") setTimeout(() => { location = "/home"; }, location.search ? 2500 : 0); }</script>"""
     + PASSKEY.split("</button>", 2)[2]
+)
+
+
+# A page that arrives empty and draws its login form with JavaScript a moment
+# later, at an address that does not look like a login page.
+LATE = (
+    """<div id="app"></div><script>setTimeout(() => { document.getElementById("app").innerHTML = %r; }, 1200);</script>"""
+    % LOGIN
 )
 
 
@@ -83,7 +93,7 @@ class Site:
                 self.wfile.write(f"<!doctype html><title>t</title>{body}".encode())
 
             def do_GET(self):
-                pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY, "/signin": PASSKEY_LOGIN}
+                pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY, "/signin": PASSKEY_LOGIN, "/app": LATE, "/blank": ""}
                 self._send(pages.get(self.path.split("?")[0], "not found"))
 
             def do_POST(self):

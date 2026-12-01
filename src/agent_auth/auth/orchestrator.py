@@ -24,7 +24,7 @@ from agent_auth.approvals.models import AgentInfo, Grant, Method
 from agent_auth.approvals.service import ApprovalError, ApprovalService
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus
-from agent_auth.auth.detect import detect
+from agent_auth.auth.detect import detect_settled
 from agent_auth.auth.human import HumanMethod
 from agent_auth.auth.otp import OtpMethod
 from agent_auth.auth.passkey import PasskeyMethod
@@ -155,7 +155,7 @@ class Orchestrator:
             return LoginOutcome(status, detail, tuple(steps))
 
         for _ in range(MAX_STEPS):
-            challenge = await detect(page)
+            challenge = await detect_settled(page)
             if challenge is Challenge.NONE:
                 return done("signed_in", "signed in" if steps else "already signed in")
 
@@ -168,6 +168,12 @@ class Orchestrator:
             method = self._method_for(challenge, ctx)
             if method is None:
                 return done("needs_human", f"no permitted method for a {challenge.value} challenge")
+
+            if method.method is Method.PASSKEY and "passkey:advanced" in steps:
+                # The passkey was presented and the site still shows a login.
+                # Signing again would not change its mind, and each signature
+                # is a use of the key, so stop rather than repeat.
+                return done("needs_human", "the site did not complete the passkey sign-in")
 
             if site.needs_approval(method.method):
                 try:

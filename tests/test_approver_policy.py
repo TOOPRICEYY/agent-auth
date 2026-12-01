@@ -134,3 +134,31 @@ def test_machine_fingerprint_is_stable_and_hides_the_raw_id():
     assert machine.fingerprint("") == ""
     offer = pairing.PairingOffer("r", "m", "t", "b", "p", "s", broker_machine="abc")
     assert pairing.PairingOffer.from_uri(offer.to_uri()).broker_machine == "abc"
+
+
+def test_site_override_keeps_the_default_passkey_button(tmp_path):
+    path = tmp_path / "policy.toml"
+    path.write_text(
+        '[default]\npasskey_button = "Proceed"\n\n'
+        '[site."https://a.example"]\napproval = "grant"\n\n'
+        '[site."https://b.example"]\npasskey_button = "Go"\n'
+    )
+    engine = PolicyEngine.load(path)
+    assert engine.for_origin("https://a.example").passkey_button == "Proceed"
+    assert engine.for_origin("https://b.example").passkey_button == "Go"
+    assert engine.for_origin("https://c.example").passkey_button == "Proceed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[sites."https://a.example"]\napprovers = ["phone"]\n',  # table name one letter off
+        '[site."https://a.example"]\naprovers = ["phone"]\n',  # misspelt rule
+        '[default]\nsame_device = false\n',
+    ],
+)
+def test_a_misspelt_rule_is_an_error_not_a_silent_no_op(tmp_path, text):
+    path = tmp_path / "policy.toml"
+    path.write_text(text)
+    with pytest.raises(ValueError, match="unknown"):
+        PolicyEngine.load(path)

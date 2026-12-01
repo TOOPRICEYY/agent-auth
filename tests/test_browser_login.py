@@ -277,3 +277,43 @@ async def test_passkey_page_with_no_recognisable_button_hands_over_instead_of_lo
     await page.evaluate("document.querySelector('button').textContent = 'Proceed'")
     outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
     assert outcome.status == "signed_in", outcome
+
+
+# -- pages that are slow to show what they are --------------------------------
+
+
+async def test_page_that_draws_its_login_late_is_not_taken_for_signed_in(site, page, devices, audit, phone):
+    """Found live: a look taken before the page drew itself said "already signed in"."""
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    await page.goto(site.origin + "/app", wait_until="domcontentloaded")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "signed_in" and outcome.steps, outcome
+    assert page.url.endswith("/home") and len(channel.delivered) == 1
+
+
+async def test_page_that_stays_blank_goes_to_the_human(site, page, devices, audit, phone, monkeypatch):
+    import agent_auth.auth.detect as detect_mod
+
+    monkeypatch.setattr(detect_mod, "SETTLE_MS", 900)
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    await page.goto(site.origin + "/blank")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "needs_human", outcome
+    assert channel.delivered == []
+
+
+async def test_passkey_is_presented_once_when_the_site_is_slow_to_accept_it(site, page, devices, audit, phone):
+    """Found live: three signatures for one sign-in, because the form was still showing."""
+    credential = await _enroll(site, page)
+    vault = MemoryVault()
+    vault.save_passkey(site.origin, "work", credential)
+    channel = FakeChannel(lambda signed: phone.decide(signed))
+    approvals = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, channels=[channel], audit=audit
+    )
+    orchestrator = Orchestrator(vault=vault, policy=PolicyEngine(), approvals=approvals, audit=audit)
+    await page.goto(site.origin + "/signin?slow=1")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
+    assert outcome.status == "signed_in", outcome
+    assert outcome.steps == ("passkey:advanced",) and page.url.endswith("/home")
+    assert vault.accounts()[0] and len(channel.delivered) == 1

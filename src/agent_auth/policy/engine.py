@@ -125,7 +125,25 @@ def parse_ttl(text: str | int) -> int:
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
+_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button"}
+
+
+def _known(raw: object, allowed: set[str], where: str) -> dict:
+    """A misspelt rule must be an error, not a rule that quietly does not apply.
+
+    `[sites."https://bank.example"]` (one letter off) or `aprovers = ["phone"]`
+    would otherwise load cleanly and leave the site on the looser default.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(f"policy: {where} must be a table")
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ValueError(f"policy: unknown {where} setting {unknown[0]!r}; expected one of {sorted(allowed)}")
+    return raw
+
+
 def _site(raw: dict, base: SitePolicy) -> SitePolicy:
+    raw = _known(raw, _SITE_KEYS, "site")
     return SitePolicy(
         approval=ApprovalMode(raw["approval"]) if "approval" in raw else base.approval,
         max_grant_ttl_s=min(
@@ -135,7 +153,7 @@ def _site(raw: dict, base: SitePolicy) -> SitePolicy:
         methods=frozenset(Method(m) for m in raw["methods"]) if "methods" in raw else base.methods,
         approvers=_approvers(raw["approvers"]) if "approvers" in raw else base.approvers,
         same_machine=_flag(raw["same_machine"]) if "same_machine" in raw else base.same_machine,
-        passkey_button=str(raw.get("passkey_button", ""))[:80],
+        passkey_button=str(raw["passkey_button"])[:80] if "passkey_button" in raw else base.passkey_button,
     )
 
 
@@ -174,7 +192,9 @@ class PolicyEngine:
     def load(cls, path: Path) -> "PolicyEngine":
         if not path.exists():
             return cls()
-        raw = tomllib.loads(path.read_text())
+        raw = _known(tomllib.loads(path.read_text()), {"default", "site"}, "top-level")
+        if not isinstance(raw.get("site", {}), dict):
+            raise ValueError("policy: [site] must be a table of sites")
         default = _site(raw.get("default", {}), SitePolicy())
         sites = {origin_of(k): _site(v, default) for k, v in raw.get("site", {}).items()}
         return cls(default, sites)
