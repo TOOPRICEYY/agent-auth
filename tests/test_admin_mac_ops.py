@@ -12,7 +12,7 @@ from agent_auth.admin_api import admin_for
 from agent_auth.approvals import signing
 from agent_auth.policy.engine import PolicyEngine
 from agent_auth.policy.store import PolicyStore
-from conftest import Phone
+from conftest import Phone, add_approver
 from test_admin_api import App
 
 
@@ -44,7 +44,7 @@ def rig(tmp_path, monkeypatch):
     mac = Phone("dev_mac", "Mac mini")
     broker.devices.add(mac.device_id, mac.name, mac.public_key, mac.enc_public_key, "mac")
     phone = Phone("dev_phone", "iPhone")
-    broker.devices.add(phone.device_id, phone.name, phone.public_key, phone.enc_public_key, "phone")
+    add_approver(broker.devices, mac, phone, "phone")
     api = admin_for(broker)
     app = MacApp(mac, broker.broker_id)
     app.open_session(api)
@@ -103,7 +103,7 @@ def test_vault_put_refuses_plain_http_and_phones(rig, tmp_path):
     broker, api, app, home = rig
     assert refused(app.write(api, "vault.put", {"origin": "http://example.com"}, {"login": LOGIN})) == "insecure"
     phone = MacApp(Phone("dev_phone2", "Other phone"), broker.broker_id)
-    broker.devices.add(phone.phone.device_id, phone.phone.name, phone.phone.public_key, phone.phone.enc_public_key, "phone")
+    add_approver(broker.devices, app.phone, phone.phone, "phone")
     phone.open_session(api)
     assert refused(phone.write(api, "vault.put", {"origin": "https://github.com"}, {"login": LOGIN}))
 

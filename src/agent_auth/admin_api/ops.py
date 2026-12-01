@@ -34,10 +34,11 @@ def _str(args: dict, key: str, max_len: int = 200) -> str:
     return value.strip()
 
 
-def _device_row(d: Device, me: str) -> dict:
+def _device_row(d: Device, me: str, *, pending: bool = False) -> dict:
     return {
         "device_id": d.device_id,
-        "name": d.name,
+        "name": d.label,
+        "pending": pending,
         "kind": d.kind,
         "paired_at": d.paired_at,
         "same_computer": bool(d.machine_id),
@@ -127,7 +128,12 @@ def REGISTRY_NAMES() -> list[str]:  # noqa: N802 - read at call time, after daem
 
 @op("devices.list", Scope.READ, summary="Paired approvers (phones and Macs)")
 def devices_list(broker, args: dict, ctx: Ctx) -> dict:
-    return {"devices": [_device_row(d, ctx.device_id) for d in broker.devices.list()]}
+    # Waiting devices are listed so they can be seen and removed. They are
+    # confirmed only by scanning their code on a phone that counts (#11), never
+    # from this list: a tap here would let whoever wrote the record ask for it.
+    rows = [_device_row(d, ctx.device_id) for d in broker.devices.list()]
+    pending = getattr(broker.devices, "pending", lambda: [])()
+    return {"devices": rows + [_device_row(d, ctx.device_id, pending=True) for d in pending]}
 
 
 @op("devices.rename", Scope.WRITE, summary="Rename a paired device")
@@ -144,8 +150,8 @@ def devices_rename(broker, args: dict, ctx: Ctx) -> dict:
 @op("devices.unpair", Scope.WRITE, summary="Unpair a device; its grants and read sessions end now")
 def devices_unpair(broker, args: dict, ctx: Ctx) -> dict:
     device_id = _str(args, "device_id", 64)
-    target = broker.devices.get(device_id)
-    if target is None:
+    target = broker.devices.get(device_id) or getattr(broker.devices, "known", lambda _: None)(device_id)
+    if target is None or getattr(target, "removed", False):
         raise AdminError("not_found", "no such device")
     # Each vault item's key is sealed to specific devices. Removing the last
     # one that can open an item would make that login unopenable, forever.
@@ -159,7 +165,7 @@ def devices_unpair(broker, args: dict, ctx: Ctx) -> dict:
         )
     broker.devices.remove(device_id)
     ctx.api.end_sessions(device_id)
-    broker.audit.append("device.removed", device_id=device_id, name=target.name, by=ctx.device_id)
+    broker.audit.append("device.removed", device_id=device_id, name=target.label, by=ctx.device_id)
     return {"removed": device_id}
 
 

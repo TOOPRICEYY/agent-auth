@@ -18,7 +18,7 @@ from agent_auth.approvals.canonical import canonical_bytes
 from agent_auth.approvals.models import AgentInfo, Method, SealedText, SignedDecision
 from agent_auth.approvals.service import ApprovalDenied
 from agent_auth.state import load_broker
-from conftest import Phone
+from conftest import Phone, add_approver
 
 
 class App:
@@ -139,7 +139,7 @@ def test_forged_signature_and_unknown_device(rig, tmp_path):
 def test_session_ends_when_device_unpaired(rig):
     broker, api, app = rig
     other = Phone("dev_other", "Other")
-    broker.devices.add(other.device_id, other.name, other.public_key, other.enc_public_key)
+    add_approver(broker.devices, app.phone, other)
     app.open_session(api)
     oapp = App(other, broker.broker_id)
     oapp.open_session(api)
@@ -154,7 +154,7 @@ def test_cannot_unpair_last_key_holder(rig):
     broker, api, app = rig
     broker.vault.set_password("https://github.com", "work", PasswordLogin("me", Secret("pw")))
     late = Phone("dev_late", "Late phone")
-    broker.devices.add(late.device_id, late.name, late.public_key, late.enc_public_key)
+    add_approver(broker.devices, app.phone, late)
     app.open_session(api)
     out = run(api, app, app.call("devices.unpair", {"device_id": app.phone.device_id}))
     assert out["error"]["code"] == "last_key_holder"
@@ -179,7 +179,29 @@ def test_rename(rig):
     broker, api, app = rig
     app.open_session(api)
     assert run(api, app, app.call("devices.rename", {"device_id": app.phone.device_id, "name": "Gabriel's iPhone"}))["ok"]
-    assert broker.devices.get(app.phone.device_id).name == "Gabriel's iPhone"
+    renamed = broker.devices.get(app.phone.device_id)
+    assert renamed.label == "Gabriel's iPhone" and renamed.name == app.phone.name  # the signed name is untouched
+
+
+def test_renaming_an_endorsed_device_keeps_it_trusted(rig):
+    broker, api, app = rig
+    other = Phone("dev_other", "Other")
+    add_approver(broker.devices, app.phone, other)
+    app.open_session(api)
+    assert run(api, app, app.call("devices.rename", {"device_id": "dev_other", "name": "Spare phone"}))["ok"]
+    assert broker.devices.get("dev_other") is not None
+
+
+def test_pending_device_is_listed_but_cannot_call(rig):
+    broker, api, app = rig
+    waiting = Phone("dev_waiting", "Unconfirmed")
+    broker.devices.add(waiting.device_id, waiting.name, waiting.public_key, waiting.enc_public_key)
+    app.open_session(api)
+    rows = run(api, app, app.call("devices.list", session=True))["data"]["devices"]
+    assert {r["device_id"]: r["pending"] for r in rows} == {app.phone.device_id: False, "dev_waiting": True}
+    wapp = App(waiting, broker.broker_id)
+    wapp.transport_key = app.transport_key
+    assert run(api, wapp, wapp.call("devices.list"))["error"]["code"] == "unknown_device"
 
 
 async def test_lockout_refuses_sign_ins(rig):

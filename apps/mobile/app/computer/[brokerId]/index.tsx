@@ -54,7 +54,7 @@ export default function ComputerHome() {
         <Banner text={`Locked: every sign-in is refused until ${new Date(s.lockout.until * 1000).toLocaleString()}.`} />
       ) : null}
       {newDevices.map((d) => (
-        <Banner key={d.device_id} text={`New approver paired ${ago(d.paired_at)}: ${d.name} (${d.kind}). Not you? Unpair it in Devices.`} />
+        <Banner key={d.device_id} text={`${d.pending ? "A device is waiting to be confirmed" : "New approver paired"} ${ago(d.paired_at)}: ${d.name} (${d.kind}). Not you? Unpair it in Devices.`} />
       ))}
       {s && !s.audit.intact ? <Banner text="The audit log's hash chain is broken: an entry was edited or removed." /> : null}
 

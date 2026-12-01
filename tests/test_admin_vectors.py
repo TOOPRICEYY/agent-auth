@@ -56,7 +56,7 @@ def test_phone_sealed_write_is_accepted(tmp_path):
     api = _api(tmp_path)
     out = _open(api, api.dispatch(device_v["write"], "relay"), device_v["reply_secret"])
     assert out["ok"], out
-    assert api.broker.devices.get("dev_test").name == "work – “Gabriel”"
+    assert api.broker.devices.get("dev_test").label == "work – “Gabriel”"
 
 
 def test_phone_session_read_is_accepted(tmp_path):

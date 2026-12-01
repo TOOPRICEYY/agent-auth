@@ -58,6 +58,13 @@ class Device:
     # A removed device approves nothing and is sealed nothing. Its record is
     # kept because devices it signed for still trace their standing through it.
     removed: bool = False
+    # A name set later from an approver app. Not part of the endorsement, so
+    # renaming never undoes the signature that makes this device count.
+    nickname: str = ""
+
+    @property
+    def label(self) -> str:
+        return self.nickname or self.name
 
 
 def endorsement(device: Device, endorser_id: str, endorsed_at: int) -> dict:
@@ -212,12 +219,11 @@ class DeviceRegistry:
         return device
 
     def rename(self, device_id: str, name: str) -> Device | None:
-        from dataclasses import replace
-
+        """Set the display name. The paired `name` stays as signed for."""
         devices = self._load()
-        if device_id not in devices:
+        if device_id not in devices or devices[device_id].removed:
             return None
-        devices[device_id] = replace(devices[device_id], name=name)
+        devices[device_id] = replace(devices[device_id], nickname=name)
         self._save(devices)
         return devices[device_id]
 

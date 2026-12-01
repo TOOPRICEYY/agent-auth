@@ -28,6 +28,8 @@ export interface DeviceRow {
   same_computer: boolean;
   holds_vault_keys: boolean;
   is_you: boolean;
+  /** Paired but not yet confirmed by an approver that counts. Approves nothing until then. */
+  pending: boolean;
 }
 
 export interface GrantRow {

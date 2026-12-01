@@ -170,7 +170,7 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
         methods = sorted({item["kind"] for item in row["items"]})
         for item in row["items"]:
             item["approvers"] = [
-                {"device_id": d, "name": devices[d].name if d in devices else None, "kind": devices[d].kind if d in devices else None}
+                {"device_id": d, "name": devices[d].label if d in devices else None, "kind": devices[d].kind if d in devices else None}
                 for d in item["approvers"]
             ]
         rows.append(
@@ -294,7 +294,7 @@ def vault_import(broker, args: dict, ctx: Ctx) -> dict:
     chosen = [e for e in parsed.entries if e.origin in chosen_origins]
     try:
         counts = import_store.import_entries(
-            broker.vault, broker.audit, chosen, replace=_flag(args, "replace"), source=f"{parsed.format}, from {ctx.device.name}"
+            broker.vault, broker.audit, chosen, replace=_flag(args, "replace"), source=f"{parsed.format}, from {ctx.device.label}"
         )
     except NoDevice as e:
         raise AdminError("no_approver", str(e)) from e

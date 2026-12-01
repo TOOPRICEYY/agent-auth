@@ -60,7 +60,7 @@ export default function Devices() {
         <Row
           key={d.device_id}
           title={`${d.name}${d.is_you ? " (this phone)" : ""}`}
-          detail={`${d.kind === "mac" ? "Mac" : "Phone"} · paired ${ago(d.paired_at)}${d.same_computer ? " · on the same computer" : ""}${d.holds_vault_keys ? "" : " · cannot unlock saved logins"}`}
+          detail={`${d.pending ? "WAITING TO BE CONFIRMED · " : ""}${d.kind === "mac" ? "Mac" : "Phone"} · paired ${ago(d.paired_at)}${d.same_computer ? " · on the same computer" : ""}${d.holds_vault_keys ? "" : " · cannot unlock saved logins"}`}
           right={
             <>
               <LinkText onPress={() => rename(d)}>Rename</LinkText>
@@ -72,7 +72,8 @@ export default function Devices() {
         />
       ))}
       <Text style={{ color: theme.muted }}>
-        Each change asks for Face ID and is signed by this phone; the computer checks the signature before doing it. The
+        A device waiting to be confirmed approves nothing. Confirm it by scanning its code on a phone that already
+        approves (Settings › Show this phone's code on the new device); unpair it if you don't recognise it. Each change asks for Face ID and is signed by this phone; the computer checks the signature before doing it. The
         last device that can unlock saved logins cannot be unpaired.
       </Text>
       <Heading>Browsers</Heading>
