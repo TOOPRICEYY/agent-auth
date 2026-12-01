@@ -54,7 +54,8 @@ public enum LocalImport {
 
     /// `https://host[:port]` (or `http://localhost`), lower case, nothing else.
     public static func isOrigin(_ text: String) -> Bool {
-        let pattern = #"^(https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*|http://(localhost|127\.0\.0\.1))(:[0-9]{1,5})?$"#
+        // Underscores too: the broker's origin_of accepts them (vault_internal.example).
+        let pattern = #"^(https://[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*|http://(localhost|127\.0\.0\.1))(:[0-9]{1,5})?$"#
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 

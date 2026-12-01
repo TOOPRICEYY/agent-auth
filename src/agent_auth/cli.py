@@ -19,8 +19,10 @@ def _hand_over_export(given: list[str], path: str) -> list[str]:
     folder, and never gets it: it receives one open file, not a path.
     """
     takes_value = {"--format", "--site", "--sites-from", "--kind"}
+    # Look only after the "vault import" words, so a file named "import" or "vault" is not mistaken for them.
+    start = next((i + 2 for i in range(len(given) - 1) if given[i] == "vault" and given[i + 1] == "import"), 0)
     for i, arg in enumerate(given):
-        if arg == path and (i == 0 or given[i - 1] not in takes_value):
+        if i >= start and arg == path and given[i - 1] not in takes_value:
             try:
                 fd = os.open(path, os.O_RDONLY)
             except OSError as e:

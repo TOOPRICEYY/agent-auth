@@ -7,6 +7,7 @@ final class ImportTests: XCTestCase {
         XCTAssertTrue(LocalImport.isOrigin("https://github.com"))
         XCTAssertTrue(LocalImport.isOrigin("https://xn--bcher-kva.example:8443"))
         XCTAssertTrue(LocalImport.isOrigin("http://localhost:8080"))
+        XCTAssertTrue(LocalImport.isOrigin("https://vault_internal.example"))
         for bad in ["http://github.com", "https://github.com/", "https://GitHub.com", "github.com", "https://", "https://-a.com"] {
             XCTAssertFalse(LocalImport.isOrigin(bad), bad)
         }
