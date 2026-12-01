@@ -17,6 +17,7 @@ import {
   fillWhat,
   macInput,
   parseBrowserCard,
+  isBrowserCard,
 } from "../fill/fill";
 import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
@@ -354,5 +355,12 @@ describe("filling a login into Chrome", () => {
     expect(JSON.stringify(decision)).not.toContain("482913");
     expect(new TextDecoder().decode(openBox(CHROME_SK, decision.otp!, fillOtpInfo(request.id)))).toBe("482913");
     expect(fillWhat(request)).toBe("the code you type below");
+  });
+});
+
+describe("the Chrome extension's code in the pair scanner", () => {
+  it("is told apart from a pairing code before either is read", () => {
+    expect(isBrowserCard(broker.fill.browser_card)).toBe(true);
+    expect(isBrowserCard(broker.transfer.new_device_card)).toBe(false);
   });
 });
