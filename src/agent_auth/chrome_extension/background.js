@@ -313,6 +313,16 @@ function forget() {
 // this browser, though, and can read a page it is on: see the docs.
 
 const PATTERNS = ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"];
+
+/** Is this tab still the one in front, in the window last used? Checked again after the phone answers. */
+async function stillInFront(tabId) {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    return tab?.id === tabId;
+  } catch {
+    return false;
+  }
+}
 const RETRY_MS = 5_000;
 let agentPort = null;
 
@@ -409,6 +419,9 @@ async function agentFill(wish) {
     }
     if (opened.totp) what.code = await totpCode(opened.totp, Math.floor(Date.now() / 1000));
     if (opened.otp) what.code = opened.otp;
+    // The person may have switched tabs or windows while the phone was asked.
+    // Only the tab in front is ever filled for the agent, so look again now.
+    if (!(await stillInFront(tabId))) throw new Error("the tab was no longer the one in front, so nothing was filled");
     const documentIds = await framesOf(tabId, site.origin);
     const results = documentIds.length
       ? await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: fillFrame, args: [site.origin, what, { submit: true }] })

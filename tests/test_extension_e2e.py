@@ -524,6 +524,22 @@ def test_the_agent_cannot_have_a_tab_filled_that_is_not_in_front_or_not_on_that_
     front.close()
 
 
+def test_nothing_is_filled_if_another_tab_came_to_the_front_while_the_phone_was_asked(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    rig.page.bring_to_front()
+    other = rig.context.new_page()
+    other.goto(f"{rig.site.origin}/blank")
+    rig.page.bring_to_front()
+    answer = rig.agent_asks()
+    rig.phone_answers(before=other.bring_to_front)
+    until(lambda: answer, what="the agent's answer")
+    assert answer["status"] == "failed" and "no longer the one in front" in answer["detail"]
+    assert rig.page.input_value("input[name=password]") == ""
+    rig.send({"type": "seen", "tabId": rig.tab()})
+    other.close()
+    rig.page.bring_to_front()
+
+
 def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
     rig.page.goto(f"{rig.site.origin}/login")
     rig.page.bring_to_front()

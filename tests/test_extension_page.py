@@ -166,3 +166,11 @@ def test_the_look_before_asking_reads_no_values_and_nothing_elsewhere(browser):
     assert page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", ORIGIN) == {"inputs": 1, "password": False, "passwordInForm": False}
     assert page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", "https://other.example") is None
     page.close()
+
+
+def test_an_agents_fill_on_a_username_first_page_sends_that_form_on(browser):
+    html = '<form id="search"><input name="q"></form><form><input name="email" type="email"><button>Next</button></form>'
+    login = {**LOGIN, "username": "gabriel@example.com"}  # an e-mail box only submits an e-mail address
+    _, answer, sent, _ = agent_fill(browser, html, login)
+    assert answer["filled"] == ["username"] and answer["submitted"] is True
+    assert sent == [{"email": "gabriel@example.com"}]

@@ -79,6 +79,8 @@ export function fillFrame(origin, what, how = {}) {
     if (user) {
       put(user, what.username);
       filled.push("username");
+      // A username-first sign-in: this form is the one to send on to the password step.
+      toSubmit ??= user.form;
       // Leave the cursor where the person will want it next.
       if (password && filled.includes("password")) password.focus();
     }
