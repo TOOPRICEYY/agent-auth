@@ -37,7 +37,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer
+from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     FILL_TTL_S,
@@ -226,6 +226,16 @@ class BrowserFills:
     def _channels(self) -> list[ApprovalChannel]:
         return [c for c in self._channel_source() if c.signed]
 
+    def _counts(self, answer) -> bool:
+        """Signed by an approver that counts? An answer from anything else is passed over, not obeyed."""
+        decision = answer.decision
+        device = self._devices.get(decision.device_id)
+        if device is not None and signing.verify(device.public_key, wire(decision), answer.sig):
+            return True
+        self._audit.append("fill.ignored", request_id=decision.request_id, device=decision.device_id,
+                           why="not an approver" if device is None else "bad signature")
+        return False
+
     async def fill(
         self,
         *,
@@ -283,7 +293,8 @@ class BrowserFills:
         try:
             await asyncio.gather(*(c.deliver(signed) for c in self._channels))
             waits = [
-                asyncio.create_task(c.wait(request.id, timeout_s, model=SignedFillDecision)) for c in self._channels
+                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedFillDecision, admit=self._counts))
+                for c in self._channels
             ]
             try:
                 for finished in asyncio.as_completed(waits):

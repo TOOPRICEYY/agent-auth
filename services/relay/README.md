@@ -79,11 +79,11 @@ the device's, both issued when the mailbox is created.
 | `POST /v1/mailboxes` | admin | Create a mailbox. Returns `mailbox_id`, `broker_token`, `device_token`. |
 | `PUT /v1/mailboxes/{id}/push-target` | device | Register where to push: `{provider, target}`. Each approver registers its own; up to 8 are kept and every one is woken for a request. |
 | `POST /v1/mailboxes/{id}/pairing` | device | Send the device's two public keys (signing, encryption) and pairing proof. |
-| `GET /v1/mailboxes/{id}/pairing?wait=25` | broker | Long-poll for that message. |
+| `GET /v1/mailboxes/{id}/pairing?wait=25` | broker | Long-poll for that message. At least once: kept for 2 minutes and offered again 5 s after each hand-out, so a poll left behind by a listener that has gone cannot swallow it. |
 | `POST /v1/mailboxes/{id}/requests` | broker | Queue a signed approval request and push. |
 | `GET /v1/mailboxes/{id}/requests` | device | Fetch pending requests. |
-| `POST /v1/mailboxes/{id}/requests/{rid}/decision` | device | Post the signed decision. |
-| `GET /v1/mailboxes/{id}/requests/{rid}/decision?wait=25` | broker | Long-poll for it. 204 if none yet. |
+| `POST /v1/mailboxes/{id}/requests/{rid}/decision` | device | Post the signed decision. Up to 8 are kept per request, in order. |
+| `GET /v1/mailboxes/{id}/requests/{rid}/decision?after=n&wait=25` | broker | Long-poll for decision number `n` (default 0), returned as `{envelope, index}`. 204 if none yet. Asking `after=n` says the first `n` were passed over (signed by a device that does not count, or not a decision), and the request is listed for the apps again. |
 | `DELETE /v1/mailboxes/{id}/requests/{rid}` | broker | Withdraw a request. |
 | `PUT /v1/mailboxes/{id}/streams/{sid}` | broker | Open a hand-off stream: `{expires_at}` (at most 15 minutes, 2 per mailbox). |
 | `POST /v1/mailboxes/{id}/streams/{sid}/down` | broker | Replace the latest picture: `{seq, data}`, up to 1 MB. |
@@ -97,6 +97,6 @@ from one-time keys exchanged in a signed hand-off request and decision (see
 `src/agent_auth/handoff.py`). The relay keeps only the newest picture, so a
 slow phone skips frames instead of falling behind.
 | `POST /v1/mailboxes/{id}/admin` | device | Queue a signed admin call (protocol/ADMIN.md). |
-| `GET /v1/mailboxes/{id}/admin?wait=25` | broker | Long-poll for queued admin calls. 204 if none. |
+| `GET /v1/mailboxes/{id}/admin?wait=25` | broker | Long-poll for queued admin calls. 204 if none. At least once: a call stays until its result is posted and is handed out again 5 s after each hand-out (up to 6 times); the broker accepts each call id once. |
 | `POST /v1/mailboxes/{id}/admin/{cid}/result` | broker | Post the sealed, signed result. |
 | `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device | Long-poll for it; delivered once. |

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Protocol
+from collections.abc import Callable
+from typing import Any, Protocol
 
 from agent_auth.approvals.models import SignedDecision, SignedRequest
 
@@ -29,3 +30,20 @@ class ApprovalChannel(Protocol):
         ...
 
     async def cancel(self, request_id: str) -> None: ...
+
+
+async def wait_counted(channel, request_id: str, timeout_s: float, *, model=None, admit: Callable[[Any], bool]):
+    """A channel's wait, passing over answers from devices that do not count.
+
+    Anyone holding the mailbox's device token can post an answer: a paired
+    device nobody has confirmed yet, or one since removed. Such an answer must
+    not end the request, or any of them could cancel every login. `admit` says
+    whether an answer was signed by an approver that counts; a channel that can
+    hold several answers for one request (`skips_answers`) keeps waiting past
+    the others. Any other channel returns the first, as before, for the caller
+    to refuse.
+    """
+    kw = {} if model is None else {"model": model}
+    if getattr(channel, "skips_answers", False):
+        kw["admit"] = admit
+    return await channel.wait(request_id, timeout_s, **kw)

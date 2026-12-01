@@ -92,8 +92,13 @@ async def test_logins_draw_on_the_budget_and_silence_is_counted(tmp_path, device
     assert svc._reply_keys == {}  # and a refused request leaves no key behind
 
 
-async def test_what_is_not_a_decision_is_a_rejection_not_a_crash(devices, audit, phone):
-    """Anything holding the mailbox's device token can post an answer. Junk must end as 'rejected'."""
+async def test_what_is_not_a_decision_is_passed_over_not_a_crash(devices, audit, phone):
+    """Anything holding the mailbox's device token can post an answer. Junk must neither crash nor end the request.
+
+    It used to end it as 'rejected'. Junk is weaker evidence than an answer
+    from a device that does not count, and that one is passed over (so a
+    pending device cannot cancel logins); junk is passed over the same way.
+    """
     app = relay_app.create_app(providers={})
     transport = httpx.ASGITransport(app=app)
     base = "http://relay.test"
@@ -112,8 +117,8 @@ async def test_what_is_not_a_decision_is_a_rejection_not_a_crash(devices, audit,
             broker_id="brk_test", key=signing.generate_private_key(), devices=devices, audit=audit,
             channels=[Junk(base, box["mailbox_id"], box["broker_token"], client=broker_http)],
         )
-        with pytest.raises(ApprovalRejected, match="not a decision"):
-            await svc.request(origin="https://a.example", account="work", methods=[Method.PASSWORD], agent=AGENT)
+        with pytest.raises(ApprovalTimeout):
+            await svc.request(origin="https://a.example", account="work", methods=[Method.PASSWORD], agent=AGENT, timeout_s=2)
 
 
 # -- the relay -----------------------------------------------------------------

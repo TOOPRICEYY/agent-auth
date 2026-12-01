@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from agent_auth_relay import admin_channel, push
 from agent_auth_relay.store import (
+    MAX_DECISIONS,
     MAX_ENVELOPE_BYTES,
     MAX_FRAME_BYTES,
     MAX_INPUT_BYTES,
@@ -31,6 +32,8 @@ from agent_auth_relay.store import (
 
 log = logging.getLogger("agent_auth_relay")
 MAX_WAIT_S = 30
+REDELIVER_S = admin_channel.REDELIVER_S
+PAIRING_KEEP_S = 120  # a device's answer to a pairing code; the code itself lasts five minutes
 # The largest body any endpoint takes is one hand-off frame; the rest is JSON around it.
 MAX_BODY_BYTES = MAX_FRAME_BYTES + 64 * 1024
 
@@ -225,21 +228,38 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
     @app.post("/v1/mailboxes/{mailbox_id}/pairing", status_code=202)
     async def post_pairing(body: PairingIn, box: Mailbox = Depends(box_as("device"))):
         box.pairing = body.model_dump()
+        box.pairing_at, box.pairing_handed = time.time(), 0.0
         box.paired.set()
         return {"ok": True}
 
+    def pairing_due(box: Mailbox, now: float) -> bool:
+        if box.pairing is not None and now - box.pairing_at > PAIRING_KEEP_S:
+            box.pairing = None
+        return box.pairing is not None and (box.pairing_handed == 0.0 or now - box.pairing_handed >= REDELIVER_S)
+
     @app.get("/v1/mailboxes/{mailbox_id}/pairing")
     async def get_pairing(wait: int = 0, box: Mailbox = Depends(box_as("broker"))):
-        if box.pairing is None and wait > 0:
+        # At least once, like the admin channel: there is no acknowledgement, so
+        # the message stays for PAIRING_KEEP_S and is handed out again when
+        # REDELIVER_S has passed. A long poll left parked by a `pair` that has
+        # gone (or the one-shot check that the mailbox exists) can no longer
+        # swallow it; the pairing still listening gets it a moment later. A
+        # listener that has already recorded the device has stopped asking.
+        deadline = time.monotonic() + min(max(wait, 0), MAX_WAIT_S)
+        while not pairing_due(box, time.time()):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return Response(status_code=204)
+            timeout = left
+            if box.pairing is not None:
+                timeout = max(0.05, min(left, box.pairing_handed + REDELIVER_S - time.time()))
+            box.paired.clear()
             try:
-                await asyncio.wait_for(box.paired.wait(), timeout=min(wait, MAX_WAIT_S))
+                await asyncio.wait_for(box.paired.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 pass
-        if box.pairing is None:
-            return Response(status_code=204)
-        message, box.pairing = box.pairing, None  # delivered once
-        box.paired.clear()
-        return message
+        box.pairing_handed = time.time()
+        return box.pairing
 
     @app.post("/v1/mailboxes/{mailbox_id}/requests", status_code=202)
     async def post_request(body: RequestIn, box: Mailbox = Depends(box_as("broker"))):
@@ -277,25 +297,34 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         req = box.requests.get(request_id)
         if req is None or req.expires_at <= time.time():
             raise HTTPException(404, "no such pending request")
-        if req.decision is not None:
-            raise HTTPException(409, "already decided")
-        req.decision = body.envelope
+        # Not refused while an earlier answer waits: the relay cannot tell
+        # whether that one counts, and the broker takes the first that does.
+        if len(req.decisions) >= MAX_DECISIONS:
+            raise HTTPException(429, "too many answers to this request")
+        req.decisions.append(body.envelope)
         req.decided.set()
+        req.decided = asyncio.Event()
         return {"ok": True}
 
     @app.get("/v1/mailboxes/{mailbox_id}/requests/{request_id}/decision")
-    async def get_decision(request_id: str, wait: int = 0, box: Mailbox = Depends(box_as("broker"))):
+    async def get_decision(
+        request_id: str, wait: int = 0, after: int | None = None, box: Mailbox = Depends(box_as("broker"))
+    ):
+        """The first answer; with `after`, the first after those the broker passed over."""
         req = box.requests.get(request_id)
         if req is None:
             raise HTTPException(404, "no such request")
-        if req.decision is None and wait > 0:
+        index = 0 if after is None else max(0, after)
+        if after is not None:
+            req.passed = max(req.passed, min(index, len(req.decisions)))
+        if index >= len(req.decisions) and wait > 0:
             try:
                 await asyncio.wait_for(req.decided.wait(), timeout=min(wait, MAX_WAIT_S))
             except asyncio.TimeoutError:
                 pass
-        if req.decision is None:
+        if index >= len(req.decisions):
             return Response(status_code=204)
-        return {"envelope": req.decision}
+        return {"envelope": req.decisions[index], "index": index}
 
     # -- hand-off streams: opaque, end-to-end encrypted, short-lived ---------
 

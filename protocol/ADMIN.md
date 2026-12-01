@@ -96,7 +96,7 @@ paired later, is an approver; it is not a second administrator.
 | Method and path | Caller |
 |---|---|
 | `POST /v1/mailboxes/{id}/admin` `{envelope}` | device |
-| `GET /v1/mailboxes/{id}/admin?wait=25` | broker, returns `{calls: [{id, envelope}]}` |
+| `GET /v1/mailboxes/{id}/admin?wait=25` | broker, returns `{calls: [{id, envelope}]}`; at least once (a call unanswered 5 s after it was handed out is handed out again) |
 | `POST /v1/mailboxes/{id}/admin/{cid}/result` `{envelope}` | broker |
 | `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device, delivered once |
 

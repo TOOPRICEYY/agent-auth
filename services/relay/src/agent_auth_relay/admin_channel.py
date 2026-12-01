@@ -7,6 +7,13 @@ happened, its size and timing, and nothing else (protocol/ADMIN.md).
 
 Kept beside the mailbox store rather than inside it, keyed by mailbox id, so
 nothing about existing mailboxes changes.
+
+Delivery is at least once. A call stays queued until the broker posts its
+result, and one handed out but not answered within REDELIVER_S is handed out
+again. A long poll whose broker has gone (restarted, crashed, its connection
+dropped on the way) can still be parked here; when a call arrives it may be
+the one woken, and what it takes would otherwise be lost with it. A copy
+arriving twice is harmless: the broker accepts each call id once.
 """
 
 from __future__ import annotations
@@ -24,6 +31,8 @@ MAX_QUEUED_CALLS = 32
 MAX_ADMIN_ENVELOPE_BYTES = 256 * 1024
 KEEP_S = 300
 MAX_WAIT_S = 30
+REDELIVER_S = 5  # well under a phone's patience, well over a broker's round trip
+MAX_DELIVERIES = 6  # a call the broker keeps dropping (it cannot read it) stops being offered
 
 
 class EnvelopeIn(BaseModel):
@@ -35,6 +44,7 @@ class _Box:
     calls: "OrderedDict[str, tuple[float, dict]]" = field(default_factory=OrderedDict)
     results: dict[str, tuple[float, dict]] = field(default_factory=dict)
     seen: dict[str, float] = field(default_factory=dict)  # call ids ever queued, so one cannot be queued twice
+    handed: dict[str, tuple[float, int]] = field(default_factory=dict)  # call id -> (last handed out, times)
     called: asyncio.Event = field(default_factory=asyncio.Event)
     answered: dict[str, asyncio.Event] = field(default_factory=dict)
 
@@ -46,6 +56,32 @@ class _Box:
         for k in [k for k, t in self.seen.items() if t < cutoff]:
             del self.seen[k]
             self.answered.pop(k, None)
+        now = time.time()
+        for k, (last, times) in list(self.handed.items()):
+            if k not in self.calls:
+                del self.handed[k]
+            elif times >= MAX_DELIVERIES and now - last >= REDELIVER_S:
+                # Offered over and over and never answered: the broker cannot
+                # read it. Free its place in the queue.
+                del self.calls[k], self.handed[k]
+
+    def due(self, now: float) -> list[str]:
+        """Calls to hand out now: never handed out, or handed out and not answered in time."""
+        out = []
+        for k in self.calls:
+            last, times = self.handed.get(k, (0.0, 0))
+            if times == 0 or (times < MAX_DELIVERIES and now - last >= REDELIVER_S):
+                out.append(k)
+        return out
+
+    def next_due(self) -> float | None:
+        """When the earliest unanswered call may be handed out again, if any will be."""
+        times = [last + REDELIVER_S for k, (last, n) in self.handed.items() if k in self.calls and n < MAX_DELIVERIES]
+        return min(times) if times else None
+
+    def answer(self, cid: str) -> None:
+        self.calls.pop(cid, None)
+        self.handed.pop(cid, None)
 
 
 def register(app: FastAPI, box_as) -> None:
@@ -85,16 +121,29 @@ def register(app: FastAPI, box_as) -> None:
     @app.get("/v1/mailboxes/{mailbox_id}/admin")
     async def take_calls(wait: int = 0, box=Depends(box_as("broker"))):
         b = state(box)
-        if not b.calls and wait > 0:
-            b.called.clear()
+        deadline = time.monotonic() + min(max(wait, 0), MAX_WAIT_S)
+        while True:
+            now = time.time()
+            ready = b.due(now)
+            left = deadline - time.monotonic()
+            if ready or left <= 0:
+                break
+            # Wake for a new call, or when one handed out earlier falls due again.
+            later = b.next_due()
+            timeout = left if later is None else max(0.05, min(left, later - now))
+            b.called.clear()  # no await since due(): a call posted meanwhile is already in `ready`
             try:
-                await asyncio.wait_for(b.called.wait(), timeout=min(wait, MAX_WAIT_S))
+                await asyncio.wait_for(b.called.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 pass
-        if not b.calls:
+        if not ready:
             return Response(status_code=204)
-        taken = [{"id": k, "envelope": env} for k, (_, env) in b.calls.items()]
-        b.calls.clear()
+        now = time.time()
+        taken = []
+        for k in ready:
+            _, times = b.handed.get(k, (0.0, 0))
+            b.handed[k] = (now, times + 1)
+            taken.append({"id": k, "envelope": b.calls[k][1]})
         return {"calls": taken}
 
     @app.post("/v1/mailboxes/{mailbox_id}/admin/{cid}/result", status_code=202)
@@ -106,6 +155,7 @@ def register(app: FastAPI, box_as) -> None:
         if cid in b.results:
             raise HTTPException(409, "already answered")
         b.results[cid] = (time.time(), body.envelope)
+        b.answer(cid)  # answered: not handed out again
         if cid in b.answered:
             b.answered[cid].set()
         return {"ok": True}

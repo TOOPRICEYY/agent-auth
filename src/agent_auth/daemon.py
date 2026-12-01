@@ -548,7 +548,7 @@ def _relay_channel():
     from agent_auth.approvals.channels.relay import RelayChannel
 
     relay = state.load_relay_config(HOME)
-    return RelayChannel(relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
+    return RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
 
 
 async def _start_handoff(name: str, body: SignInIn) -> dict:

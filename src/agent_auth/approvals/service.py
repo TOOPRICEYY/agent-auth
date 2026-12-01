@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer
+from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     AgentInfo,
@@ -353,6 +353,16 @@ class ApprovalService:
     def _channels(self) -> list[ApprovalChannel]:
         return self._channel_source()
 
+    def _counts(self, signed_decision: SignedDecision) -> bool:
+        """Signed by an approver that counts? An answer from anything else is passed over, not obeyed."""
+        decision = signed_decision.decision
+        device = self._devices.get(decision.device_id)
+        if device is not None and signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
+            return True
+        self._audit.append("approval.ignored", request_id=decision.request_id, device=decision.device_id,
+                           why="not an approver" if device is None else "bad signature")
+        return False
+
     async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
         """Ask the human and wait. Returns a Grant or raises an ApprovalError."""
         if self._locked():
@@ -392,7 +402,7 @@ class ApprovalService:
         )
         try:
             await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
-            waits = [asyncio.create_task(c.wait(request.id, timeout_s)) for c in signed_channels]
+            waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=self._counts)) for c in signed_channels]
             try:
                 for finished in asyncio.as_completed(waits):
                     signed_decision = await finished
