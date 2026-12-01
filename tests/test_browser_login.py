@@ -347,3 +347,13 @@ async def test_a_wrong_authenticator_seed_gets_one_second_try_and_no_more(site, 
     assert "two authenticator codes" in outcome.detail
     codes = [form["otp"] for path, form in site.posts if path == "/login/totp"]
     assert len(codes) == 2 and codes[0] != codes[1]  # the second try was a new code, never the same one again
+
+
+async def test_a_password_box_that_arrives_late_beside_the_name_is_still_filled(site, page, devices, audit, phone):
+    vault, _, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    await page.goto(site.origin + "/reveal")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT, reason="test")
+
+    assert outcome.status == "signed_in", outcome
+    logins = [form for path, form in site.posts if path == "/login"]
+    assert logins == [{"username": USERNAME, "password": PASSWORD}]  # one submission, with both

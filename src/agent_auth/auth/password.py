@@ -42,7 +42,9 @@ class PasswordMethod:
                 "Check the stored login (`agent-auth vault add` replaces it) or sign in by hand",
             )
         if not has_pass and has_user and "username" in ctx.sent:
-            if await _gone(page, detect.USERNAME):
+            # Some sites keep the name box and bring the password box in beside
+            # it a moment later. Either change means the name was accepted.
+            if await _moved_on(page):
                 return StepResult(StepStatus.ADVANCED, "waited for the site")
             return StepResult(
                 StepStatus.NEEDS_HUMAN,
@@ -79,3 +81,14 @@ async def _gone(page, selector: str) -> bool:
         return True
     except Exception:
         return False
+
+
+async def _moved_on(page) -> bool:
+    """After a username: True once the password box appears or the name box goes, within a few seconds."""
+    waited = 0
+    while waited < SLOW_SITE_MS:
+        if await page.locator(detect.PASSWORD).count() > 0 or await page.locator(detect.USERNAME).count() == 0:
+            return True
+        await page.wait_for_timeout(200)
+        waited += 200
+    return False
