@@ -19,6 +19,14 @@ base64url. Canonical form: UTF-8 JSON, keys sorted, no whitespace, no floats.
 | `schemas/*.schema.json` | `python protocol/gen.py` (from the pydantic models) | reference |
 | `testvectors/broker-v1.json` | `python protocol/gen.py` | `apps/mobile` tests |
 | `testvectors/device-v1.json` | `GEN_VECTORS=1 npm test` in `apps/mobile` | `tests/test_vectors.py` |
+| `testvectors/device-webauthn-v1.json` | `GEN_VECTORS=1 npm test` in `apps/mobile` | `tests/test_vectors.py`, the Mac tests |
+
+Enclave mode adds an optional `webauthn` field to `ApprovalRequest` (the
+passkey ceremony for the approver holding the key) and to `Decision` (its
+answer). The field is **absent**, not null, when unused, so messages without
+it are byte-for-byte what older apps sign and hash. The `webauthn` section of
+`broker-v1.json` holds a sign-in, a registration, the exact authenticator data
+an approver must build for each, and ceremonies every approver must refuse.
 
 The keys in the vectors are fixed and public. They exist only so each side can
 prove it reads what the other writes.

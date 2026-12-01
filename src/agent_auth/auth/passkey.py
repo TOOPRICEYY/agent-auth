@@ -30,6 +30,9 @@ Lifecycle of the key material in the browser: it is injected only after
 approval, only for the one ceremony, and the authenticator is removed straight
 after, so the key does not sit in a browser the agent goes on to drive.
 
+Enclave mode (opt-in, auth/enclave_passkey.py) keeps the key in an approver's
+Secure Enclave instead; this method uses it whenever the account has one.
+
 STATUS: implemented and covered by tests/test_browser_login.py against a local
 page, and confirmed against webauthn.io in real Chrome. Sites whose button
 wording is unusual need `passkey_button` in policy.toml.
