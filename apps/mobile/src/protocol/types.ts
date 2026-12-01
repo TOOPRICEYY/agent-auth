@@ -26,6 +26,30 @@ export interface ApprovalRequest {
   /** Longest timed grant policy allows, in seconds. 0 means once only. */
   max_ttl_s: number;
   wants_otp: boolean;
+  /** One-time public key for this request. Released keys and the OTP are sealed to it. */
+  reply_key: string;
+  /** Vault keys this login needs, each sealed to a paired phone. */
+  keys: WrappedKey[];
+}
+
+/** A vault item's key, sealed to one phone's encryption key. */
+export interface WrappedKey {
+  item: string;
+  device_id: string;
+  epk: string;
+  ct: string;
+}
+
+/** The same key on its way back, re-sealed to the request's reply key. */
+export interface ReleasedKey {
+  item: string;
+  epk: string;
+  ct: string;
+}
+
+export interface SealedText {
+  epk: string;
+  ct: string;
 }
 
 export interface SignedRequest {
@@ -42,8 +66,9 @@ export interface Decision {
   ttl_s: number;
   device_id: string;
   decided_at: number;
+  keys: ReleasedKey[];
   /** Always present, null when unused, to match the broker's serialisation. */
-  otp: string | null;
+  otp: SealedText | null;
 }
 
 export interface SignedDecision {

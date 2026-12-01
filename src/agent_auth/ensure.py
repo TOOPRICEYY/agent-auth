@@ -8,12 +8,17 @@ import time
 import urllib.error
 import urllib.request
 
-from agent_auth import BASE, HOME, ensure_home
+from agent_auth import BASE, HOME, auth_headers, ensure_home
+
+
+# No proxy for localhost, whatever the environment says.
+_local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def daemon_ok() -> bool:
     try:
-        with urllib.request.urlopen(f"{BASE}/health", timeout=0.6) as r:
+        req = urllib.request.Request(f"{BASE}/health", headers=auth_headers())
+        with _local.open(req, timeout=0.6) as r:
             return r.status == 200
     except (urllib.error.URLError, TimeoutError, OSError):
         return False

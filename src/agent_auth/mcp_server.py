@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import httpx
 
-from agent_auth import BASE
+from agent_auth import BASE, auth_headers
 from agent_auth.ensure import ensure_daemon
 
 from mcp.server import MCPServer
 
 mcp = MCPServer("agent-auth")
-http = httpx.Client(base_url=BASE, timeout=120.0)
+# trust_env=False: never route calls to our own daemon, token included, through a proxy.
+http = httpx.Client(base_url=BASE, timeout=120.0, headers=auth_headers(), trust_env=False)
 
 
 def _err(e: httpx.HTTPStatusError) -> str:

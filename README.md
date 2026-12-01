@@ -10,9 +10,9 @@ Built on [omdivyatej/agent-login](https://github.com/omdivyatej/agent-login)
 logged into, so most logins never happen at all. agent-auth adds what to do
 when one does.
 
-> **Status: scaffold.** The approval protocol, pairing, relay, password, TOTP
-> and passkey paths are implemented and tested. The vault is a stub and the
-> phone app has not been run on a device yet. See the status table in
+> **Status: early.** The approval protocol, pairing, relay, the encrypted
+> vault, and the password, TOTP and passkey paths are implemented and tested.
+> The phone app has not been run on a device yet. See the status table in
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), which also explains every
 > design choice.
 
@@ -48,6 +48,19 @@ agent-auth pair --relay http://<relay-host>:8787   # shows a QR code
 
 Scan it in the app. `agent-auth devices` lists paired phones, `agent-auth audit
 --verify` checks the log has not been altered.
+
+## Store a login
+
+```bash
+agent-auth vault add https://github.com/login --totp   # asks for the password and authenticator seed at a hidden prompt
+agent-auth vault list
+agent-auth vault remove https://github.com
+```
+
+Secrets are only accepted from the keyboard, never as arguments. Each one is
+encrypted under a key that only your paired phone can unlock, so pair first.
+The computer cannot read the vault on its own; see "The vault" in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 MCP tools: `login`, `list_accounts`, and from upstream `sign_in`,
 `complete_sign_in`, `browse`, `list_sessions`, `revoke`.

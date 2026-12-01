@@ -32,7 +32,7 @@ from agent_auth.auth.password import PasswordMethod
 from agent_auth.auth.push_2fa import Push2faMethod
 from agent_auth.auth.totp import TotpMethod
 from agent_auth.policy.engine import PolicyEngine, origin_of
-from agent_auth.vault.base import Account, Vault
+from agent_auth.vault.base import Account, Vault, VaultLocked
 
 MAX_STEPS = 6
 
@@ -94,10 +94,13 @@ class Orchestrator:
             now = int(time.time())
             # First what this login was itself granted (covers password then
             # TOTP with one tap), then a timed grant the human left standing.
+            # A grant is reusable only if it still holds the key of every
+            # item this step needs. If a password was replaced since, ask again.
+            needed = {k.item for k in self.vault.key_requests(ctx.origin, ctx.account.label, [method])}
             for grant in mine:
-                if grant.covers(ctx.origin, ctx.account.label, method, now):
+                if grant.covers(ctx.origin, ctx.account.label, method, now) and needed <= set(grant.keys):
                     return grant
-            standing = self.approvals.find_grant(ctx.origin, ctx.account.label, method)
+            standing = self.approvals.find_grant(ctx.origin, ctx.account.label, method, needed)
             if standing:
                 return standing
         site = self.policy.for_origin(ctx.origin)
@@ -112,6 +115,9 @@ class Orchestrator:
             reason=reason,
             max_ttl_s=site.grant_ttl_s(),
             wants_otp=wants_otp,
+            # The sealed keys for everything this login may need go out with
+            # the request, so one approval releases password and TOTP together.
+            keys=self.vault.key_requests(ctx.origin, ctx.account.label, methods),
         )
 
     async def login(self, *, session: str, page: Any, account: Account, agent: AgentInfo, reason: str = "") -> LoginOutcome:
@@ -156,6 +162,10 @@ class Orchestrator:
                     return done("denied", str(e))
                 if ctx.grant not in mine:
                     mine.append(ctx.grant)
+                try:
+                    ctx.secrets = self.vault.unlock(ctx.origin, account.label, [method.method], ctx.grant.keys)
+                except VaultLocked as e:
+                    return done("failed", str(e))
 
             try:
                 result = await method.perform(ctx, challenge)

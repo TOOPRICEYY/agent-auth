@@ -30,6 +30,6 @@ export function parseOffer(uri: string): PairingOffer {
   return offer;
 }
 
-export function pairingProof(secret: string, device: { device_id: string; name: string; public_key: string }): string {
+export function pairingProof(secret: string, device: { device_id: string; name: string; public_key: string; enc_public_key: string }): string {
   return b64uEncode(hmac(sha256, b64uDecode(secret), canonicalBytes(device)));
 }

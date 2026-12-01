@@ -5,6 +5,7 @@ Files (all 0600, all local):
   broker_key.pem   P-256 key that signs approval requests   TODO: OS keystore
   devices.json     paired phones and their public keys
   relay.json       relay URL, mailbox id and tokens (set by `agent-auth pair`)
+  vault.json       encrypted secrets; their keys are sealed to the phone, not stored here
   policy.toml      per-site rules, written by the human
   audit.jsonl      hash-chained log
 """
@@ -74,7 +75,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
     devices = DeviceRegistry(home / "devices.json")
     audit = AuditLog(home / "audit.jsonl")
     policy = PolicyEngine.load(home / "policy.toml")
-    vault = vault or LocalVault(home / "vault.bin")
+    vault = vault or LocalVault(home / "vault.json", devices)
 
     channels: list[ApprovalChannel] = []
     relay = load_relay_config(home)

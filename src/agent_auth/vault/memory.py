@@ -1,10 +1,11 @@
-"""In-memory vault for tests and local experiments. Nothing is persisted."""
+"""In-memory vault for tests and local experiments. Nothing is persisted or encrypted."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 
-from agent_auth.vault.base import Account, PasskeyCredential, PasswordLogin, TotpSeed
+from agent_auth.approvals.models import Method, WrappedKey
+from agent_auth.vault.base import Account, PasskeyCredential, PasswordLogin, TotpSeed, Unlocked
 
 
 class MemoryVault:
@@ -36,14 +37,15 @@ class MemoryVault:
             )
         return out
 
-    def password(self, origin: str, label: str) -> PasswordLogin | None:
-        return self._passwords.get((origin, label))
+    def key_requests(self, origin: str, label: str, methods: list[Method]) -> list[WrappedKey]:
+        return []
 
-    def totp(self, origin: str, label: str) -> TotpSeed | None:
-        return self._totp.get((origin, label))
-
-    def passkeys(self, rp_id: str, label: str) -> list[PasskeyCredential]:
-        return [c for (_, lbl), creds in self._passkeys.items() if lbl == label for c in creds if c.rp_id == rp_id]
+    def unlock(self, origin: str, label: str, methods: list[Method], keys: dict[str, bytes]) -> Unlocked:
+        return Unlocked(
+            password=self._passwords.get((origin, label)) if Method.PASSWORD in methods else None,
+            totp=self._totp.get((origin, label)) if Method.TOTP in methods else None,
+            passkeys=list(self._passkeys.get((origin, label), [])) if Method.PASSKEY in methods else [],
+        )
 
     def save_passkey(self, origin: str, label: str, credential: PasskeyCredential) -> None:
         self._passkeys.setdefault((origin, label), []).append(credential)
@@ -53,3 +55,6 @@ class MemoryVault:
             for i, c in enumerate(creds):
                 if c.credential_id == credential_id:
                     creds[i] = replace(c, sign_count=sign_count)
+
+    def sign_count(self, credential_id: str) -> int:
+        return next(c.sign_count for creds in self._passkeys.values() for c in creds if c.credential_id == credential_id)

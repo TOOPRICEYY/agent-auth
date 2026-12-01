@@ -1,0 +1,61 @@
+"""Process and API hardening for the daemon.
+
+The daemon is the one process that ever holds a decrypted secret, briefly,
+during an approved login. These measures shrink who can reach it and what a
+crash or a debugger can take from it.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import hmac
+import sys
+
+from agent_auth import PORT, daemon_token
+
+_PR_SET_DUMPABLE = 4
+
+
+def harden_process() -> list[str]:
+    """Best effort; returns what was applied so startup can log it."""
+    applied = []
+    try:
+        import resource  # Unix only; Windows has no core files to turn off
+
+        # No core files: a crash must not write memory, secrets included, to disk.
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        applied.append("core dumps off")
+    except (ImportError, ValueError, OSError):
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            # Non-dumpable also makes /proc/<pid>/mem and ptrace unavailable to
+            # other processes of the same user (they need root or
+            # CAP_SYS_PTRACE). That is the "agent with a shell reads the
+            # daemon's memory" attack.
+            if ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0:
+                applied.append("not dumpable, ptrace by same user blocked")
+        except (OSError, AttributeError):
+            pass
+    # TODO(macos): ptrace(PT_DENY_ATTACH) and the hardened runtime do the same job there.
+    return applied
+
+
+def allowed_hosts() -> set[str]:
+    return {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+
+
+def check_request(host: str | None, authorization: str | None) -> str | None:
+    """Return None if the request may proceed, else a reason.
+
+    Host check: defeats DNS rebinding, where a web page's own domain is
+    re-pointed at 127.0.0.1 so the browser treats our API as same-origin. Such
+    a request arrives with the attacker's hostname in Host.
+    Token check: defeats every other local caller that is not you.
+    """
+    if (host or "").lower() not in allowed_hosts():
+        return "unexpected Host header"
+    given = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    if not hmac.compare_digest(given.encode(), daemon_token().encode()):
+        return "missing or wrong daemon token"
+    return None

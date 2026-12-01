@@ -23,8 +23,8 @@ use). Properties worth having:
     USB security key) but is Linux-only; it can be a second backend later.
 
 The cost, stated plainly: a software key is weaker than a hardware one. Anyone
-who can read the vault can clone the passkey. The mitigations are the same as
-for passwords: encrypted vault, per-use phone approval, and OS-user isolation.
+who can decrypt the vault can clone the passkey. That takes the phone, as for
+passwords: the key that opens it is released only by an approval.
 
 Lifecycle of the key material in the browser: it is injected only after
 approval, only for the one ceremony, and the authenticator is removed straight
@@ -144,12 +144,7 @@ class PasskeyMethod:
         return any(rp_id_matches(rp, ctx.origin) for rp in ctx.account.passkey_rp_ids)
 
     async def perform(self, ctx: AuthContext, challenge: Challenge) -> StepResult:
-        creds = [
-            c
-            for rp in ctx.account.passkey_rp_ids
-            if rp_id_matches(rp, ctx.origin)
-            for c in ctx.vault.passkeys(rp, ctx.account.label)
-        ]
+        creds = [c for c in ctx.secrets.passkeys if rp_id_matches(c.rp_id, ctx.origin)]
         if not creds:
             return StepResult(StepStatus.NEEDS_HUMAN, "no agent passkey enrolled for this site")
 

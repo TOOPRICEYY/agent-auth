@@ -52,7 +52,7 @@ class TotpMethod:
         return ctx.account.has_totp
 
     async def perform(self, ctx: AuthContext, challenge: Challenge) -> StepResult:
-        seed = ctx.vault.totp(ctx.origin, ctx.account.label)
+        seed = ctx.secrets.totp
         if seed is None:
             return StepResult(StepStatus.NEEDS_HUMAN, "no TOTP seed stored for this account")
         ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)

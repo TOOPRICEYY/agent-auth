@@ -66,12 +66,21 @@ def new_secret() -> str:
     return b64u_encode(secrets.token_bytes(32))
 
 
-def proof(secret: str, *, device_id: str, name: str, public_key: str) -> str:
-    """What the phone computes. Mirrored in apps/mobile/src/pairing/pair.ts."""
-    message = canonical_bytes({"device_id": device_id, "name": name, "public_key": public_key})
+def proof(secret: str, *, device_id: str, name: str, public_key: str, enc_public_key: str) -> str:
+    """What the phone computes. Mirrored in apps/mobile/src/pairing/offer.ts.
+
+    Both of the phone's public keys are covered, so neither can be swapped in transit.
+    """
+    message = canonical_bytes(
+        {"device_id": device_id, "name": name, "public_key": public_key, "enc_public_key": enc_public_key}
+    )
     return b64u_encode(hmac.new(b64u_decode(secret), message, hashlib.sha256).digest())
 
 
-def verify_proof(secret: str, *, device_id: str, name: str, public_key: str, given: str) -> bool:
-    expected = proof(secret, device_id=device_id, name=name, public_key=public_key)
+def verify_proof(
+    secret: str, *, device_id: str, name: str, public_key: str, enc_public_key: str, given: str
+) -> bool:
+    expected = proof(
+        secret, device_id=device_id, name=name, public_key=public_key, enc_public_key=enc_public_key
+    )
     return hmac.compare_digest(expected, given)

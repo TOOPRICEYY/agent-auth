@@ -24,6 +24,20 @@ def main(argv: list[str] | None = None) -> None:
     aud.add_argument("--verify", action="store_true")
     aud.add_argument("-n", type=int, default=20)
 
+    vault = sub.add_parser("vault", help="store, list or remove logins (keys are sealed to your phone)")
+    vsub = vault.add_subparsers(dest="vault_cmd", required=True)
+    vadd = vsub.add_parser("add", help="store a login; secrets are typed at a hidden prompt")
+    vadd.add_argument("url")
+    vadd.add_argument("--label", default="default", help="name for this account, shown on the phone")
+    vadd.add_argument("--username", default=None)
+    vadd.add_argument("--totp", action="store_true", help="also store an authenticator seed")
+    vadd.add_argument("--totp-only", action="store_true", help="store only an authenticator seed")
+    vsub.add_parser("list", help="show stored accounts (labels only)")
+    vrm = vsub.add_parser("remove", help="delete stored secrets for an account")
+    vrm.add_argument("url")
+    vrm.add_argument("--label", default="default")
+    vrm.add_argument("--kind", choices=["password", "totp", "passkey"], default=None)
+
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
 
@@ -36,18 +50,29 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if cmd == "status":
-        from agent_auth import BASE
-        from agent_auth.ensure import daemon_ok
+        from agent_auth import BASE, auth_headers
+        from agent_auth.ensure import _local, daemon_ok
 
         if not daemon_ok():
             print("daemon down")
             sys.exit(1)
-        with urllib.request.urlopen(f"{BASE}/health") as r:
+        with _local.open(urllib.request.Request(f"{BASE}/health", headers=auth_headers())) as r:
             print(json.dumps(json.load(r), indent=2))
         return
 
-    if cmd in ("pair", "devices", "audit"):
+    if cmd in ("pair", "devices", "audit", "vault"):
         from agent_auth import admin
+
+        if cmd == "vault":
+            if args.vault_cmd == "add":
+                sys.exit(
+                    admin.vault_add(
+                        args.url, args.label, args.username, not args.totp_only, args.totp or args.totp_only
+                    )
+                )
+            if args.vault_cmd == "list":
+                sys.exit(admin.vault_list())
+            sys.exit(admin.vault_remove(args.url, args.label, args.kind))
 
         if cmd == "pair":
             sys.exit(admin.pair(args.relay, args.relay_token))

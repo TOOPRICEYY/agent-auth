@@ -69,12 +69,15 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
                 device_id=msg["device_id"],
                 name=msg["name"],
                 public_key=msg["public_key"],
+                enc_public_key=msg["enc_public_key"],
                 given=msg["proof"],
             )
             if not ok:
                 print("Rejected a pairing attempt that did not come from the device that scanned this code.")
                 continue
-            DeviceRegistry(home / "devices.json").add(msg["device_id"], msg["name"], msg["public_key"])
+            DeviceRegistry(home / "devices.json").add(
+                msg["device_id"], msg["name"], msg["public_key"], msg["enc_public_key"]
+            )
             AuditLog(home / "audit.jsonl").append("device.paired", device=msg["device_id"], name=msg["name"])
             print(f"Paired with {msg['name']} ({msg['device_id']}). Restart the daemon to pick it up.")
             return 0
@@ -112,3 +115,116 @@ def audit(verify: bool = False, n: int = 20) -> int:
         event = row.pop("event")
         print(stamp, event, " ".join(f"{k}={v}" for k, v in row.items()), file=sys.stdout)
     return 0
+
+
+# -- vault ---------------------------------------------------------------------
+
+
+def _vault(home):
+    from agent_auth.vault.local import LocalVault
+
+    return LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"))
+
+
+def parse_totp(text: str):
+    """Accept a bare base32 seed or the otpauth:// URI behind a site's QR code."""
+    import base64
+    from urllib.parse import parse_qs, urlsplit
+
+    from agent_auth.vault.base import Secret, TotpSeed
+
+    text = text.strip()
+    digits, period, algorithm = 6, 30, "SHA1"
+    if text.lower().startswith("otpauth://"):
+        parts = urlsplit(text)
+        if parts.netloc.lower() != "totp":
+            raise ValueError("only time-based (totp) authenticator codes are supported")
+        query = {k.lower(): v[0] for k, v in parse_qs(parts.query).items()}
+        if "secret" not in query:
+            raise ValueError("that otpauth link has no secret")
+        text = query["secret"]
+        digits = int(query.get("digits", digits))
+        period = int(query.get("period", period))
+        algorithm = query.get("algorithm", algorithm).upper()
+    seed = text.replace(" ", "").replace("-", "").upper()
+    try:
+        if len(base64.b32decode(seed + "=" * (-len(seed) % 8))) < 10:
+            raise ValueError
+    except Exception:
+        raise ValueError("that does not look like an authenticator seed (base32 text or an otpauth:// link)") from None
+    if algorithm not in ("SHA1", "SHA256", "SHA512") or digits not in (6, 7, 8) or not 15 <= period <= 120:
+        raise ValueError("unsupported authenticator settings")
+    return TotpSeed(Secret(seed), digits, period, algorithm)
+
+
+def vault_add(url: str, label: str, username: str | None, want_password: bool, want_totp: bool) -> int:
+    """Store a login. Secrets are typed at a hidden prompt, never passed as arguments.
+
+    Arguments end up in shell history and in the process list, and an agent
+    with a shell can read both. A prompt on the terminal reaches neither.
+    """
+    import getpass
+
+    from agent_auth.policy.engine import is_secure_origin, origin_of
+    from agent_auth.vault.base import PasswordLogin, Secret
+    from agent_auth.vault.local import NoDevice
+
+    if not sys.stdin.isatty():
+        print("Run this yourself in a terminal: secrets are only accepted from a keyboard prompt.")
+        return 2
+    try:
+        origin = origin_of(url)
+    except ValueError as e:
+        print(e)
+        return 2
+    if not is_secure_origin(origin):
+        print(f"Refusing to store a login for {origin}: it is not HTTPS, so anything typed there can be read in transit.")
+        return 2
+
+    home = ensure_home()
+    vault = _vault(home)
+    stored = []
+    try:
+        if want_password:
+            username = username or input(f"Username for {origin}: ").strip()
+            password = getpass.getpass("Password (hidden): ")
+            if not username or not password:
+                print("Nothing stored: username and password are both needed.")
+                return 2
+            vault.set_password(origin, label, PasswordLogin(username, Secret(password)))
+            stored.append("password")
+        if want_totp:
+            seed = parse_totp(getpass.getpass("Authenticator seed or otpauth:// link (hidden): "))
+            vault.set_totp(origin, label, seed)
+            stored.append("totp")
+    except NoDevice as e:
+        print(e)
+        return 1
+    except ValueError as e:
+        print(e)
+        return 2
+    AuditLog(home / "audit.jsonl").append("vault.added", origin=origin, account=label, kinds=stored)
+    print(f"Stored {' and '.join(stored)} for {origin} [{label}]. Only your phone can unlock it.")
+    return 0
+
+
+def vault_list() -> int:
+    rows = _vault(ensure_home()).accounts()
+    if not rows:
+        print("The vault is empty. Add a login with `agent-auth vault add <url>`.")
+    for a in rows:
+        kinds = [k for k, have in (("password", a.has_password), ("totp", a.has_totp), ("passkey", a.passkey_rp_ids)) if have]
+        print(f"{a.origin}\t{a.label}\t{', '.join(kinds)}")
+    return 0
+
+
+def vault_remove(url: str, label: str, kind: str | None) -> int:
+    from agent_auth.policy.engine import origin_of
+
+    home = ensure_home()
+    origin = origin_of(url)
+    n = _vault(home).remove(origin, label, kind)
+    if n:
+        AuditLog(home / "audit.jsonl").append("vault.removed", origin=origin, account=label, count=n)
+    print(f"Removed {n} item(s) for {origin} [{label}].")
+    return 0 if n else 1

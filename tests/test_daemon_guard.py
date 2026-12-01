@@ -1,0 +1,46 @@
+"""The local API answers only callers who hold the token and address it as localhost."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+import agent_auth
+from agent_auth import PORT
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_auth, "HOME", tmp_path / "home")
+    from agent_auth import daemon
+
+    # No lifespan: startup would launch browsers. The guard is plain middleware.
+    return TestClient(daemon.app, base_url=f"http://127.0.0.1:{PORT}")
+
+
+def test_token_file_is_private(client, tmp_path):
+    token = agent_auth.daemon_token()
+    assert len(token) >= 32 and token == agent_auth.daemon_token()
+    assert (tmp_path / "home" / "daemon.token").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "home").stat().st_mode & 0o777 == 0o700
+
+
+def test_requests_without_the_token_are_refused(client):
+    assert client.get("/health").status_code == 401
+    assert client.get("/health", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/accounts", headers={"Authorization": agent_auth.daemon_token()}).status_code == 401
+
+
+def test_the_token_lets_you_in(client):
+    assert client.get("/health", headers=agent_auth.auth_headers()).status_code == 200
+
+
+def test_a_rebound_hostname_is_refused_even_with_the_token(client):
+    """DNS rebinding: evil.example re-pointed at 127.0.0.1 still says evil.example in Host."""
+    headers = {**agent_auth.auth_headers(), "Host": f"evil.example:{PORT}"}
+    assert client.get("/health", headers=headers).status_code == 401
+
+
+def test_api_docs_are_not_served(client):
+    for path in ("/docs", "/openapi.json", "/redoc"):
+        assert client.get(path, headers=agent_auth.auth_headers()).status_code == 404

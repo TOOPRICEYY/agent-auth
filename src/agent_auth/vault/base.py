@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from agent_auth.approvals.models import Method, WrappedKey
+
 
 class Secret:
     """A string that will not print itself.
@@ -71,16 +73,37 @@ class PasskeyCredential:
     extra: dict = field(default_factory=dict)
 
 
+@dataclass
+class Unlocked:
+    """The secrets one approval made readable. Lives in memory, for one login or one grant."""
+
+    password: PasswordLogin | None = None
+    totp: TotpSeed | None = None
+    passkeys: list[PasskeyCredential] = field(default_factory=list)
+
+
+class VaultLocked(Exception):
+    """A key the vault needs was not supplied."""
+
+
 class Vault(Protocol):
-    """Storage backend. Implementations: memory (tests), local (stub), bitwarden (stub)."""
+    """Storage backend.
+
+    The shape of this interface is the security design. There is no method that
+    returns a secret from the vault alone: `unlock` needs keys, and the only way
+    to get keys is `key_requests` -> phone -> approval. A backend that can read
+    its own secrets (the in-memory test vault) simply asks for no keys.
+    """
 
     def accounts(self, origin: str | None = None) -> list[Account]: ...
 
-    def password(self, origin: str, label: str) -> PasswordLogin | None: ...
+    def key_requests(self, origin: str, label: str, methods: list[Method]) -> list[WrappedKey]:
+        """The sealed keys a phone must open before these methods can be used."""
+        ...
 
-    def totp(self, origin: str, label: str) -> TotpSeed | None: ...
-
-    def passkeys(self, rp_id: str, label: str) -> list[PasskeyCredential]: ...
+    def unlock(self, origin: str, label: str, methods: list[Method], keys: dict[str, bytes]) -> Unlocked:
+        """Decrypt what `methods` need, using keys the phone released (item id -> key)."""
+        ...
 
     def save_passkey(self, origin: str, label: str, credential: PasskeyCredential) -> None: ...
 

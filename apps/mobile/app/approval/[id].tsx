@@ -1,8 +1,9 @@
+import * as Crypto from "expo-crypto";
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { buildDecision, grantChoices, signDecision, type Choice } from "@/approvals/decide";
+import { buildDecision, grantChoices, type Choice } from "@/approvals/decide";
 import { fetchInbox, relayFor } from "@/approvals/inbox";
 import { SoftwareDeviceKey } from "@/crypto/deviceKey";
 import type { ApprovalRequest, Method } from "@/protocol/types";
@@ -69,9 +70,17 @@ export default function ApprovalScreen() {
     try {
       const key = await SoftwareDeviceKey.load();
       if (!key) throw new Error("This phone is no longer paired.");
-      const decision = buildDecision(state.request, state.pairing.deviceId, choice, Math.floor(Date.now() / 1000));
-      const prompt = choice.verdict === "approve" ? `Approve sign-in to ${state.request.origin}` : "Deny sign-in";
-      const signed = await signDecision(decision, (obj) => key.sign(obj, prompt));
+      const { request, pairing } = state;
+      const prompt = choice.verdict === "approve" ? `Approve sign-in to ${request.origin}` : "Deny sign-in";
+      // One biometric check covers both steps: releasing the vault keys this
+      // login needs and signing the answer.
+      const signed = await key.unlock(prompt, (k) => {
+        const decision = buildDecision(request, pairing.deviceId, choice, Math.floor(Date.now() / 1000), {
+          open: k.open,
+          random: Crypto.getRandomBytes,
+        });
+        return { decision, sig: k.sign(decision) };
+      });
       await relayFor(state.pairing).decide(state.request.id, signed);
       setState({ kind: "sent", verdict: choice.verdict });
     } catch (e) {

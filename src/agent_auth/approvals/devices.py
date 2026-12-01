@@ -12,8 +12,11 @@ from pathlib import Path
 class Device:
     device_id: str
     name: str
-    public_key: str  # base64url uncompressed P-256 point
+    public_key: str  # signing key: base64url uncompressed P-256 point
     paired_at: int
+    # Separate key for sealed boxes. Signing and decryption never share a key:
+    # a flaw or misuse in one job must not expose the other.
+    enc_public_key: str = ""
 
 
 class DeviceRegistry:
@@ -36,9 +39,9 @@ class DeviceRegistry:
     def get(self, device_id: str) -> Device | None:
         return self._load().get(device_id)
 
-    def add(self, device_id: str, name: str, public_key: str) -> Device:
+    def add(self, device_id: str, name: str, public_key: str, enc_public_key: str = "") -> Device:
         devices = self._load()
-        device = Device(device_id, name, public_key, int(time.time()))
+        device = Device(device_id, name, public_key, int(time.time()), enc_public_key)
         devices[device_id] = device
         self._save(devices)
         return device

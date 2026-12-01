@@ -6,7 +6,7 @@ next one or lets us in. So the unit here is one *step*: given the challenge on
 screen, answer it. The orchestrator loops over steps; methods never loop.
 
 Rules for a method:
-  * It receives secrets only through `ctx.vault` or `ctx.grant`, and only after
+  * It receives secrets only through `ctx.secrets` or `ctx.grant`, and only after
     the orchestrator has checked policy and obtained approval.
   * It types into the page; it never returns a secret, and never puts one in a
     StepResult, an exception message or a log line.
@@ -15,13 +15,13 @@ Rules for a method:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
 
 from agent_auth.approvals.models import Grant, Method
 from agent_auth.policy.engine import PolicyEngine
-from agent_auth.vault.base import Account, Vault
+from agent_auth.vault.base import Account, Unlocked, Vault
 
 
 class Challenge(str, Enum):
@@ -56,6 +56,9 @@ class AuthContext:
     vault: Vault
     policy: PolicyEngine
     grant: Grant | None = None  # set by the orchestrator once approval is in hand
+    # What that approval unlocked. Methods read secrets from here and nowhere
+    # else: `vault` itself has no way to hand one out.
+    secrets: Unlocked = field(default_factory=Unlocked)
 
 
 class AuthMethod(Protocol):

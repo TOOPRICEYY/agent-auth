@@ -4,13 +4,20 @@
   "decision": {
     "v": 1,
     "request_id": "req_test_0001",
-    "request_hash": "jr0IUceU1E_8sqfxyFW_V0r-ViXv4PYH-M2D8OdH2AE",
+    "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
     "verdict": "approve",
     "scope": "timed",
     "ttl_s": 900,
     "device_id": "dev_test",
     "decided_at": 1800000010,
+    "keys": [
+      {
+        "item": "itm_test",
+        "epk": "BKKOONyrFom5wvQTFBk5QW_qncyOatdqihNCK7TBHm4yaVsaDRQAM-fg6qVjT7Xm02vu3LxnrT7rWot_R3pZv9o",
+        "ct": "JygpKissLS4vMDEy2I0EY1eg17LEIf9j3WPxRA2aBZBS7FclDU93du4VtfXURh_8wNTknuXl2Uh-P2my"
+      }
+    ],
     "otp": null
   },
-  "sig": "yX3Dp9XIGv3edCsP0hg05e6unHIOiWsLNJKoV2Epkj4C06Nz55_Y62Y3dIV27vTEGeUBUK8E6Fg6_LeLiHAsUA"
+  "sig": "VDr_Mp489ArfOKpTX2oH9tnCTfJwQPMVTL8hWGr8WZlf-Pnh1upRp6r8Yqw2tvqSApZeLIqwqmOJU4RvTUZyYQ"
 }

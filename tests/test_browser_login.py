@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from playwright.async_api import async_playwright
 
 from agent_auth.approvals import signing
-from agent_auth.approvals.models import AgentInfo, Verdict
+from agent_auth.approvals.models import AgentInfo, Method, Verdict
 from agent_auth.approvals.service import ApprovalService
 from agent_auth.auth.base import AuthContext, Challenge
 from agent_auth.auth.detect import detect
@@ -130,6 +130,7 @@ async def test_passkey_enrol_then_sign_in(site, page, devices, audit):
     account = vault.accounts()[0]
     assert account.passkey_rp_ids == ("localhost",)
     ctx = AuthContext(session="demo", page=page, origin=site.origin, account=account, vault=vault, policy=PolicyEngine())
+    ctx.secrets = vault.unlock(site.origin, "work", [Method.PASSKEY], {})
     method = PasskeyMethod()
     assert method.available(ctx)
 
@@ -150,7 +151,7 @@ async def test_passkey_enrol_then_sign_in(site, page, devices, audit):
     assert json.loads(client_data)["origin"] == site.origin  # the browser, not us, states the origin
     assert auth_data[:32] == hashlib.sha256(b"localhost").digest()
     assert auth_data[32] & 0x01 and auth_data[32] & 0x04  # user present, user verified
-    assert vault.passkeys("localhost", "work")[0].sign_count >= 1  # counter carried back to the vault
+    assert vault.sign_count(credential.credential_id) >= 1  # counter carried back to the vault
 
 
 async def test_passkey_key_does_not_linger_in_the_browser(site, page):
@@ -181,3 +182,45 @@ async def test_once_grant_is_not_shared_between_overlapping_logins(site, devices
         await browser.close()
     assert [o.status for o in outcomes] == ["signed_in", "signed_in"]
     assert sorted(r.request.agent.session for r in channel.delivered) == ["s0", "s1"]
+
+
+async def test_login_from_the_encrypted_vault(site, page, devices, audit, phone, tmp_path):
+    """The real arrangement end to end: ciphertext on disk, keys released by the phone's approval."""
+    from agent_auth.vault.local import LocalVault
+
+    vault = LocalVault(tmp_path / "vault.json", devices)
+    vault.set_password(site.origin, "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
+    vault.set_totp(site.origin, "work", SEED)
+    on_disk = (tmp_path / "vault.json").read_text()
+    assert PASSWORD not in on_disk and SEED.secret.reveal() not in on_disk
+
+    channel = FakeChannel(lambda signed: phone.decide(signed))
+    approvals = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, channels=[channel], audit=audit
+    )
+    orchestrator = Orchestrator(vault=vault, policy=PolicyEngine(), approvals=approvals, audit=audit)
+    await page.goto(site.origin + "/login")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT, reason="test")
+
+    assert outcome.status == "signed_in", outcome
+    assert page.url.endswith("/home")
+    (request,) = (d.request for d in channel.delivered)
+    assert len(request.keys) == 2 and request.reply_key  # password and seed, one approval
+    leaked = json.dumps(outcome.as_dict()) + audit._path.read_text() + request.model_dump_json()
+    assert PASSWORD not in leaked and SEED.secret.reveal() not in leaked
+
+
+async def test_a_phone_that_releases_no_keys_gets_no_login(site, page, devices, audit, phone, tmp_path):
+    from agent_auth.vault.local import LocalVault
+
+    vault = LocalVault(tmp_path / "vault.json", devices)
+    vault.set_password(site.origin, "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
+    phone.release = lambda request: []
+    channel = FakeChannel(lambda signed: phone.decide(signed))
+    approvals = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, channels=[channel], audit=audit
+    )
+    orchestrator = Orchestrator(vault=vault, policy=PolicyEngine(), approvals=approvals, audit=audit)
+    await page.goto(site.origin + "/login")
+    outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT, reason="test")
+    assert outcome.status != "signed_in" and page.url.endswith("/login")

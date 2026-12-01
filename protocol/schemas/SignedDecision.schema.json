@@ -11,17 +11,25 @@
           "title": "Device Id",
           "type": "string"
         },
+        "keys": {
+          "description": "Vault keys, re-sealed to request.reply_key.",
+          "items": {
+            "$ref": "#/$defs/ReleasedKey"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
         "otp": {
           "anyOf": [
             {
-              "type": "string"
+              "$ref": "#/$defs/SealedText"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "title": "Otp"
+          "description": "One-time code, sealed to request.reply_key."
         },
         "request_hash": {
           "description": "base64url SHA-256 of the canonical ApprovalRequest.",
@@ -69,6 +77,50 @@
       ],
       "title": "GrantScope",
       "type": "string"
+    },
+    "ReleasedKey": {
+      "additionalProperties": false,
+      "description": "The same key on its way back, re-sealed by the phone to the request's reply key.",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "epk",
+        "ct"
+      ],
+      "title": "ReleasedKey",
+      "type": "object"
+    },
+    "SealedText": {
+      "additionalProperties": false,
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epk",
+        "ct"
+      ],
+      "title": "SealedText",
+      "type": "object"
     },
     "Verdict": {
       "enum": [

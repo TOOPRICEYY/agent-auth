@@ -50,6 +50,14 @@
           "title": "Id",
           "type": "string"
         },
+        "keys": {
+          "description": "Vault keys this login needs, each sealed to a paired phone.",
+          "items": {
+            "$ref": "#/$defs/WrappedKey"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
         "max_ttl_s": {
           "default": 0,
           "description": "Longest timed grant the policy allows. 0 means once only.",
@@ -73,6 +81,12 @@
           "default": "",
           "description": "Free text from the agent. Untrusted; shown as such.",
           "title": "Reason",
+          "type": "string"
+        },
+        "reply_key": {
+          "default": "",
+          "description": "One-time P-256 public key made for this request. Released keys and the OTP are sealed to it.",
+          "title": "Reply Key",
           "type": "string"
         },
         "v": {
@@ -114,6 +128,36 @@
       ],
       "title": "Method",
       "type": "string"
+    },
+    "WrappedKey": {
+      "additionalProperties": false,
+      "description": "A vault item's key, sealed to one phone (see agent_auth/sealed.py).",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "device_id",
+        "epk",
+        "ct"
+      ],
+      "title": "WrappedKey",
+      "type": "object"
     }
   },
   "additionalProperties": false,

@@ -137,9 +137,10 @@ def test_pairing_offer_roundtrip_and_proof():
         secret=pairing.new_secret(),
     )
     assert pairing.PairingOffer.from_uri(offer.to_uri()) == offer
-    fields = dict(device_id="dev_1", name="Pixel", public_key="PUB")
+    fields = dict(device_id="dev_1", name="Pixel", public_key="PUB", enc_public_key="ENC")
     good = pairing.proof(offer.secret, **fields)
     assert pairing.verify_proof(offer.secret, **fields, given=good)
     # The relay swapping in its own key cannot produce a matching proof.
     assert not pairing.verify_proof(offer.secret, **{**fields, "public_key": "ATTACKER"}, given=good)
+    assert not pairing.verify_proof(offer.secret, **{**fields, "enc_public_key": "ATTACKER"}, given=good)
     assert not pairing.verify_proof(pairing.new_secret(), **fields, given=good)
