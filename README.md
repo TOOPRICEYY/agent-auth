@@ -124,10 +124,12 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
 
    ```bash
    uv tool install 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay'
-   RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(openssl rand -hex 24) agent-auth-relay
+   openssl rand -hex 24 > ~/.agent-auth-relay-token && chmod 600 ~/.agent-auth-relay-token   # keep this: pairing needs it
+   RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(cat ~/.agent-auth-relay-token) agent-auth-relay
    ```
 
-   Details: [services/relay/README.md](services/relay/README.md).
+   If the relay runs on another machine, copy that token file to the
+   computer you pair from. Details: [services/relay/README.md](services/relay/README.md).
 
 2. **Install the approval app** on your phone. There is no public build yet;
    build it from [apps/mobile](apps/mobile/README.md).
@@ -136,7 +138,7 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
    app.
 
    ```bash
-   agent-auth pair --relay http://<relay-host>:8787 --relay-token <token>
+   agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
    ```
 
 4. **Store a login.** Secrets are typed at a hidden prompt, never passed as

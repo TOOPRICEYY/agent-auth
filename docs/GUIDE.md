@@ -61,10 +61,12 @@ so host it yourself.
 
 ```bash
 uv tool install 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay'
-RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(openssl rand -hex 24) agent-auth-relay
+openssl rand -hex 24 > ~/.agent-auth-relay-token && chmod 600 ~/.agent-auth-relay-token   # keep this: pairing needs it
+RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(cat ~/.agent-auth-relay-token) agent-auth-relay
 ```
 
-Or build the container: `docker build -t agent-auth-relay services/relay`.
+If the relay runs on another machine, copy the token file to each computer
+you pair from. Or build the container: `docker build -t agent-auth-relay services/relay`.
 
 Where to put it, best first:
 
@@ -80,6 +82,16 @@ in transit.
 
 The relay keeps everything in memory. Restarting it drops pending requests
 (they time out on the broker) and **mailboxes, which means pairing again**.
+Because `agent-auth pair` reuses the mailbox saved in `~/.agent-auth/relay.json`
+when the relay URL is unchanged, delete that file first, then pair and restart
+the daemon:
+
+```bash
+rm ~/.agent-auth/relay.json
+agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
+```
+
+Your vault and paired devices are untouched.
 Settings: [services/relay/README.md](../services/relay/README.md).
 
 ## Get the phone app
@@ -96,7 +108,7 @@ goes to the most recently paired phone only.
 ## Pair a phone
 
 ```bash
-agent-auth pair --relay http://<relay-host>:8787 --relay-token <RELAY_ADMIN_TOKEN>
+agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
 ```
 
 Leave out `--relay-token` if your relay has no admin token. A QR code appears.
