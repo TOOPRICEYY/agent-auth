@@ -59,8 +59,8 @@ you run `agent-auth grants --revoke`. `agent-auth grants` lists the live ones.
 
 **The separate-device rule.** Approval is worth something because it happens
 on a device the agent's computer cannot reach into. So by default an approver
-on the same computer as the agent (today, only a future Mac approver app could
-be) is refused, and the site's vault keys are not sealed to it.
+on the same computer as the agent (today, only the Mac approver app in
+`apps/mac` can be) is refused, and the site's vault keys are not sealed to it.
 `same_machine = true` relaxes that for one site, or for all under `[default]`.
 "Same computer" is recognised by a hashed OS machine id that the approver
 declares when pairing. It is a declaration, not proof; the stronger guarantee

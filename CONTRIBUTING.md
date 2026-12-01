@@ -17,6 +17,7 @@ Found a vulnerability? Do not open an issue. See [SECURITY.md](SECURITY.md).
 | `src/agent_auth/vault/`, `policy/`, `audit/`, `sync/` | As named | |
 | `services/relay/` | Relay: mailbox and push doorbell | Python |
 | `apps/mobile/` | Approval app | TypeScript, Expo / React Native |
+| `apps/mac/` | Mac menu-bar approver; `ApproverCore` holds the wire formats | Swift |
 | `protocol/` | JSON Schemas and cross-language test vectors | generated |
 | `bin/agent-auth.js` | The `npx` shim that bootstraps uv | Node |
 | `tests/` | Broker tests, including real-browser tests against a fake site | Python |
@@ -86,7 +87,7 @@ python protocol/gen.py                      # schemas + broker-v1.json vectors
 cd apps/mobile && GEN_VECTORS=1 npm test    # device-v1.json vectors
 ```
 
-Update `apps/mobile/src/protocol/types.ts` until both test suites pass. Never
+Update `apps/mobile/src/protocol/types.ts` and `apps/mac/Sources/ApproverCore` until all three test suites pass (`swift test` in `apps/mac` needs macOS; CI runs it on changes to `apps/mac` or `protocol`). Never
 edit the vectors by hand. A change an older phone or broker would misread is a
 breaking change and needs a new protocol version `v`. Details:
 [protocol/README.md](protocol/README.md).
@@ -96,7 +97,7 @@ breaking change and needs a new protocol version `v`. Details:
 A change is security-sensitive if it touches any of: `sealed.py`,
 `approvals/`, `vault/`, `policy/`, `hardening.py`, `pairing.py`, `sync/`,
 `auth/` (any method that types or presents a secret), `apps/mobile/src/crypto/`,
-`apps/mobile/src/approvals/`, `apps/mobile/src/transfer/`, or the relay's
+`apps/mobile/src/approvals/`, `apps/mobile/src/transfer/`, `apps/mac/`, or the relay's
 authentication.
 
 For these:
