@@ -172,7 +172,9 @@ in repeatedly. The default is ask every time.
 
 **Policy is a file the agent has no tool to edit** (`~/.agent-auth/policy.toml`):
 which methods are allowed per origin, whether timed grants are offered, which
-sites are human-only.
+sites are human-only. An agent with a shell as your OS user can still edit it;
+see [THREAT_MODEL.md](THREAT_MODEL.md). Reference:
+[CONFIGURATION.md](CONFIGURATION.md#policytoml).
 
 ### The vault: ciphertext on the computer, keys on the phone
 
@@ -309,7 +311,7 @@ phone is lost or stolen, change the passwords it had access to.
 
 An approver is any device holding a paired key. Two kinds exist: `phone` (the
 app in `apps/mobile`) and `mac` (a menu-bar app specified in
-[MAC_APPROVER.md](MAC_APPROVER.md), not built yet). A Mac approver keeps its
+[MAC_APPROVER.md](MAC_APPROVER.md), code in `apps/mac`, not yet proven on a real Mac). A Mac approver keeps its
 keys in the Secure Enclave and needs Touch ID for every approval, so its key
 storage is stronger than the current phone app's.
 
@@ -386,7 +388,7 @@ Being honest about this matters more than any feature.
 | Level | Setup | What a hostile agent can still do |
 |---|---|---|
 | **0. Tools only** | Agent has MCP tools and no shell | Act inside sessions you approved. It cannot read secrets or approve |
-| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards. Two concrete forms of this need no code change at all, only file access: it can add an approver key of its own to `devices.json`, after which every secret you store *from then on* is also sealed to that key; and it can use `broker_key.pem` to send your phone a correctly signed request whose reply key is its own, so that if you approve it, the released vault keys open for the agent instead of the broker. Neither reaches a secret you never approve after the tampering, and neither can be closed by more cryptography on this side, because whatever the broker can read and sign with, a same-user agent can too. Only level 2 closes them |
+| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards. Two concrete forms of this need no code change at all, only file access: it can add an approver key of its own to `devices.json`, after which every secret you store *from then on* is also sealed to that key; and it can use `broker_key.pem` to send your phone a correctly signed request whose reply key is its own, so that if you approve it, the released vault keys open for the agent instead of the broker. Neither reaches a secret you never approve after the tampering, and neither can be closed by more cryptography on this side, because whatever the broker can read and sign with, a same-user agent can too. Only level 2 closes them. The full list is in [THREAT_MODEL.md](THREAT_MODEL.md#an-agent-with-a-shell-as-your-os-user-level-1) |
 | **2. Separate OS user** | Daemon, vault and browser profile run as another user (`DavidJDrake/secure-browser`'s pattern) | Back to level 0. This is the configuration to aim for |
 
 It runs at whatever level you run it. Level 2 packaging (a system service and
@@ -422,12 +424,12 @@ sites you sign in to is itself sensitive.
 | OTP method | Broker side written; phone capture is manual entry; the code is encrypted end to end |
 | Vault with phone-held keys, `agent-auth vault add/list/remove` | Implemented; tested in both languages and by a real login from the encrypted file |
 | Daemon token, Host check, memory hardening | Implemented, tested (memory hardening is Linux only) |
-| Mobile app | Screens and logic written, type-checks, pure logic unit-tested; **not yet run on a device** |
+| Mobile app | Screens and logic written, type-checks, pure logic unit-tested. An iOS build is in internal TestFlight testing; no public build. Keys are software keys in the platform keychain behind a biometric, not yet hardware-backed |
 | Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
-| Mac approver app | Specified in `docs/MAC_APPROVER.md`; not built |
+| Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings); builds and `ApproverCore` passes the shared vectors in CI on macOS; **the Secure Enclave, Touch ID and window code have not been run on a real Mac** |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
-| `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation | Stubs or not started |
+| `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation, broker key in the OS keystore | Stubs or not started |
 
 ## Prior art, and what was taken from each
 
@@ -444,7 +446,7 @@ sites you sign in to is itself sensitive.
 
 ## Next, in the order I would do it
 
-1. Run the app on a device and sync across your real tailnet; add the EAS project id so push tokens are issued.
+1. Finish on-device testing of the app (TestFlight) and sync across a real tailnet; add the EAS project id so push tokens are issued.
 2. Per-phone push targets on the relay (today the last phone paired gets the push; others must open the app).
 3. Hardware-backed phone keys (Secure Enclave / StrongBox), then metadata encryption.
 4. Level 2 isolation packaging.
