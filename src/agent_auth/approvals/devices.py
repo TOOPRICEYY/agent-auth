@@ -93,10 +93,14 @@ class DeviceRegistry:
     def _load(self) -> dict[str, Device]:
         if not self._path.exists():
             return {}
-        devices = {row["device_id"]: Device(**row) for row in json.loads(self._path.read_text())}
-        if devices and not any(d.root for d in devices.values()):
-            # A file from before approvers were signed: the first one paired
-            # becomes the root, the rest wait to be signed for by it.
+        rows = json.loads(self._path.read_text())
+        devices = {row["device_id"]: Device(**row) for row in rows}
+        if devices and not any("root" in row for row in rows):
+            # A file from before approvers were signed (no record has the
+            # field at all): the first one paired becomes the root, the rest
+            # wait to be signed for by it. A newer file with no root flag is
+            # not promoted again: that would let whoever cleared the flag
+            # choose who becomes the root.
             first = min(devices.values(), key=lambda d: (d.paired_at, d.device_id))
             devices[first.device_id] = replace(first, root=True)
             self._save(devices)
@@ -170,6 +174,19 @@ class DeviceRegistry:
         if kind not in KINDS:
             raise ValueError(f"unknown device kind {kind!r}")
         devices = self._load()
+        existing = devices.get(device_id)
+        if existing is not None and not existing.removed:
+            same = (existing.public_key, existing.enc_public_key, existing.kind, existing.machine_id) == (
+                public_key, enc_public_key, kind, machine_id
+            )
+            if same:
+                # The same device pairing again (the app reuses its id and
+                # keys): it keeps its record, and with it its standing.
+                return existing
+            raise ValueError(
+                f"{device_id} is already paired with different keys. Remove it first with "
+                f"`agent-auth devices --remove {device_id}`, then pair again."
+            )
         first = not self._trusted()
         if first:
             devices = {}  # old removed records have nothing left to vouch for
@@ -199,7 +216,10 @@ class DeviceRegistry:
         device = devices.get(device_id)
         if device is None or device.removed:
             return False
-        if device.root or any(d.endorser_id == device_id and not d.removed for d in devices.values()):
+        # Kept as a tombstone if anything, removed or not, names it as signer:
+        # a removed device's record still carries the signature its own
+        # descendants trace through.
+        if device.root or any(d.endorser_id == device_id for d in devices.values()):
             devices[device_id] = replace(device, removed=True)  # others still trace through it
         else:
             del devices[device_id]

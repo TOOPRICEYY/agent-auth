@@ -289,6 +289,46 @@ def test_removing_and_migrating(tmp_path, phone):
     assert [d.device_id for d in legacy.list()] == ["a"] and [d.device_id for d in legacy.pending()] == ["b"]
 
 
+def test_pairing_again_keeps_standing_and_cannot_hand_the_root_to_a_waiting_device(tmp_path, phone):
+    """Review finding: re-pairing the root used to clear its flag, and the
+    next read promoted whichever record was oldest, even an unconfirmed one."""
+    devices = DeviceRegistry(tmp_path / "d.json")
+    waiting = Phone("dev_waiting", "Never confirmed")
+    devices.add(waiting.device_id, waiting.name, waiting.public_key, waiting.enc_public_key)  # becomes root: first
+    devices.remove(waiting.device_id)
+    devices.add(phone.device_id, phone.name, phone.public_key, phone.enc_public_key)  # the real first approver
+    devices.add(waiting.device_id, waiting.name, waiting.public_key, waiting.enc_public_key)  # waits
+
+    again = devices.add(phone.device_id, phone.name, phone.public_key, phone.enc_public_key)
+    assert again.root and [d.device_id for d in devices.list()] == [phone.device_id]
+    assert [d.device_id for d in devices.pending()] == ["dev_waiting"]
+    with pytest.raises(ValueError, match="different keys"):
+        devices.add(phone.device_id, phone.name, Phone().public_key, phone.enc_public_key)
+    assert devices.get(phone.device_id).public_key == phone.public_key
+
+    # A newer file whose root flag was cleared is not re-promoted: nothing counts.
+    path = tmp_path / "d.json"
+    rows = json.loads(path.read_text())
+    for row in rows:
+        row["root"] = False
+    path.write_text(json.dumps(rows))
+    assert devices.list() == []
+
+
+def test_removing_two_signers_in_a_row_keeps_the_device_they_vouched_for(tmp_path, phone):
+    """Review finding: root -> A -> B -> C; removing B then A deleted A, cutting C off."""
+    from conftest import add_approver
+
+    devices = DeviceRegistry(tmp_path / "d.json")
+    a, b, c = Phone("dev_a"), Phone("dev_b"), Phone("dev_c")
+    add_approver(devices, phone, phone)
+    add_approver(devices, phone, a)
+    add_approver(devices, a, b)
+    add_approver(devices, b, c)
+    assert devices.remove("dev_b") and devices.remove("dev_a")
+    assert {d.device_id for d in devices.list()} == {"dev_test", "dev_c"}
+
+
 def test_keys_for_items_that_were_not_asked_about_are_ignored(setup, devices, phone):
     _, _, request = setup
     signed = request()

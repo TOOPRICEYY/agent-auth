@@ -81,14 +81,18 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
             if not ok:
                 print("Rejected a pairing attempt that did not come from the device that scanned this code.")
                 continue
-            device = DeviceRegistry(home / "devices.json").add(
-                msg["device_id"],
-                msg["name"],
-                msg["public_key"],
-                msg["enc_public_key"],
-                msg.get("kind", "phone"),
-                msg.get("machine_id", ""),
-            )
+            try:
+                device = DeviceRegistry(home / "devices.json").add(
+                    msg["device_id"],
+                    msg["name"],
+                    msg["public_key"],
+                    msg["enc_public_key"],
+                    msg.get("kind", "phone"),
+                    msg.get("machine_id", ""),
+                )
+            except ValueError as e:
+                print(e)
+                return 1
             local = bool(device.machine_id) and device.machine_id == machine_id()
             AuditLog(home / "audit.jsonl").append(
                 "device.paired", device=device.device_id, name=device.name, kind=device.kind, same_machine=local
