@@ -46,14 +46,6 @@ rationale: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install
 
-> **Until the open pull requests are merged, the default branch of this
-> repository is still upstream's code**, without the approval, vault or
-> hardening work, and with the browser mode described below as harmful. The
-> commands below install the default branch. To run the work in progress, add
-> `#<branch>` to the repository, for example
-> `github:TOOPRICEYY/agent-auth#fix/live-chrome` (or `@fix/live-chrome` in a
-> `git+https://` URL).
-
 Needs [Node](https://nodejs.org) 18+ (for `npx`). The first run installs
 [uv](https://docs.astral.sh/uv/) (a Python runner) if it is missing, then
 fetches agent-auth and a Python runtime. Sessions use Chrome or Edge if
