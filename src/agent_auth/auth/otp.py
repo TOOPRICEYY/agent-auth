@@ -12,9 +12,9 @@ How the phone gets the code, best to worst:
     in our code field. iOS gives apps no way to read SMS directly.
   * Email codes: typed, or (later) read by a mailbox connector on the broker.
 
-STUB: the page-side half is written; the phone-side capture is in
-apps/mobile/src/otp/. Codes travel in clear through the relay until envelope
-encryption lands, so use a relay you host yourself for OTP sites until then.
+The phone-side capture is in apps/mobile/src/otp/. The phone seals the code to
+a one-time key made for that single request, so the relay carries ciphertext it
+cannot read.
 """
 
 from __future__ import annotations

@@ -44,3 +44,11 @@ def test_a_rebound_hostname_is_refused_even_with_the_token(client):
 def test_api_docs_are_not_served(client):
     for path in ("/docs", "/openapi.json", "/redoc"):
         assert client.get(path, headers=agent_auth.auth_headers()).status_code == 404
+
+
+def test_passkey_enrolment_refuses_insecure_and_malformed_addresses(client):
+    headers = agent_auth.auth_headers()
+    for url in ("http://example.com/settings", "ftp://example.com", "not a url"):
+        r = client.post("/sessions/demo/passkey", json={"url": url}, headers=headers)
+        assert r.status_code == 400, url
+    assert client.post("/sessions/demo/passkey", json={"url": "https://example.com"}).status_code == 401

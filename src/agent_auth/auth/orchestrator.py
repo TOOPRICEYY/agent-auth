@@ -24,7 +24,7 @@ from agent_auth.approvals.models import AgentInfo, Grant, Method
 from agent_auth.approvals.service import ApprovalError, ApprovalService
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus
-from agent_auth.auth.detect import detect
+from agent_auth.auth.detect import detect_settled
 from agent_auth.auth.human import HumanMethod
 from agent_auth.auth.otp import OtpMethod
 from agent_auth.auth.passkey import PasskeyMethod
@@ -69,8 +69,22 @@ class Orchestrator:
 
     def _method_for(self, challenge: Challenge, ctx: AuthContext) -> AuthMethod | None:
         site = self.policy.for_origin(ctx.origin)
-        for m in self.methods:
-            if challenge in m.challenges and site.allows(m.method) and m.available(ctx):
+        usable = [m for m in self.methods if site.allows(m.method) and m.available(ctx)]
+        automated = [m for m in usable if m.method is not Method.HUMAN]
+        for m in automated:
+            if challenge in m.challenges:
+                return m
+        # A username box does not say which credential the site will ask for
+        # next, and passkey-first pages (a name field and an "Authenticate"
+        # button) look just like the first step of a password login, or like
+        # nothing we recognise. If this account has no password to offer but
+        # does have a passkey, try that before handing over to the human.
+        if challenge in (Challenge.PASSWORD, Challenge.UNKNOWN):
+            for m in automated:
+                if m.method is Method.PASSKEY:
+                    return m
+        for m in usable:
+            if challenge in m.challenges:
                 return m
         return None
 
@@ -141,7 +155,7 @@ class Orchestrator:
             return LoginOutcome(status, detail, tuple(steps))
 
         for _ in range(MAX_STEPS):
-            challenge = await detect(page)
+            challenge = await detect_settled(page)
             if challenge is Challenge.NONE:
                 return done("signed_in", "signed in" if steps else "already signed in")
 
@@ -154,6 +168,17 @@ class Orchestrator:
             method = self._method_for(challenge, ctx)
             if method is None:
                 return done("needs_human", f"no permitted method for a {challenge.value} challenge")
+
+            if method.method is Method.PASSKEY and "passkey:advanced" in steps:
+                # The passkey was presented and the site still shows a login.
+                # Signing again would not change its mind, and each signature
+                # is a use of the key, so stop rather than repeat.
+                return done(
+                    "needs_human",
+                    "the site did not complete the passkey sign-in. If it reports a problem with the passkey "
+                    "(a signature counter that went backwards reads as a cloned key), remove the agent's "
+                    "passkey on the site and enrol it again with `agent-auth passkey add`",
+                )
 
             if site.needs_approval(method.method):
                 try:

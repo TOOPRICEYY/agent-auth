@@ -47,7 +47,8 @@ agent-auth pair --relay http://<relay-host>:8787   # shows a QR code
 ```
 
 Scan it in the app. `agent-auth devices` lists paired phones, `agent-auth audit
---verify` checks the log has not been altered.
+--verify` checks the log has not been altered. `agent-auth grants` shows what is
+approved ahead of time, and `agent-auth grants --revoke` ends it now.
 
 ## Store a login
 
@@ -56,6 +57,16 @@ agent-auth vault add https://github.com/login --totp   # asks for the password a
 agent-auth vault list
 agent-auth vault remove https://github.com
 ```
+
+To give the agent its own passkey for a site (most sites allow several per
+account), sign in there yourself and let agent-auth capture one more:
+
+```bash
+agent-auth passkey add https://github.com/settings/security
+```
+
+Press the site's "add a passkey" button in the window that opens. Delete that
+passkey on the site whenever you want to revoke the agent.
 
 Secrets are only accepted from the keyboard, never as arguments. Each one is
 encrypted under a key that only your paired phone can unlock, so pair first.
@@ -91,22 +102,34 @@ MCP tools: `login`, `list_accounts`, and from upstream `sign_in`,
 
 ---
 
-The rest of this file is upstream's documentation of session reuse, which still
-applies.
+## The agent gets a browser profile of its own
 
-## Why this is different: it reuses the browser you're already logged into
+The agent's browser never opens the profile you browse with. Each named
+session has its own profile under `~/.agent-auth/profiles/`. You sign in there
+once (or the broker does it for you, with your approval), and the session
+stays signed in between runs.
 
-Most agent browser tools spin up a **blank Playwright profile**. Blank means no cookies, so every run dumps you back on a login screen — you re-authenticate, re-do 2FA, re-solve the bot check, every single time. The session dies with the process.
+Upstream opened your real Chrome profile instead, so that you were "already
+logged in". That is removed, because live testing showed it is harmful:
 
-agent-auth does the opposite. It finds the Chromium-based browsers you actually have (Chrome, Brave, Arc, Edge, Vivaldi, Opera, …), picks the one with the **freshest cookies** — i.e. the browser you were just using — and opens *that real profile*. So:
-
-- **You're usually already logged in.** The sites you have open in your normal browser are open for the agent too. No fresh sign-in.
-- **No credentials anywhere near the model.** The password lives in your browser's keychain, not in the chat or the logs.
-- **Sessions persist.** Close the chat, come back tomorrow — the profile (and its logins) are still there.
-
-"Freshest cookies" is the whole trick: instead of guessing which browser or making you configure a profile path, it reads the last-modified time on each browser's cookie store and uses the one you're living in. Override any time with `AGENT_AUTH_BROWSER=chrome|brave|arc|msedge`.
+- **It could sign you out of everything.** Automation starts Chrome with a
+  mock keychain. Chrome then cannot read the cookies your own Chrome encrypted
+  with the real keychain, and your own Chrome cannot read what the agent's run
+  wrote. Reproduced on macOS with Chrome 158: after one agent session the
+  profile had no readable cookies left.
+- **Current Chrome refuses it anyway.** Chrome 136 and later will not be
+  automated on their default profile directory.
+- **It gave the agent every login you have, with no approval**, which is the
+  opposite of what this project is for.
 
 ## Install
+
+> **Until the open pull requests are merged, the default branch of this
+> repository is still upstream's code**, without the approval, vault or
+> hardening work, and with the browser mode described above as harmful. The
+> commands below install the default branch. To run the work in progress, add
+> `#<branch>` to the repository in each command, for example
+> `github:TOOPRICEYY/agent-auth#fix/live-chrome`.
 
 Needs [Node](https://nodejs.org) (for `npx`). Nothing else — the first run installs its Python runtime by itself.
 
@@ -141,22 +164,30 @@ Ask the agent:
 
 > Use agent-auth. Sign into https://example.com/login as session `demo`, then tell me what you see.
 
-1. **Quit the browser if it is already running** (one process per profile).
-2. We pick the Chromium-based browser you actually use (freshest cookies: Chrome, Brave, Arc, Edge, Vivaldi, Opera, …) and open **that** profile — you should already be logged in.
-3. Only sign in if that site still asks. Do not paste the password in chat.
-4. Tell the agent you are signed in.
-5. It calls `complete_sign_in`, then `browse`. Leave that window alone while the agent works.
+1. A browser window opens on that session's own profile. It starts empty.
+2. Sign in there if you are doing it by hand. Do not paste the password in chat.
+3. Tell the agent you are signed in.
+4. It calls `complete_sign_in`, then `browse`.
 
-Safari (and Firefox) are not in this path — Playwright cannot reuse Safari's profile. If Safari is your only browser, install Chrome/Brave/Edge or set `AGENT_AUTH_ISOLATED=1` (empty profile, you log in once).
+To let the agent use a browser you run yourself, start it with remote
+debugging and a profile directory that is not its default, then point the
+daemon at it:
 
-Force a browser with `AGENT_AUTH_BROWSER=chrome|brave|arc|msedge|…`. Isolated empty profiles: `AGENT_AUTH_ISOLATED=1`. Attach to a browser started with remote debugging: `AGENT_AUTH_CDP=http://127.0.0.1:9222`.
+```bash
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9222 --user-data-dir="$HOME/.agent-auth/attached-chrome"
+AGENT_AUTH_CDP=http://127.0.0.1:9222 agent-auth daemon
+```
+
+Pick the browser used for session profiles with
+`AGENT_AUTH_CHANNEL=chrome|msedge|chromium`.
 
 ## How it is shaped
 
 - **Daemon** on `127.0.0.1:19876` owns Playwright and named profiles.
 - **MCP stdio** is a thin client. If the daemon is down, it starts one.
 
-`mcp` is the default command. We open whatever Chromium browser you already live in; we only download Playwright Chromium if none is installed. Sessions live in `~/.agent-auth/`. Delete a site with `revoke`, or rm that folder.
+`mcp` is the default command. Sessions run in Chrome or Edge if installed; Playwright's Chromium is downloaded only if neither is. Sessions live in `~/.agent-auth/`. Delete a site with `revoke`, or rm that folder.
 
 ## Already have uv?
 

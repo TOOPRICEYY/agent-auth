@@ -308,6 +308,39 @@ def vault_add(url: str, label: str, username: str | None, want_password: bool, w
     return 0
 
 
+def passkey_add(url: str, label: str, session: str, wait_s: int) -> int:
+    """Have the daemon open the page and capture the passkey the person registers there."""
+    from agent_auth import BASE, auth_headers
+    from agent_auth.ensure import ensure_daemon
+
+    ensure_daemon()
+    print(
+        "A browser window is opening. Sign in if you are not already, then use the site's own\n"
+        f"\"add a passkey\" button. Give it a name you will recognise, such as \"agent-auth\".\n"
+        f"Waiting up to {wait_s} seconds..."
+    )
+    try:
+        with httpx.Client(timeout=wait_s + 60, trust_env=False) as http:
+            r = http.post(
+                f"{BASE}/sessions/{session}/passkey",
+                json={"url": url, "account": label, "wait_s": wait_s},
+                headers=auth_headers(),
+            )
+    except httpx.HTTPError as e:
+        print(f"Could not reach the daemon: {type(e).__name__}")
+        return 1
+    if r.status_code != 200:
+        print(r.json().get("detail", f"daemon answered {r.status_code}"))
+        return 2
+    result = r.json()
+    print(result["detail"])
+    if result["status"] != "stored":
+        return 1
+    print("Only your paired approvers can unlock it. To revoke the agent, delete that passkey on the site.")
+    _sync(ensure_home())
+    return 0
+
+
 def vault_list() -> int:
     rows = _vault(ensure_home()).accounts()
     if not rows:

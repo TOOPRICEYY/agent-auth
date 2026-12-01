@@ -54,7 +54,7 @@ different origins.
  │    passkey · push_2fa · human     │                 └──────────────────────┘
  │        │ Playwright / CDP         │
  │        ▼                          │
- │  your real browser profile        │
+ │  the session's own profile        │
  └───────────────────────────────────┘
 ```
 
@@ -90,8 +90,8 @@ vectors are generated; both languages are tested against them.
 ## One login, start to finish
 
 1. The agent calls `login("demo", "https://github.com/login", reason="open the PR")`.
-2. The broker opens the page in your real browser profile (upstream's trick: you
-   are usually already signed in, and then nothing below happens at all).
+2. The broker opens the page in that session's own browser profile. If the
+   session is still signed in from last time, nothing below happens at all.
 3. **Detect.** The broker looks at the page: password box, code box, passkey
    prompt, "approve on your phone", CAPTCHA, or nothing.
 4. **Policy.** Is this method allowed on this origin? If not, no push is sent.
@@ -113,9 +113,11 @@ vectors are generated; both languages are tested against them.
 
 ## Choices, and why
 
-**Start from agent-login rather than from nothing.** Its idea (attach to the
-browser profile you already use) removes most logins outright, which beats any
-way of automating them. Its human hand-off stays as the floor: when the broker
+**Start from agent-login rather than from nothing.** Its idea of a long-lived browser session that stays signed in removes most
+logins outright, which beats any way of automating them. (Its way of getting
+there, opening the profile you browse with, is removed: it destroyed that
+profile's cookies, current Chrome refuses it, and it gave the agent every
+login you have without asking. See the README.) Its human hand-off stays as the floor: when the broker
 has nothing stored, or policy says "never automate this site", or detection is
 unsure, the window is handed to you. That path is also the safest, since the
 secret goes from your fingers to the site through nothing of ours.
@@ -298,7 +300,9 @@ Transfer messages are a separate signed type from login approvals, with a
 required `kind` field, so one can never be mistaken for the other.
 
 Removing a phone (`agent-auth devices --remove`) stops its approvals being
-accepted. It does not un-share what that phone could already unlock; if a
+accepted, and ends at once any standing approvals it had given. `agent-auth
+grants` lists standing approvals and `agent-auth grants --revoke` ends them
+all without waiting for them to run out. It does not un-share what that phone could already unlock; if a
 phone is lost or stolen, change the passwords it had access to.
 
 ### Approvers: phones, Macs, and the separate-device rule
@@ -342,7 +346,7 @@ the challenge on screen, answer it or say a human is needed.
 
 | Method | How it works | Secret held | Notes |
 |---|---|---|---|
-| `session` | Reuse the browser profile you are already signed in with | none | Upstream's behaviour; needs no approval |
+| `session` | Reuse the session's own profile while it is still signed in | none | Needs no approval; the profile is the agent's, not yours |
 | `password` | Type username and password into the pinned origin | password | Handles identifier-first flows |
 | `totp` | Compute the authenticator code (RFC 6238) and type it | TOTP seed | Holding the seed *is* holding the factor; approval is what keeps it a second factor |
 | `otp` | Site sends an SMS/email code; you enter it in the app; it returns encrypted inside the signed decision | none | A relay, since the code does not exist until the site sends it |
@@ -382,7 +386,7 @@ Being honest about this matters more than any feature.
 | Level | Setup | What a hostile agent can still do |
 |---|---|---|
 | **0. Tools only** | Agent has MCP tools and no shell | Act inside sessions you approved. It cannot read secrets or approve |
-| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards |
+| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards. Two concrete forms of this need no code change at all, only file access: it can add an approver key of its own to `devices.json`, after which every secret you store *from then on* is also sealed to that key; and it can use `broker_key.pem` to send your phone a correctly signed request whose reply key is its own, so that if you approve it, the released vault keys open for the agent instead of the broker. Neither reaches a secret you never approve after the tampering, and neither can be closed by more cryptography on this side, because whatever the broker can read and sign with, a same-user agent can too. Only level 2 closes them |
 | **2. Separate OS user** | Daemon, vault and browser profile run as another user (`DavidJDrake/secure-browser`'s pattern) | Back to level 0. This is the configuration to aim for |
 
 It runs at whatever level you run it. Level 2 packaging (a system service and
@@ -413,7 +417,7 @@ sites you sign in to is itself sensitive.
 | Relay service | Implemented, in-memory, tested |
 | Orchestrator, origin pinning, policy file, audit log | Implemented, tested |
 | Password and TOTP methods | Implemented, tested against a fake site in real Chromium |
-| Passkey virtual authenticator, enrol and sign in | Implemented, tested against a local WebAuthn page; real-site button finding is a sketch |
+| Passkey virtual authenticator, enrol and sign in | Implemented; tested against a local WebAuthn page and, by hand, against webauthn.io in real Chrome. `agent-auth passkey add` enrols one. Unusual sign-in buttons need a `passkey_button` entry in policy |
 | Challenge detection | Heuristic; expect per-site recipes |
 | OTP method | Broker side written; phone capture is manual entry; the code is encrypted end to end |
 | Vault with phone-held keys, `agent-auth vault add/list/remove` | Implemented; tested in both languages and by a real login from the encrypted file |
@@ -429,7 +433,7 @@ sites you sign in to is itself sensitive.
 
 | Project | Taken |
 |---|---|
-| omdivyatej/agent-login | The base: real-profile reuse, daemon + thin MCP, human hand-off |
+| omdivyatej/agent-login | The base: daemon + thin MCP, human hand-off (its real-profile reuse was removed) |
 | techgniouss/hallpass-browser | Origin pinning, in-broker TOTP, hash-chained audit log |
 | DavidJDrake/secure-browser | Separate-OS-user isolation as the real boundary; no code-execution tool on the browser |
 | cvillarr23/bao-broker | Approve-once / approve-for-a-while grants, short single-use requests, rate limits |

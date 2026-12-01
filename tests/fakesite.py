@@ -53,6 +53,28 @@ async function login() {
 </script>"""
 
 
+# A passkey-first sign-in page of the kind webauthn.io shows: a name box and a
+# button whose label says nothing about passkeys.
+PASSKEY_LOGIN = (
+    """<h1>Sign in</h1><input id="input-email" type="text" placeholder="example_username">
+<button onclick="go()">Authenticate</button><button onclick="register()">Register</button>
+<script>async function go() {
+  if (!document.getElementById("input-email").value) { document.title = "error:no-username"; return; }
+  await login();
+  // ?slow: the site takes a while to check the signature, as real ones do.
+  if (document.title === "asserted") setTimeout(() => { location = "/home"; }, location.search ? 2500 : 0); }</script>"""
+    + PASSKEY.split("</button>", 2)[2]
+)
+
+
+# A page that arrives empty and draws its login form with JavaScript a moment
+# later, at an address that does not look like a login page.
+LATE = (
+    """<div id="app"></div><script>setTimeout(() => { document.getElementById("app").innerHTML = %r; }, 1200);</script>"""
+    % LOGIN
+)
+
+
 class Site:
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
@@ -71,7 +93,7 @@ class Site:
                 self.wfile.write(f"<!doctype html><title>t</title>{body}".encode())
 
             def do_GET(self):
-                pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY}
+                pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY, "/signin": PASSKEY_LOGIN, "/app": LATE, "/blank": ""}
                 self._send(pages.get(self.path.split("?")[0], "not found"))
 
             def do_POST(self):

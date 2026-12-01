@@ -27,6 +27,8 @@ def main(argv: list[str] | None = None) -> None:
         help="give a newly paired phone the existing vault keys; approved on a phone that already has them",
     )
     dev.add_argument("--via", metavar="DEVICE_ID", default=None, help="which existing phone to ask (default: any)")
+    gr = sub.add_parser("grants", help="show approvals that are still standing, or end them all now")
+    gr.add_argument("--revoke", action="store_true", help="end every standing approval immediately")
     aud = sub.add_parser("audit", help="show the audit log, or check it has not been altered")
     aud.add_argument("--verify", action="store_true")
     aud.add_argument("-n", type=int, default=20)
@@ -44,6 +46,14 @@ def main(argv: list[str] | None = None) -> None:
     vrm.add_argument("url")
     vrm.add_argument("--label", default="default")
     vrm.add_argument("--kind", choices=["password", "totp", "passkey"], default=None)
+
+    pk = sub.add_parser("passkey", help="give the agent its own passkey for a site")
+    pksub = pk.add_subparsers(dest="passkey_cmd", required=True)
+    pkadd = pksub.add_parser("add", help="open the site's passkey settings and capture the passkey you register there")
+    pkadd.add_argument("url", help="the page where the site lets you add a passkey (you must be signed in)")
+    pkadd.add_argument("--label", default="default", help="name for this account, shown on the phone")
+    pkadd.add_argument("--session", default="default", help="browser session to use")
+    pkadd.add_argument("--wait", type=int, default=120, help="seconds to wait for you to register it")
 
     sync = sub.add_parser("sync", help="keep the vault the same on your computers, over Tailscale")
     ssub = sync.add_subparsers(dest="sync_cmd", required=True)
@@ -77,6 +87,34 @@ def main(argv: list[str] | None = None) -> None:
         with _local.open(urllib.request.Request(f"{BASE}/health", headers=auth_headers())) as r:
             print(json.dumps(json.load(r), indent=2))
         return
+
+    if cmd == "grants":
+        from agent_auth import BASE, auth_headers
+        from agent_auth.ensure import _local, daemon_ok
+
+        if not daemon_ok():
+            print("The daemon is not running, so nothing is approved: approvals live only in its memory.")
+            return
+        if args.revoke:
+            request = urllib.request.Request(f"{BASE}/grants/revoke", data=b"", method="POST", headers=auth_headers())
+            with _local.open(request) as r:
+                print(f"Ended {json.load(r)['revoked']} standing approval(s). The next login will ask again.")
+            return
+        with _local.open(urllib.request.Request(f"{BASE}/grants", headers=auth_headers())) as r:
+            standing = json.load(r)["grants"]
+        if not standing:
+            print("Nothing is approved ahead of time. Every login will ask.")
+        for g in standing:
+            minutes = max(1, g["seconds_left"] // 60)
+            print(f"{g['origin']}  {g['account']}  {', '.join(g['methods'])}  about {minutes} min left  (from {g['device_id']})")
+        if standing:
+            print("End them now with: agent-auth grants --revoke")
+        return
+
+    if cmd == "passkey":
+        from agent_auth import admin
+
+        sys.exit(admin.passkey_add(args.url, args.label, args.session, args.wait))
 
     if cmd == "sync":
         from agent_auth.sync import admin as sync_admin

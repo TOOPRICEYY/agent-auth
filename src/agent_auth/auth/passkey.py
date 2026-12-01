@@ -30,10 +30,9 @@ Lifecycle of the key material in the browser: it is injected only after
 approval, only for the one ceremony, and the authenticator is removed straight
 after, so the key does not sit in a browser the agent goes on to drive.
 
-STATUS: `VirtualAuthenticator` is implemented and covered by
-tests/test_passkey_integration.py against a local page. `PasskeyMethod.perform`
-(finding and clicking the right button on a real site) and enrolment UX are
-sketches.
+STATUS: implemented and covered by tests/test_browser_login.py against a local
+page, and confirmed against webauthn.io in real Chrome. Sites whose button
+wording is unusual need `passkey_button` in policy.toml.
 """
 
 from __future__ import annotations
@@ -47,7 +46,19 @@ from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 from agent_auth.vault.base import PasskeyCredential, Secret
 
 # Deliberately narrow: "Add a passkey" must never match, or we would enrol instead of sign in.
-_PASSKEY_BUTTON = re.compile(r"(sign in|log in|continue) with (a |your )?(passkey|security key)|use (a |your )?passkey", re.I)
+# Buttons that start a passkey sign-in. Deliberately excludes registration
+# wording ("add", "create", "register"): clicking those would enrol a new key.
+_PASSKEY_BUTTON = re.compile(
+    r"(sign in|log in|continue) with (a |your )?(passkey|security key)|use (a |your )?passkey|^\s*authenticate\s*$",
+    re.I,
+)
+_NAME_FIELD = (
+    'input[autocomplete~="username"]:visible, input[autocomplete~="webauthn"]:visible, input[type="email"]:visible, '
+    'input[name="username" i]:visible, input[name="login" i]:visible, input[name="email" i]:visible, '
+    'input[id*="user" i]:visible, input[id*="email" i]:visible'
+)
+ASSERTION_WAIT_MS = 10_000
+ACCEPT_WAIT_MS = 8_000
 
 
 def rp_id_matches(rp_id: str, origin: str) -> bool:
@@ -148,23 +159,81 @@ class PasskeyMethod:
         if not creds:
             return StepResult(StepStatus.NEEDS_HUMAN, "no agent passkey enrolled for this site")
 
+        # Same rule as for a password: act only on the exact origin the credential belongs to.
+        ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+
         async with VirtualAuthenticator(ctx.page) as authenticator:
             for cred in creds:
                 await authenticator.load(cred)
+            before = {c.credential_id: c.sign_count for c in creds}
+            started_at = ctx.page.url
+            # Record the counter the next signature will carry before asking
+            # for it. A site rejects a passkey whose counter goes backwards (it
+            # looks like a clone), so the vault must never be behind the
+            # browser. Written first, a crash between "the site accepted" and
+            # "we saved" cannot leave it behind; being one ahead after a
+            # ceremony that never happened is harmless, counters only rise.
+            for cred in creds:
+                ctx.vault.bump_sign_count(cred.credential_id, cred.sign_count + 1)
 
-            # SKETCH: sites differ in how the ceremony starts. Some call
-            # navigator.credentials.get() on load (conditional UI), most need a
-            # click. This finds the obvious button and nothing cleverer.
-            button = ctx.page.get_by_role("button", name=_PASSKEY_BUTTON).first
-            if await ctx.page.get_by_role("button", name=_PASSKEY_BUTTON).count() > 0:
-                await button.click()
-            await ctx.page.wait_for_timeout(2000)
+            # Many passkey pages want the account name first. It is not a
+            # secret, and it was recorded when the passkey was enrolled.
+            name = next((c.user_name for c in creds if c.user_name), "")
+            field = ctx.page.locator(_NAME_FIELD).first
+            if name and await ctx.page.locator(_NAME_FIELD).count() > 0 and not await field.input_value():
+                await field.fill(name)
 
-            # Signature counters let a site notice a cloned authenticator, so
-            # the vault has to keep up with what the browser just used.
-            for after in await authenticator.credentials():
-                ctx.vault.bump_sign_count(after.credential_id, after.sign_count)
+            # Sites differ in how the ceremony starts. Some call
+            # navigator.credentials.get() on load (conditional UI); most need a
+            # click. The site's own recipe wins, then the common wordings.
+            recipe = ctx.policy.for_origin(ctx.origin).passkey_button
+            pattern = re.compile(rf"^\s*{re.escape(recipe)}\s*$", re.I) if recipe else _PASSKEY_BUTTON
+            for role in ("button", "link"):
+                target = ctx.page.get_by_role(role, name=pattern)
+                if await target.count() > 0:
+                    await target.first.click()
+                    break
 
+            # The authenticator's counter going up is the proof that the
+            # browser actually asked it to sign. Without that, nothing happened
+            # and saying "advanced" would send the login round in circles.
+            used = False
+            waited = 0
+            while waited < ASSERTION_WAIT_MS and not used:
+                await ctx.page.wait_for_timeout(250)
+                waited += 250
+                try:
+                    now = await authenticator.credentials()
+                except Exception:  # the page navigated away mid-read; look again
+                    continue
+                used = any(c.sign_count > before.get(c.credential_id, 0) for c in now)
+                # Signature counters let a site notice a cloned authenticator,
+                # so the vault has to keep up with what the browser just used.
+                for after in now:
+                    if after.sign_count > before.get(after.credential_id, 0):
+                        ctx.vault.bump_sign_count(after.credential_id, after.sign_count)
+            if used:
+                # The site now checks the signature and moves on, which can
+                # take seconds. Looking again too soon finds the same login
+                # form and signs a second time, so wait until the page has
+                # actually left the form (or give up waiting and let the
+                # caller look).
+                waited = 0
+                while waited < ACCEPT_WAIT_MS:
+                    await ctx.page.wait_for_timeout(250)
+                    waited += 250
+                    try:
+                        if ctx.page.url != started_at or await ctx.page.locator(_NAME_FIELD).count() == 0:
+                            break
+                    except Exception:  # navigating right now, which is the point
+                        break
+
+        if not used:
+            return StepResult(
+                StepStatus.NEEDS_HUMAN,
+                "could not start a passkey sign-in on this page; if the site uses an unusual button, "
+                "set passkey_button for it in policy.toml",
+            )
         return StepResult(StepStatus.ADVANCED, "answered passkey challenge")
 
 
