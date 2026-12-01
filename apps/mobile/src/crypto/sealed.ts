@@ -91,3 +91,7 @@ export const adminCallInfo = (callId: string): Uint8Array =>
 
 export const adminResultInfo = (callId: string): Uint8Array =>
   canonicalBytes({ purpose: "agent-auth/admin-result/v1", call_id: callId });
+
+/** A secret an admin call carries in (vault.put), sealed to the broker's transport key for this call and field only. */
+export const adminSecretInfo = (callId: string, field: string): Uint8Array =>
+  canonicalBytes({ purpose: "agent-auth/admin-secret/v1", call_id: callId, field });

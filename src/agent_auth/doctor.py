@@ -49,7 +49,9 @@ def _service_home(user: str) -> Path | None:
 
 
 def _sudo(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15)
+    # -k: ignore a password typed in the last few minutes. Without it, running
+    # doctor just after any sudo command reports "no password needed" falsely.
+    return subprocess.run(["sudo", "-n", "-k", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15)
 
 
 def _relay(home: Path, install: str) -> tuple[list[str], list[str]]:

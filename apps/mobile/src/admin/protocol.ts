@@ -1,5 +1,5 @@
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { type Random, type SealedBox, adminCallInfo, adminResultInfo, openBox, seal } from "../crypto/sealed";
+import { type Random, type SealedBox, adminCallInfo, adminResultInfo, adminSecretInfo, openBox, seal } from "../crypto/sealed";
 import { b64uEncode } from "../protocol/base64url";
 import { canonicalBytes } from "../protocol/canonical";
 
@@ -75,6 +75,12 @@ export interface CallInput {
   replyKey: string;
   nowS: number;
   random: Random;
+  /**
+   * Secrets to carry in, by argument name (vault.put's `login`, `totp`). Each is
+   * sealed on its own to the transport key, bound to this call id and name, and
+   * placed in args; so it is sealed twice, and the broker opens it only for this call.
+   */
+  secrets?: Record<string, Uint8Array>;
 }
 
 /** Build the unsigned call. Sign `call` with signObject(...) and wrap it as {call, sig}. */
@@ -92,13 +98,19 @@ export function buildCall(input: CallInput): AdminCall {
   };
   if (input.session) call.session = input.session;
   if (CLEAR_OPS.has(input.op)) {
+    if (input.secrets && Object.keys(input.secrets).length) throw new Error(`${input.op} cannot carry secrets`);
     call.op = input.op;
     call.args = input.args ?? {};
   } else {
-    if (!input.transportKey) throw new Error("no transport key yet; open a session first");
+    const transportKey = input.transportKey;
+    if (!transportKey) throw new Error("no transport key yet; open a session first");
+    const args: Record<string, unknown> = { ...(input.args ?? {}) };
+    for (const [field, plain] of Object.entries(input.secrets ?? {})) {
+      args[field] = seal(transportKey, plain, adminSecretInfo(id, field), input.random);
+    }
     call.payload = seal(
-      input.transportKey,
-      canonicalBytes({ op: input.op, args: input.args ?? {} }),
+      transportKey,
+      canonicalBytes({ op: input.op, args }),
       adminCallInfo(id),
       input.random,
     );
