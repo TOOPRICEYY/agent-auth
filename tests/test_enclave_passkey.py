@@ -311,8 +311,7 @@ async def test_the_approver_refuses_a_ceremony_for_another_origin(site, page, tm
         request = request.model_copy(update={"webauthn": request.webauthn.model_copy(update={"client_data_json": wa.b64u(lie)})})
         return phone.decide(type(signed)(request=request, sig=signing.sign(approvals._key, request.model_dump(mode="json"))))
 
-    lying = ApprovalService(broker_id="brk_test", key=approvals._key, devices=devices, channels=[], audit=audit)
-    lying._channels = [FakeChannel(tamper)]
+    lying = ApprovalService(broker_id="brk_test", key=approvals._key, devices=devices, channels=[FakeChannel(tamper)], audit=audit)
     orchestrator = Orchestrator(vault=vault, policy=PolicyEngine(), approvals=lying, audit=audit)
     await page.goto(site.origin + "/signin")
     outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
