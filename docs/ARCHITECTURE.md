@@ -301,6 +301,37 @@ cannot open in both directions.
 Transfer messages are a separate signed type from login approvals, with a
 required `kind` field, so one can never be mistaken for the other.
 
+### Who counts as an approver
+
+Pairing a device records it. It does not make it an approver. A device counts
+only if it is the first one paired with this computer, or if an approver that
+already counts has signed for it. That signature is made in step 3 above, in
+the same biometric unlock as the key transfer: the old phone signs an
+*endorsement* naming the new device's id, name, both public keys, its kind
+(phone or Mac) and the computer it runs on, all exactly as its camera read
+them from the new device's screen. The broker stores the signature in
+`devices.json` and re-checks the whole chain back to the first approver every
+time it reads the list. Anything that fails is treated as absent: no vault key
+is sealed to it and no decision from it is accepted.
+
+Why. The list decides who new secrets are sealed to. If being in the file
+were enough, anything able to write the file could add its own key and
+receive every secret stored from then on. A signature only your phone's key
+can make closes that. Because the kind and computer are signed from the scan,
+a computer also cannot record a same-machine Mac approver as "a phone" to get
+round the separate-device rule.
+
+Limits, stated plainly. The first approver is marked by a flag in the same
+file, and the check is code. Something that can rewrite both can replace the
+first approver (which cuts off every real one, so the next login fails) or
+remove the check. Removing a device is also only as strong as the file: its
+old signature would verify again if the entry were put back. Running the
+broker as a separate OS user ([SEPARATE_USER.md](SEPARATE_USER.md)) is what
+keeps an agent away from the file and the code; the signatures are a second
+layer under it, and the only layer in the default single-user setup. Only
+phones can sign for a new device today, because it takes a camera; a setup
+whose first approver is a Mac cannot add a second approver yet.
+
 Removing a phone (`agent-auth devices --remove`) stops its approvals being
 accepted, and ends at once any standing approvals it had given. `agent-auth
 grants` lists standing approvals and `agent-auth grants --revoke` ends them
@@ -431,8 +462,9 @@ Being honest about this matters more than any feature.
 | **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards. Two concrete forms of this need no code change at all, only file access: it can add an approver key of its own to `devices.json`, after which every secret you store *from then on* is also sealed to that key; and it can use `broker_key.pem` to send your phone a correctly signed request whose reply key is its own, so that if you approve it, the released vault keys open for the agent instead of the broker. Neither reaches a secret you never approve after the tampering, and neither can be closed by more cryptography on this side, because whatever the broker can read and sign with, a same-user agent can too. Only level 2 closes them. The full list is in [THREAT_MODEL.md](THREAT_MODEL.md#an-agent-with-a-shell-as-your-os-user-level-1) |
 | **2. Separate OS user** | Daemon, vault and browser profile run as another user (`DavidJDrake/secure-browser`'s pattern) | Back to level 0. This is the configuration to aim for |
 
-It runs at whatever level you run it. Level 2 packaging (a system service and
-a socket the agent's user can reach) is not built yet. On Linux the daemon
+It runs at whatever level you run it. Level 2 is `scripts/install-separate-user.sh`,
+described in `docs/SEPARATE_USER.md`; `agent-auth doctor` says which level an
+installation actually gives and what weakens it. On Linux the daemon
 also marks itself non-dumpable and turns off core dumps, which stops another
 process of the same user from reading its memory through `/proc` or a
 debugger. Note also what approval does *not* cover:
@@ -467,10 +499,12 @@ sites you sign in to is itself sensitive.
 | Daemon token, Host check, memory hardening | Implemented, tested (memory hardening is Linux only) |
 | Mobile app | Screens and logic written, type-checks, pure logic unit-tested. An iOS build is in internal TestFlight testing; no public build. Keys are software keys in the platform keychain behind a biometric, not yet hardware-backed |
 | Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
+| Hand-off streamed to the phone app (separate-user mode) | Broker, relay and phone app written; broker side tested against a real page, crypto tested across both languages. **Phone screen not yet run on a device**; Mac app does not show hand-offs |
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
 | Chrome companion extension: fill a login into your own browser | Implemented for passwords, authenticator codes and typed codes ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)). Tested in all three languages against shared vectors, and end to end in real Chromium with the extension, native messaging, daemon and relay running. **Not yet tried in a person's everyday Chrome, and the phone's fill screen not yet tried on a device**. Passkeys not yet |
 | Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings). On a real Mac mini: builds clean, 19 tests pass, the Secure Enclave self-test passes (password prompt; that Mac has no Touch ID), and a Developer ID, hardened-runtime, sandboxed build works. **Pairing and approving on a device not yet tried** |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
+| Approvers signed for by an existing phone | Implemented on the broker and in the phone app with shared vectors; the phone screen is untested on a device |
 | `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation, broker key in the OS keystore | Stubs or not started |
 
 ## Prior art, and what was taken from each

@@ -158,8 +158,73 @@ export interface TransferDecision {
   keys: ReleasedKey[];
 }
 
+/**
+ * This phone's statement that another device is the owner's and may approve
+ * too. Twin of `endorsement()` in agent_auth/approvals/devices.py. Every field
+ * about the new device comes from the scan, never from the computer.
+ */
+export interface Endorsement {
+  v: 1;
+  kind: "approver_endorsement";
+  device_id: string;
+  name: string;
+  public_key: string;
+  enc_public_key: string;
+  device_kind: "phone" | "mac";
+  machine_id: string;
+  endorser_id: string;
+  endorsed_at: number;
+}
+
+export interface SignedEndorsement {
+  endorsement: Endorsement;
+  sig: string;
+}
+
 export interface SignedTransferDecision {
   decision: TransferDecision;
+  sig: string;
+  /** Sent with an approval. Without it the computer does not count the new device as an approver. */
+  endorsement?: SignedEndorsement;
+}
+
+// -- hand-off: signing in by hand on this phone (agent_auth/handoff.py) -------
+
+export interface HandoffRequest {
+  v: 1;
+  kind: "handoff";
+  id: string;
+  broker_id: string;
+  created_at: number;
+  expires_at: number;
+  /** Where the page starts. Every picture carries where it is now. */
+  origin: string;
+  session: string;
+  reason: string;
+  agent: { client: string; session: string };
+  /** The computer's one-time public key for this hand-off. */
+  stream_key: string;
+}
+
+export interface SignedHandoffRequest {
+  request: HandoffRequest;
+  sig: string;
+}
+
+export interface HandoffDecision {
+  v: 1;
+  kind: "handoff";
+  request_id: string;
+  request_hash: string;
+  verdict: Verdict;
+  device_id: string;
+  decided_at: number;
+  /** This phone's one-time public key. Empty on a deny. */
+  stream_key: string;
+}
+
+export interface SignedHandoffDecision {
+  decision: HandoffDecision;
   sig: string;
 }
 

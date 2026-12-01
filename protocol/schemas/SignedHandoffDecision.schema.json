@@ -1,0 +1,79 @@
+{
+  "$defs": {
+    "HandoffDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "decided_at": {
+          "title": "Decided At",
+          "type": "integer"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "handoff",
+          "title": "Kind",
+          "type": "string"
+        },
+        "request_hash": {
+          "title": "Request Hash",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "stream_key": {
+          "default": "",
+          "description": "The approver's one-time public key. Empty on a deny.",
+          "title": "Stream Key",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "kind",
+        "request_id",
+        "request_hash",
+        "verdict",
+        "device_id",
+        "decided_at"
+      ],
+      "title": "HandoffDecision",
+      "type": "object"
+    },
+    "Verdict": {
+      "enum": [
+        "approve",
+        "deny"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/HandoffDecision"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "sig"
+  ],
+  "title": "SignedHandoffDecision",
+  "type": "object"
+}

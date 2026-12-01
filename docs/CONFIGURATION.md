@@ -98,7 +98,7 @@ your MCP client's server entry (`"env": {...}`) or in the shell that runs
 `agent-auth serve`.
 
 Relay: see [services/relay/README.md](../services/relay/README.md)
-(`RELAY_HOST`, `RELAY_PORT`, `RELAY_ADMIN_TOKEN`, `RELAY_PUSH`, `NTFY_URL`).
+(`RELAY_HOST`, `RELAY_PORT`, `RELAY_ADMIN_TOKEN`, `RELAY_PUSH`, `APNS_*`, `NTFY_URL`).
 
 ## Files under ~/.agent-auth
 

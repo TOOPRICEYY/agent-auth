@@ -116,21 +116,24 @@ not put on your `PATH`. Install it once (it shares `~/.agent-auth` with the
 MCP server), or prefix each command with `npx -y github:TOOPRICEYY/agent-auth`:
 
 ```bash
-uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
+uv tool install --with 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay' 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
 ```
 
-1. **Run a relay** somewhere both your computer and phone can reach. A
-   [Tailscale](https://tailscale.com) address is the simplest and keeps it
-   off the internet:
+1. **Install the relay**, the mailbox your phone and computer meet at. It
+   runs on this computer, starts again at login, and is reachable only from
+   your own devices through [Tailscale](https://tailscale.com), which must be
+   installed here and on the phone:
 
    ```bash
-   uv tool install 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay'
-   openssl rand -hex 24 > ~/.agent-auth-relay-token && chmod 600 ~/.agent-auth-relay-token   # keep this: pairing needs it
-   RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(cat ~/.agent-auth-relay-token) agent-auth-relay
+   agent-auth relay install
    ```
 
-   If the relay runs on another machine, copy that token file to the
-   computer you pair from. Details: [services/relay/README.md](services/relay/README.md).
+   It listens on loopback only; `tailscale serve` puts HTTPS in front of it
+   on this machine's tailnet name. Phones need HTTPS: iOS and Android refuse
+   plain http from an app. If it says HTTPS certificates are not enabled,
+   switch them on in the Tailscale admin console (DNS page) and run it again.
+   A relay hosted elsewhere works too:
+   [docs/GUIDE.md](docs/GUIDE.md#run-a-relay).
 
 2. **Install the approval app** on your phone. There is no public build yet;
    build it from [apps/mobile](apps/mobile/README.md).
@@ -139,7 +142,7 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
    app.
 
    ```bash
-   agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
+   agent-auth pair
    ```
 
 4. **Store a login.** Secrets are typed at a hidden prompt, never passed as
@@ -206,6 +209,9 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 - Bind each approval to the exact request you read, by hash, with a device
   signature the relay cannot forge. Requests expire after 2 minutes, at most 3
   can be pending, and a Deny blocks that site and account for 10 minutes.
+- Count a device as an approver only if it was the first one paired or an
+  existing phone signed for it after scanning its code. Adding a key to
+  `devices.json` by hand adds nothing.
 
 **It does not:**
 
@@ -215,8 +221,10 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
   signing key, and modify the broker's code or `policy.toml`. A tampered
   broker can then keep a secret **the next time you approve its use**. Your
   defence at this level is to approve only logins you were expecting, for
-  work you asked for. Real containment needs the daemon to run as a separate
-  OS user, which is not packaged yet.
+  work you asked for. Real containment is **separate-user mode**: the
+  daemon, vault and keys under their own OS account, installed with
+  `sudo scripts/install-separate-user.sh`. `agent-auth doctor` says which
+  level you have. See [docs/SEPARATE_USER.md](docs/SEPARATE_USER.md).
 - Limit what the agent does after it is signed in. Approval covers the login,
   not the actions.
 - Protect you from prompt injection. `browse` returns page text to the agent;
@@ -243,6 +251,7 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | [docs/GUIDE.md](docs/GUIDE.md) | Setting up and running it: relay, pairing, vault, passkeys, policy, sync, second phone, troubleshooting |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `policy.toml`, environment variables, files under `~/.agent-auth` |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
+| [docs/SEPARATE_USER.md](docs/SEPARATE_USER.md) | Running the broker as its own OS account, so an agent with a shell cannot tamper with it |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design choices and why, and the real-versus-stub table |
 | [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md) | Filling a stored login into your own Chrome, approved on your phone, whether you click or the agent asks: setup, design, limits |
 | [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md); pairing and approval not yet tried on a device |

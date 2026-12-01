@@ -23,8 +23,16 @@ import {
 import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
-import { canonicalString, sha256B64u } from "../protocol/canonical";
-import type { FillRequest, SignedFillRequest, SignedRequest, SignedSessionRequest, SignedTransferRequest } from "../protocol/types";
+import { canonicalBytes, canonicalString, sha256B64u } from "../protocol/canonical";
+import { PhoneStream, StreamOpening, buildHandoffDecision, checkHandoff, streamKeys } from "../handoff/handoff";
+import type {
+  FillRequest,
+  SignedFillRequest,
+  SignedHandoffRequest,
+  SignedRequest,
+  SignedSessionRequest,
+  SignedTransferRequest,
+} from "../protocol/types";
 import { buildSessionDecision, checkSession, sessionMacInput, sessionWith } from "../session/session";
 import {
   TransferMismatch,
@@ -78,7 +86,12 @@ describe("interop with the Python broker", () => {
       note: "Signed with a fixed test key.",
       device_public_key: publicKeyOf(DEVICE_SK),
       ...out,
-      transfer: { decision: built.decision, sig: signObject(DEVICE_SK, built.decision) },
+      handoff: handoffAnswer(),
+      transfer: {
+        decision: built.decision,
+        sig: signObject(DEVICE_SK, built.decision),
+        endorsement: { endorsement: built.endorsement, sig: signObject(DEVICE_SK, built.endorsement!) },
+      },
       fill: fillAnswer(),
       fill_agent: agentFillAnswer(),
       session: sessionAnswer(),
@@ -162,6 +175,30 @@ describe("key transfer to a second phone", () => {
     const info = vaultKeyInfo(broker.request.origin, broker.request.account, "itm_test");
     expect(b64uEncode(openBox(NEW_PHONE_SK, decision.keys[0], info))).toBe(broker.item_key);
     expect(() => openBox(REPLY_SK, decision.keys[0], info)).toThrow(OpenError);
+  });
+
+  it("signs for the device exactly as scanned, so the computer cannot relabel it", () => {
+    const mac = { ...newPhone, kind: "mac" as const, machine_id: "0123456789abcdef0123456789abcdef" };
+    expect(parseDeviceCard(deviceCardUri(mac))).toEqual(mac);
+    // A code from before kind and machine_id were on it reads as a phone.
+    const { kind: _k, machine_id: _m, ...old } = newPhone;
+    expect(parseDeviceCard(`agentauth://device#${b64uEncode(utf8(JSON.stringify({ v: 1, ...old })))}`)).toEqual(newPhone);
+    expect(() => parseDeviceCard(deviceCardUri({ ...newPhone, kind: "toaster" as never }))).toThrow();
+    const { endorsement } = buildTransferDecision(transfer.request, "dev_test", "approve", LIVE, mac, releaser());
+    expect(endorsement).toEqual({
+      v: 1,
+      kind: "approver_endorsement",
+      device_id: "dev_new",
+      name: "New phone",
+      public_key: mac.public_key,
+      enc_public_key: mac.enc_public_key,
+      device_kind: "mac",
+      machine_id: mac.machine_id,
+      endorser_id: "dev_test",
+      endorsed_at: LIVE,
+    });
+    // A denial signs for nobody.
+    expect(buildTransferDecision(transfer.request, "dev_test", "deny", LIVE).endorsement).toBeUndefined();
   });
 
   it("shares nothing when the scanned phone is not the one the computer named", () => {
@@ -272,6 +309,10 @@ describe("helpers", () => {
     expect(() => parseOffer(versioned(1))).toThrow(/older/);
     expect(() => parseOffer(versioned(3))).toThrow(/newer/);
     expect(() => parseOffer(`agentauth://pair#${b64uEncode(utf8(JSON.stringify({ ...body, relay: "javascript:1" })))}`)).toThrow();
+    // A phone cannot use plain http; say what to do, not "fetch failed".
+    expect(() =>
+      parseOffer(`agentauth://pair#${b64uEncode(utf8(JSON.stringify({ ...body, relay: "http://100.65.210.52:8787" })))}`),
+    ).toThrow(/without HTTPS/);
   });
 
   it("finds the code in an SMS", () => {
@@ -467,5 +508,63 @@ describe("the Chrome extension's code in the pair scanner", () => {
   it("is told apart from a pairing code before either is read", () => {
     expect(isBrowserCard(broker.fill.browser_card)).toBe(true);
     expect(isBrowserCard(broker.transfer.new_device_card)).toBe(false);
+  });
+});
+
+// -- hand-off: signing in by hand on this phone ------------------------------------
+
+const handoff: SignedHandoffRequest = { request: broker.handoff.request, sig: broker.handoff.sig };
+const PHONE_STREAM_SK = b64uDecode(broker.handoff.phone_stream_secret);
+
+function handoffAnswer() {
+  const decision = buildHandoffDecision(handoff.request, "dev_test", "approve", LIVE, publicKeyOf(PHONE_STREAM_SK));
+  const stream = new PhoneStream(handoff.request.id, streamKeys(PHONE_STREAM_SK, handoff.request.stream_key, broker.handoff.request_hash));
+  stream.open(broker.handoff.frame);
+  return { decision, sig: signObject(DEVICE_SK, decision), up: stream.seal({ t: "text", s: "gabriel" }).data };
+}
+
+describe("hand-off", () => {
+  it("accepts a hand-off the computer signed, and nothing edited", () => {
+    expect(checkHandoff(handoff, brokerKey, LIVE)).toBeNull();
+    expect(checkHandoff(handoff, brokerKey, handoff.request.expires_at)).toBe("expired");
+    const swapped = { ...handoff, request: { ...handoff.request, stream_key: publicKeyOf(REPLY_SK) } };
+    expect(checkHandoff(swapped, brokerKey, LIVE)).toBe("bad_signature");
+    expect(classify(handoff, brokerKey, "dev_test", LIVE).kind).toBe("handoff");
+    // A hand-off is never shown as a sign-in approval or a key transfer.
+    expect(checkRequest(handoff as unknown as SignedRequest, brokerKey, LIVE)).toBe("bad_version");
+    expect(checkTransfer(handoff as unknown as SignedTransferRequest, brokerKey, "dev_test", LIVE)).toBe("bad_version");
+  });
+
+  it("derives the computer's keys and opens its pictures, once", () => {
+    expect(sha256B64u(canonicalBytes(handoff.request))).toBe(broker.handoff.request_hash);
+    const keys = streamKeys(PHONE_STREAM_SK, handoff.request.stream_key, broker.handoff.request_hash);
+    expect(keys.map(b64uEncode)).toEqual(broker.handoff.keys);
+    const stream = new PhoneStream(handoff.request.id, keys);
+    expect(stream.open(broker.handoff.frame)).toMatchObject({ t: "frame", url: "https://github.com/login" });
+    expect(() => stream.open(broker.handoff.frame)).toThrow(); // replay
+    const other = new PhoneStream("hnd_other", keys);
+    expect(() => other.open(broker.handoff.frame)).toThrow(); // another hand-off's stream
+  });
+
+  it("puts no key in a decline", () => {
+    expect(buildHandoffDecision(handoff.request, "dev_test", "deny", LIVE, "x").stream_key).toBe("");
+  });
+});
+
+describe("waiting for the computer to open the stream", () => {
+  it("treats a missing stream as not yet open until it has been seen, then as closed", () => {
+    const opening = new StreamOpening(1_000, 20_000);
+    // The phone polls the moment it has sent its approval; the computer has not opened the stream yet.
+    expect(opening.read(true, 1_050)).toBe("not_yet");
+    expect(opening.read(true, 9_000)).toBe("not_yet");
+    expect(opening.read(false, 9_500)).toBe("open");
+    expect(opening.read(false, 60_000)).toBe("open");
+    expect(opening.read(true, 60_500)).toBe("closed");
+  });
+
+  it("gives up on a stream that never opens", () => {
+    const opening = new StreamOpening(1_000, 20_000);
+    expect(opening.read(true, 20_999)).toBe("not_yet");
+    expect(opening.read(true, 21_000)).toBe("never_opened");
   });
 });

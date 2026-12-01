@@ -1,0 +1,108 @@
+{
+  "$defs": {
+    "AgentInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "description": "MCP client name, e.g. 'claude-code'. A label, not an identity.",
+          "title": "Client",
+          "type": "string"
+        },
+        "session": {
+          "description": "agent-auth session name the request belongs to.",
+          "title": "Session",
+          "type": "string"
+        }
+      },
+      "required": [
+        "client",
+        "session"
+      ],
+      "title": "AgentInfo",
+      "type": "object"
+    },
+    "HandoffRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentInfo"
+        },
+        "broker_id": {
+          "title": "Broker Id",
+          "type": "string"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "integer"
+        },
+        "expires_at": {
+          "title": "Expires At",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "handoff",
+          "title": "Kind",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Where the page starts. The app shows where it is now on every picture.",
+          "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "session": {
+          "title": "Session",
+          "type": "string"
+        },
+        "stream_key": {
+          "description": "The broker's one-time public key for this hand-off.",
+          "title": "Stream Key",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "broker_id",
+        "created_at",
+        "expires_at",
+        "origin",
+        "session",
+        "reason",
+        "agent",
+        "stream_key"
+      ],
+      "title": "HandoffRequest",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/HandoffRequest"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request",
+    "sig"
+  ],
+  "title": "SignedHandoffRequest",
+  "type": "object"
+}

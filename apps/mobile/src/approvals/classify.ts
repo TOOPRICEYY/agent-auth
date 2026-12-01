@@ -1,6 +1,7 @@
 import { checkFill } from "../fill/fill";
-import type { SignedFillRequest, SignedRequest, SignedSessionRequest, SignedTransferRequest } from "../protocol/types";
+import type { SignedFillRequest, SignedHandoffRequest, SignedRequest, SignedSessionRequest, SignedTransferRequest } from "../protocol/types";
 import { checkSession } from "../session/session";
+import { checkHandoff } from "../handoff/handoff";
 import { checkTransfer } from "../transfer/transfer";
 
 import { checkRequest } from "./decide";
@@ -10,6 +11,7 @@ export type Classified =
   | { kind: "transfer"; signed: SignedTransferRequest }
   | { kind: "fill"; signed: SignedFillRequest }
   | { kind: "session"; signed: SignedSessionRequest }
+  | { kind: "handoff"; signed: SignedHandoffRequest }
   /** Expired, or meant for another phone. Nothing to show, nothing wrong. */
   | { kind: "ignore" }
   /** Failed verification. Counted, never displayed. */
@@ -39,6 +41,12 @@ export function classify(
       const signed = envelope as SignedSessionRequest;
       const problem = checkSession(signed, broker, nowS);
       if (problem === null) return { kind: "session", signed };
+      return problem === "expired" ? { kind: "ignore" } : { kind: "dropped" };
+    }
+    if (request.kind === "handoff") {
+      const signed = envelope as SignedHandoffRequest;
+      const problem = checkHandoff(signed, broker, nowS);
+      if (problem === null) return { kind: "handoff", signed };
       return problem === "expired" ? { kind: "ignore" } : { kind: "dropped" };
     }
     if ("kind" in request) {

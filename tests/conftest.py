@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.devices import DeviceRegistry, endorsement
 from agent_auth.approvals.models import (
     Decision,
     GrantScope,
@@ -131,6 +131,15 @@ def phone_decide_fill(
 
     decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())
     return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, fill.wire(decision)))
+def add_approver(registry: DeviceRegistry, by: Phone, new: Phone, kind: str = "phone", machine_id: str = ""):
+    """Pair `new` and have `by` sign for it, as the scan on the old phone does."""
+    device = registry.add(new.device_id, new.name, new.public_key, new.enc_public_key, kind, machine_id)
+    if not device.root:
+        at = int(time.time())
+        device = registry.endorse(
+            new.device_id, by.device_id, at, signing.sign(by.key, endorsement(device, by.device_id, at))
+        )
+    return device
 
 
 @pytest.fixture
@@ -232,6 +241,12 @@ def playwright_browsers_for(tmp: Path) -> dict[str, str]:
         if have and not (shim / f"{kind}-{rev}").exists():
             (shim / f"{kind}-{rev}").symlink_to(have[-1], target_is_directory=True)
     return {"PLAYWRIGHT_BROWSERS_PATH": str(shim)}
+@pytest.fixture(autouse=True)
+def _no_installed_separate_user_mode(tmp_path, monkeypatch):
+    """Tests must not pick up a real /etc/agent-auth on the machine running them."""
+    from agent_auth import separate
+
+    monkeypatch.setattr(separate, "CONFIG_DIR", tmp_path / "no-system-config")
 
 
 class EnclavePhone(Phone):

@@ -48,7 +48,7 @@ run arbitrary code as your OS user?**
 |---|---|---|
 | 0 | Agent has MCP tools and no shell (or a shell in a sandbox that cannot see your home directory) | The guarantee holds. The agent can act inside sessions, and can ask for logins you then approve or deny |
 | 1 | Agent has a shell as your OS user. **This is the default for Claude Code and most coding agents** | The agent cannot silently read the vault. Everything else on your account is within its reach, including what happens to a secret after you approve its use. Details below |
-| 2 | Daemon, vault and browser profiles run as a separate OS user; the agent reaches the daemon only through a socket | Back to level 0. **Not packaged yet** |
+| 2 | Daemon, vault and browser profiles run as a separate OS user; the agent reaches the daemon only through the local API with a token that carries no administration | Back to level 0. Installed with `scripts/install-separate-user.sh`; see [SEPARATE_USER.md](SEPARATE_USER.md). Verified on Linux, not yet on macOS |
 
 If you want the strongest result available today, run the agent at level 0:
 an MCP client without a shell tool, or a coding agent confined to a container
@@ -107,10 +107,19 @@ What such an agent **can** do, concretely:
    thing more simply. **At level 1, approving a login means trusting
    whatever is running as you with that secret.** Approve only logins you
    were expecting, for work you asked the agent to do.
-3. **Add itself as an approver.** It can write a key of its own into
-   `devices.json`. That key cannot open anything already in the vault, but
-   secrets you add afterwards are sealed to every paired approver, including
-   that one. Run `agent-auth devices` and check the list before `vault add`.
+3. **Add itself as an approver: no longer by writing a file.** A device
+   counts only if it was the first one paired, or if an approver that already
+   counts signed for it after you scanned the new device's code and confirmed
+   with a biometric. The signature covers the new device's keys, its kind and
+   the computer it runs on, and is checked every time the list is read. A key
+   written into `devices.json` by hand is ignored: nothing is sealed to it and
+   its approvals are refused. What is left at this level is cruder and
+   noticeable. It can rewrite the file so that its own key is the *first*
+   approver, which cuts your real approvers off (your next login fails and
+   `agent-auth devices` shows a device you do not know), or it can patch the
+   code that checks. Mark two devices as first and everything stops with an
+   error. Level 2 (a separate OS user) removes its ability to write the file
+   or the code at all.
 4. **Loosen policy.** It can edit `policy.toml`: switch a site to timed
    grants of up to 8 hours, re-enable methods you disabled, or set
    `same_machine = true`.
@@ -184,8 +193,31 @@ HMAC that it saw the QR code on your screen).
 Hiding metadata from the relay is designed for but not built. Until then,
 self-host it, ideally on a tailnet.
 
+The installed relay (`agent-auth relay install`, or the separate-user
+installer) listens on loopback, with `tailscale serve` providing HTTPS to
+your tailnet only. What that leaves:
+
+- **Every device and user in your tailnet can reach it.** They need a mailbox
+  token to do anything, and the admin token to create a mailbox. A shared
+  tailnet, or Tailscale Funnel switched on for that port, widens who that is;
+  `doctor` reports Funnel.
+- **Any local user can reach the loopback port**, including the agent. Same
+  tokens apply. In same-user mode the agent can read the admin token and the
+  broker's mailbox token, as it can everything else of yours (level 1).
+- **Whoever controls Tailscale on the machine can repoint the HTTPS address.**
+  On a Mac that is the login user, so a same-user agent could put itself
+  between phone and relay. That makes it a hostile relay, which the design
+  already assumes: it can read metadata and drop messages, not approve.
+- In separate-user mode the relay has its own account, so a flaw in the
+  network-facing code does not reach the broker's files.
+
 Push notifications carry only a request id. Apple, Google and Expo learn that
-an approval was requested and when, not where.
+an approval was requested and when, not where. With `RELAY_PUSH=apns` Expo is
+not involved at all. The APNs key kept by the relay can send a notification
+to the app on any phone whose device token it knows; such a notification
+still carries nothing the app acts on without a signed request behind it.
+Anyone holding that key could at most ring your phone. Revoke it in the
+Apple Developer account if it leaks.
 
 ### Someone with your phone
 
@@ -340,7 +372,8 @@ that session can. And the approver must be reachable for every sign-in.
 
 1. Run the agent without a shell, or in a container or VM that cannot see
    `~/.agent-auth`, the session profiles or the broker's code (level 0).
-2. Host the relay on your tailnet, with `RELAY_ADMIN_TOKEN` set.
+2. Host the relay on your tailnet with an admin token: `agent-auth relay install`, or the
+   separate-user installer, does both.
 3. Keep `approval = "always"` (the default). Use timed grants only for
    low-value sites.
 4. Set `methods = ["human"]` for email, banking, identity providers and

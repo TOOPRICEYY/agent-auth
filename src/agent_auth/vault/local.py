@@ -336,11 +336,18 @@ class LocalVault:
             data.update(merged)
 
     def missing_for(self, new_device: str, holder: str) -> list[tuple[str, dict]]:
-        """Items `holder` can unlock and `new_device` cannot yet: what a key transfer has to cover."""
+        """Items `holder` can unlock and `new_device` cannot yet: what a key transfer has to cover.
+
+        The new device may still be waiting to be signed for, so it is looked
+        up by record. Nothing is stored for it until it counts.
+        """
+        device = self._devices.known(new_device)
+        if device is None:
+            return []
         return [
             (item_id, item)
             for item_id, item in sorted(self._read()["items"].items())
-            if holder in item["keys"] and new_device not in item["keys"] and self.eligible(new_device, item["origin"])
+            if holder in item["keys"] and new_device not in item["keys"] and self._may_approve(device, item["origin"])
         ]
 
     def add_keys(self, device_id: str, boxes: dict[str, dict]) -> int:
@@ -385,8 +392,9 @@ class LocalVault:
             for item_id, item in self._items(origin, label, methods)
             for device_id, box in item["keys"].items()
             # Unknown ids are kept: they can be phones paired with another of
-            # your machines, whose boxes arrived by sync.
-            if self._devices.get(device_id) is None or self.eligible(device_id, origin)
+            # your machines, whose boxes arrived by sync. A device recorded
+            # here that does not count is not unknown, and is left out.
+            if self._devices.known(device_id) is None or self.eligible(device_id, origin)
         ]
 
     def ciphertexts(self, origin: str, label: str, methods: list[Method]) -> list[dict]:

@@ -9,7 +9,7 @@ import { useTheme } from "@/ui/theme";
 export default function InboxScreen() {
   const theme = useTheme();
   const [pairings, setPairings] = useState<Pairing[] | undefined>(undefined);
-  const [inbox, setInbox] = useState<Inbox>({ requests: [], transfers: [], fills: [], sessions: [], dropped: 0, unreachable: 0 });
+  const [inbox, setInbox] = useState<Inbox>({ requests: [], transfers: [], fills: [], sessions: [], handoffs: [], dropped: 0, unreachable: 0 });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -61,6 +61,14 @@ export default function InboxScreen() {
           {inbox.dropped === 1 ? "was" : "were"} ignored.
         </Text>
       ) : null}
+      {inbox.handoffs.map(({ signed }) => (
+        <Link key={signed.request.id} href={{ pathname: "/handoff/[id]", params: { id: signed.request.id } }} asChild>
+          <Pressable style={[styles.card, styles.transfer, { backgroundColor: theme.card, borderColor: theme.accent }]}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>Sign in by hand: {signed.request.origin}</Text>
+            <Text style={{ color: theme.muted }}>Your computer needs you to sign in on this phone</Text>
+          </Pressable>
+        </Link>
+      ))}
       {inbox.transfers.map(({ signed }) => (
         <Link key={signed.request.id} href={{ pathname: "/transfer/[id]", params: { id: signed.request.id } }} asChild>
           <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.warnBg, borderColor: theme.border }])}>

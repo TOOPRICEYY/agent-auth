@@ -31,6 +31,10 @@ final class AppModel: ObservableObject {
     @Published var unreachable = 0
     @Published var notice = ""
     @Published var busy = false
+    /// A pairing started from this app, shown as a code for a phone to scan.
+    /// It holds the pairing secret: kept in memory only, and dropped after five minutes.
+    @Published var pairingLink: String?
+    private var pairingLinkExpiry: Task<Void, Never>?
 
     /// Called when a request arrives, so the window can come to the front.
     var onNewRequest: () -> Void = {}
@@ -177,6 +181,40 @@ final class AppModel: ObservableObject {
             startPolling()
         }
         return paired
+    }
+
+    /// Asks the agent-auth on this Mac for a pairing link, without the Terminal.
+    func startLocalPairing() async {
+        notice = ""
+        busy = true
+        defer { busy = false }
+        do {
+            let link = try await LocalPairing.start()
+            pairingLink = link
+            pairingLinkExpiry?.cancel()
+            pairingLinkExpiry = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 300 * 1_000_000_000)
+                if !Task.isCancelled { self?.endLocalPairing() }
+            }
+        } catch LocalPairing.Failure.cancelled {
+            notice = "Cancelled. No pairing was started."
+        } catch LocalPairing.Failure.notInstalled {
+            notice = "agent-auth was not found on this Mac. Install it, or run `agent-auth pair` where it is and paste the link below."
+        } catch LocalPairing.Failure.untrusted {
+            notice =
+                "The agent-auth configuration in /etc/agent-auth is not owned by root, or is damaged. "
+                + "It was not used. Reinstall separate-user mode."
+        } catch LocalPairing.Failure.failed(let said) {
+            notice = "Pairing was not started. " + said
+        } catch {
+            notice = "Pairing was not started."
+        }
+    }
+
+    func endLocalPairing() {
+        pairingLinkExpiry?.cancel()
+        pairingLinkExpiry = nil
+        pairingLink = nil
     }
 
     func unpair(_ pairing: Pairing) async {

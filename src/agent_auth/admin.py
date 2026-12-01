@@ -14,7 +14,7 @@ import httpx
 
 from agent_auth import ensure_home, pairing, state
 from agent_auth.approvals import signing
-from agent_auth.approvals.devices import KINDS, DeviceRegistry
+from agent_auth.approvals.devices import KINDS, DeviceRegistry, RegistryCorrupt
 from agent_auth.audit.log import AuditLog
 from agent_auth.machine import machine_id
 
@@ -30,18 +30,120 @@ def _print_qr(text: str) -> None:
     qr.print_ascii(invert=True)
 
 
-def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pairing.PAIRING_TTL_S) -> int:
+def _reachable_by_a_phone(relay_url: str) -> bool:
+    """Phones only speak HTTPS: iOS and Android both refuse plain http from an app."""
+    return relay_url.startswith("https://")
+
+
+def _mailbox_exists(http: httpx.Client, base: str, config: dict) -> bool:
+    """False when the relay no longer knows our mailbox (it was reinstalled, or lost its state)."""
+    r = http.get(
+        f"{base}/v1/mailboxes/{config['mailbox_id']}/pairing",
+        headers={"Authorization": f"Bearer {config['broker_token']}"},
+    )
+    return r.status_code != 403
+
+
+def _carry_on_alone() -> None:
+    """Split off a copy of this process that outlives the caller, and end the original.
+
+    For `pair --start`: whoever asked (the Mac app, through an administrator
+    prompt) gets the link and its command returns at once; the copy stays to
+    hear from the device and record it. It holds no terminal and no pipes, so
+    nothing waits on it.
+    """
+    import os
+
+    sys.stdout.flush()
+    if os.fork() != 0:
+        # The original ends here, without the usual tidying up: closing its
+        # copy of an open connection to the relay properly would end that
+        # connection for the copy too.
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+
+
+def _only_listener(home) -> None:
+    """Make this process the one pairing in progress, ending an earlier one.
+
+    A relay hands a device's answer to whoever asks first, once. An earlier
+    `pair` still waiting (one started from the Mac app and abandoned, say)
+    would take the answer meant for this one, fail its proof against the old
+    secret, and the device would believe it had paired when it had not.
+    """
+    import os
+    import signal
+
+    path = home / "pairing.pid"
+    try:
+        earlier = int(path.read_text())
+        if earlier != os.getpid():
+            os.kill(earlier, signal.SIGTERM)
+            for _ in range(20):  # gone within a moment; do not race it for the mailbox
+                os.kill(earlier, 0)
+                time.sleep(0.1)
+    except (OSError, ValueError):
+        pass  # none, or already gone
+    path.write_text(str(os.getpid()))
+    path.chmod(0o600)
+
+
+def pair(
+    relay_url: str | None = None,
+    relay_token: str | None = None,
+    *,
+    timeout_s: int = pairing.PAIRING_TTL_S,
+    start_only: bool = False,
+) -> int:
+    from agent_auth import relay_service
+
     home = ensure_home()
     broker_id, key = state.load_identity(home)
+    # The broker's own way to the relay. For the relay on this computer that is
+    # loopback, so its half does not depend on the tailnet being up.
+    local_url = None
+    if relay_url is None:
+        installed = relay_service.load(home)
+        if installed is None:
+            print("No relay is installed on this computer, and none was named.")
+            print("Install one:        agent-auth relay install")
+            print("Or name one:        agent-auth pair --relay https://your-relay [--relay-token ...]")
+            return 1
+        if not installed.url:
+            print("The relay on this computer has no HTTPS address yet, so a phone cannot reach it.")
+            print("Finish its setup (it says what is missing):  agent-auth relay status")
+            return 1
+        try:
+            relay_url, relay_token, local_url = installed.url, installed.token(), installed.local_url
+        except relay_service.RelayProblem as e:
+            print(f"Cannot pair: {e}")
+            return 1
     relay_url = relay_url.rstrip("/")
+    if not _reachable_by_a_phone(relay_url):
+        print(
+            f"Warning: {relay_url} is plain http. The phone app will refuse it (iOS and Android only allow\n"
+            "HTTPS from apps). Put HTTPS in front of the relay; `agent-auth relay install` does that with Tailscale.\n",
+            file=sys.stderr,
+        )
     headers = {"Authorization": f"Bearer {relay_token}"} if relay_token else {}
+    mine = (local_url or relay_url).rstrip("/")
 
     config = state.load_relay_config(home)
     with httpx.Client(timeout=40.0) as http:
-        if not config or config["base_url"] != relay_url:
-            r = http.post(f"{relay_url}/v1/mailboxes", headers=headers)
+        if not config or config["base_url"] != relay_url or not _mailbox_exists(http, mine, config):
+            r = http.post(f"{mine}/v1/mailboxes", headers=headers)
             r.raise_for_status()
-            config = {"base_url": relay_url, **r.json()}
+            config = {"base_url": relay_url, **({"local_url": local_url} if local_url else {}), **r.json()}
+            state.save_relay_config(home, config)
+        elif config.get("local_url") != local_url:
+            # Also when it is now None: a relay named with --relay is reached at
+            # that address, not at a loopback one left over from before.
+            config = {k: v for k, v in config.items() if k != "local_url"}
+            if local_url:
+                config["local_url"] = local_url
             state.save_relay_config(home, config)
 
         offer = pairing.PairingOffer(
@@ -54,14 +156,20 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
             broker_machine=machine_id(),
         )
         uri = offer.to_uri()
-        print("Scan this with the agent-auth app (Pair a computer):\n")
-        _print_qr(uri)
-        print(f"\n{uri}\n\nWaiting for the phone...")
+        if start_only:
+            # The link and nothing else, for a program to show as a code.
+            print(uri, flush=True)
+            _carry_on_alone()
+        else:
+            print("Scan this with the agent-auth app (Pair a computer):\n")
+            _print_qr(uri)
+            print(f"\n{uri}\n\nWaiting for the phone...", flush=True)  # a pipe would otherwise hold the link back until exit
 
+        _only_listener(home)
         deadline = time.time() + timeout_s
         auth = {"Authorization": f"Bearer {config['broker_token']}"}
         while time.time() < deadline:
-            r = http.get(f"{relay_url}/v1/mailboxes/{config['mailbox_id']}/pairing", params={"wait": 25}, headers=auth)
+            r = http.get(f"{mine}/v1/mailboxes/{config['mailbox_id']}/pairing", params={"wait": 25}, headers=auth)
             if r.status_code == 204:
                 continue
             r.raise_for_status()
@@ -81,19 +189,31 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
             if not ok:
                 print("Rejected a pairing attempt that did not come from the device that scanned this code.")
                 continue
-            device = DeviceRegistry(home / "devices.json").add(
-                msg["device_id"],
-                msg["name"],
-                msg["public_key"],
-                msg["enc_public_key"],
-                msg.get("kind", "phone"),
-                msg.get("machine_id", ""),
-            )
+            try:
+                device = DeviceRegistry(home / "devices.json").add(
+                    msg["device_id"],
+                    msg["name"],
+                    msg["public_key"],
+                    msg["enc_public_key"],
+                    msg.get("kind", "phone"),
+                    msg.get("machine_id", ""),
+                )
+            except ValueError as e:
+                print(e)
+                return 1
             local = bool(device.machine_id) and device.machine_id == machine_id()
             AuditLog(home / "audit.jsonl").append(
                 "device.paired", device=device.device_id, name=device.name, kind=device.kind, same_machine=local
             )
-            print(f"Paired with {device.name} ({device.device_id}, {device.kind}). The running daemon picks it up by itself.")
+            if device.root:
+                print(f"Paired with {device.name} ({device.device_id}, {device.kind}). The running daemon picks it up by itself.")
+            else:
+                print(
+                    f"Paired with {device.name} ({device.device_id}, {device.kind}), but it does not count yet.\n"
+                    "An approver you already have must confirm it. Run:\n"
+                    f"  agent-auth devices --grant {device.device_id}\n"
+                    "then scan the new device's code with your existing phone."
+                )
             if local:
                 print(
                     "This approver runs on this same computer. It can approve for your other computers.\n"
@@ -115,12 +235,23 @@ def devices(remove: str | None = None) -> int:
         AuditLog(home / "audit.jsonl").append("device.removed", device=remove)
         print(f"removed {remove}")
         return 0
-    rows = registry.list()
-    if not rows:
+    try:
+        rows, waiting = registry.list(), registry.pending()
+    except RegistryCorrupt as e:
+        print(e)
+        return 2
+    if not rows and not waiting:
         print("No paired devices. Run `agent-auth pair --relay <url>`.")
-    for d in rows:
+    for d in rows + waiting:
         where = " (this computer)" if d.machine_id and d.machine_id == machine_id() else ""
-        print(f"{d.device_id}\t{d.kind}{where}\t{d.name}\tpaired {time.strftime('%Y-%m-%d', time.localtime(d.paired_at))}")
+        if d in waiting:
+            standing = f"NOT AN APPROVER YET: run `agent-auth devices --grant {d.device_id}`"
+        elif d.root:
+            standing = "first approver"
+        else:
+            standing = f"confirmed by {d.endorser_id}"
+        paired = time.strftime("%Y-%m-%d", time.localtime(d.paired_at))
+        print(f"{d.device_id}\t{d.kind}{where}\t{d.name}\tpaired {paired}\t{standing}")
     return 0
 
 
@@ -135,18 +266,24 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
 
     home = ensure_home()
     registry = DeviceRegistry(home / "devices.json")
-    new = registry.get(new_id)
-    if new is None or not new.enc_public_key:
-        print(f"{new_id} is not a paired phone. Pair it first with `agent-auth pair`.")
+    new = registry.known(new_id)
+    if new is None or new.removed or not new.enc_public_key:
+        print(f"{new_id} is not a paired device. Pair it first with `agent-auth pair`.")
         return 1
+    waiting = registry.get(new_id) is None  # paired, but no approver has signed for it
     vault = LocalVault(home / "vault.json", registry, _policy(home).may_approve)
     holders = [d for d in registry.list() if d.device_id != new_id and (via is None or d.device_id == via)]
+    # Only phones can do this today: it takes a camera to read the new device's code.
+    holders.sort(key=lambda d: d.kind != "phone")
     holder, items = None, []
     for candidate in holders:  # the phone that can hand over the most
         found = vault.missing_for(new_id, candidate.device_id)
-        if len(found) > len(items):
+        if len(found) > len(items) or (waiting and holder is None):
             holder, items = candidate, found
     if holder is None:
+        if waiting:
+            print(f"No approver that counts is available to confirm {new.name}." + (f" ({via} is not one.)" if via else ""))
+            return 1
         print(f"Nothing to do: {new.name} can already unlock everything another paired phone can.")
         return 0
     relay = state.load_relay_config(home)
@@ -160,19 +297,31 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
 
     async def run() -> int:
         total = 0
-        for start in range(0, len(items), transfer.MAX_ITEMS):
+        # A waiting device with nothing to receive still needs the signature,
+        # so one request goes out even when there are no items.
+        for start in range(0, max(len(items), 1), transfer.MAX_ITEMS):
             signed = transfer.build_request(
                 broker_id=broker_id, key=key, holder=holder, new=new, items=items[start : start + transfer.MAX_ITEMS]
             )
             await channel.deliver(signed)
-            print(f"Open agent-auth on {holder.name}, then scan the code shown on {new.name} (Settings, This phone's code).")
+            print(f"Open agent-auth on {holder.name}, then scan the code shown on {new.name} (Settings, This device's code).")
             try:
                 answer = await channel.wait(signed.request.id, timeout_s or TRANSFER_TTL_S, SignedTransferDecision)
             finally:
                 await channel.cancel(signed.request.id)
             if answer is None:
                 raise transfer.TransferRejected("no answer before the request expired")
-            total += vault.add_keys(new.device_id, transfer.accept(signed, answer, registry))
+            boxes = transfer.accept(signed, answer, registry)
+            if registry.get(new.device_id) is None:
+                # Keys are stored only for a device that counts, and it counts
+                # only with the old phone's signature for it.
+                if transfer.endorse(signed, answer, registry) is None:
+                    raise transfer.TransferRejected(
+                        f"{holder.name} approved but did not sign for the new device. "
+                        "Update the agent-auth app on it and run this again."
+                    )
+                log.append("device.endorsed", device=new.device_id, by=holder.device_id)
+            total += vault.add_keys(new.device_id, boxes)
         return total
 
     try:
@@ -185,6 +334,8 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
         print(f"Transfer failed: {e}")
         return 1
     log.append("vault.keys_transferred", to=new.device_id, via=holder.device_id, items=total)
+    if waiting:
+        print(f"{new.name} is now an approver, confirmed by {holder.name}. Restart the daemon to pick it up.")
     print(f"{new.name} can now unlock {total} more item(s).")
     _sync(home)
     return 0
@@ -314,7 +465,7 @@ def passkey_add(url: str, label: str, session: str, wait_s: int, enclave: str = 
     With `enclave`, that approver makes the key in its Secure Enclave and keeps
     it; this computer records only the public half.
     """
-    from agent_auth import BASE, auth_headers
+    from agent_auth import BASE, admin_headers
     from agent_auth.ensure import ensure_daemon
 
     ensure_daemon()
@@ -333,7 +484,7 @@ def passkey_add(url: str, label: str, session: str, wait_s: int, enclave: str = 
             r = http.post(
                 f"{BASE}/sessions/{session}/passkey",
                 json={"url": url, "account": label, "wait_s": wait_s, "enclave": enclave},
-                headers=auth_headers(),
+                headers=admin_headers(),
             )
     except httpx.HTTPError as e:
         print(f"Could not reach the daemon: {type(e).__name__}")

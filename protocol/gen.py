@@ -60,6 +60,8 @@ def _fixed(first: int) -> tuple[bytes, ec.EllipticCurvePrivateKey]:
 DEVICE_ENC_RAW, DEVICE_ENC = _fixed(101)
 REPLY_RAW, REPLY = _fixed(151)
 NEW_DEVICE_RAW, NEW_DEVICE = _fixed(61)  # a second phone's encryption key
+HANDOFF_BROKER_RAW, HANDOFF_BROKER = _fixed(11)  # the computer's one-time hand-off key
+HANDOFF_PHONE_RAW, HANDOFF_PHONE = _fixed(171)  # the phone's one-time hand-off key
 _, EPHEMERAL = _fixed(201)
 BROWSER_RAW, BROWSER = _fixed(31)  # the Chrome extension's encryption key
 BROWSER_PIN = bytes(range(90, 122))
@@ -70,15 +72,19 @@ ACCOUNT = "work – “Gabriel”"  # non-ASCII on purpose
 
 
 def main() -> None:
+    from agent_auth import handoff
+
     for model in (
         SignedRequest,
         SignedDecision,
         SignedTransferRequest,
-        SignedTransferDecision,
+        SignedTransferDecision,  # includes the endorsement
         SignedFillRequest,
         SignedFillDecision,
         SignedSessionRequest,
         SignedSessionDecision,
+        handoff.SignedHandoffRequest,
+        handoff.SignedHandoffDecision,
     ):
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n")
@@ -136,6 +142,8 @@ def main() -> None:
         "name": "New phone",
         "public_key": "BPUBLICKEY",
         "enc_public_key": new_device.enc_public_key,
+        "kind": "phone",
+        "machine_id": "",
     }
     fill = FillRequest(
         kind="browser_fill",
@@ -241,9 +249,40 @@ def main() -> None:
             "body": session_body,
         },
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
+        "handoff": _handoff_vector(),
         "webauthn": _webauthn_vectors(),
     }
     (HERE / "testvectors" / "broker-v1.json").write_text(json.dumps(vector, indent=2, ensure_ascii=False) + "\n")
+
+
+def _handoff_vector() -> dict:
+    from agent_auth import handoff
+
+    request = handoff.HandoffRequest(
+        kind="handoff",
+        id="hnd_test_0001",
+        broker_id="brk_test",
+        created_at=1_800_000_000,
+        expires_at=1_800_000_120,
+        origin=ORIGIN,
+        session="demo",
+        reason="Sign in so I can open the PR – “quoted” é",
+        agent=AgentInfo(client="claude-code", session="demo"),
+        stream_key=signing.public_key_b64u(HANDOFF_BROKER),
+    )
+    body = request.model_dump(mode="json")
+    h = handoff.request_hash(request)
+    keys = handoff.stream_keys(HANDOFF_BROKER, signing.public_key_b64u(HANDOFF_PHONE), h)
+    down = handoff.Stream.broker(request.id, keys)
+    _, frame = down.seal({"t": "frame", "url": ORIGIN + "/login", "w": 2, "h": 1, "jpeg": "/9j/"})
+    return {
+        "request": body,
+        "sig": signing.sign(TEST_KEY, body),
+        "request_hash": h,
+        "phone_stream_secret": b64u_encode(HANDOFF_PHONE_RAW),
+        "keys": [b64u_encode(keys[0]), b64u_encode(keys[1])],
+        "frame": frame,
+    }
 
 
 def _webauthn_vectors() -> dict:

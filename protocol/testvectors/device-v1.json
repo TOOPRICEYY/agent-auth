@@ -20,6 +20,20 @@
     "otp": null
   },
   "sig": "VDr_Mp489ArfOKpTX2oH9tnCTfJwQPMVTL8hWGr8WZlf-Pnh1upRp6r8Yqw2tvqSApZeLIqwqmOJU4RvTUZyYQ",
+  "handoff": {
+    "decision": {
+      "v": 1,
+      "kind": "handoff",
+      "request_id": "hnd_test_0001",
+      "request_hash": "LMB9DxcrHGX51bPALTG8hIHp_UEd3OMfDhpKaLQf8Lo",
+      "verdict": "approve",
+      "device_id": "dev_test",
+      "decided_at": 1800000010,
+      "stream_key": "BEbQYa_OjOLgmpqYzOy3pPeeSv6JkogUpj-384G-KUgVTB6kXSVdnNq82Ce8sjfWXVk4gKGRC_N9fBqx7V3YziA"
+    },
+    "sig": "WmuLaH1ADOKQzTjEKV81OnA9J7ysDbhhntA2sg0sPM5bvdwsQ_uKJpcvINuv-UpWGfZlmiwM233Szr1crKdiwg",
+    "up": "AAAAAAAAAAHJCjpJNnbQyF8n-UnexqhPSNIXtIJIskI2rL1UUNelX6ZJ0js4GszCvkE"
+  },
   "transfer": {
     "decision": {
       "v": 1,
@@ -37,7 +51,22 @@
         }
       ]
     },
-    "sig": "YOW0ibsCRaoL1ZlPbcYodCV11TLyADSx0FytdWkT4hEo1i_JmTeWdGUuE80LJAPqSPFh_PVl1GC2sVtQ9O5A6Q"
+    "sig": "YOW0ibsCRaoL1ZlPbcYodCV11TLyADSx0FytdWkT4hEo1i_JmTeWdGUuE80LJAPqSPFh_PVl1GC2sVtQ9O5A6Q",
+    "endorsement": {
+      "endorsement": {
+        "v": 1,
+        "kind": "approver_endorsement",
+        "device_id": "dev_new",
+        "name": "New phone",
+        "public_key": "BPUBLICKEY",
+        "enc_public_key": "BN9AZooNuBKMicY0_mnqNOq80J50s3V9VlN4gtHqadvGss7H6nY7jtTDPRydB9mtYNf5nbHCYgcf_4Flhf2G1Is",
+        "device_kind": "phone",
+        "machine_id": "",
+        "endorser_id": "dev_test",
+        "endorsed_at": 1800000010
+      },
+      "sig": "e858BavZpJIRMOzerPUTELhgU886a_AD7nT6e66wXAcJL6sOWsEN2BLUQskWOKSr-M0XFEa8j7_HJnWb0qZHqA"
+    }
   },
   "fill": {
     "decision": {

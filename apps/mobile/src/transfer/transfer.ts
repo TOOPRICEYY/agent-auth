@@ -3,7 +3,14 @@ import { seal, vaultKeyInfo } from "../crypto/sealed";
 import type { Releaser } from "../approvals/decide";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
-import type { ReleasedKey, SignedTransferRequest, TransferDecision, TransferRequest, Verdict } from "../protocol/types";
+import type {
+  Endorsement,
+  ReleasedKey,
+  SignedTransferRequest,
+  TransferDecision,
+  TransferRequest,
+  Verdict,
+} from "../protocol/types";
 
 /**
  * Key transfer, phone side. Twin of agent_auth/approvals/transfer.py, which
@@ -12,19 +19,30 @@ import type { ReleasedKey, SignedTransferRequest, TransferDecision, TransferRequ
  * computer says the new phone's key is counts for nothing on its own.
  */
 
-/** What a phone shows as a QR code so another phone can learn its keys directly. */
+/** What a device shows as a QR code so a phone can learn its keys directly. */
 export interface DeviceCard {
   device_id: string;
   name: string;
   public_key: string;
   enc_public_key: string;
+  /** What sort of approver it is, and for a Mac which computer it runs on. Both end up signed. */
+  kind: "phone" | "mac";
+  machine_id: string;
 }
 
 const PREFIX = "agentauth://device#";
 const FIELDS = ["device_id", "name", "public_key", "enc_public_key"] as const;
 
 export function deviceCardUri(card: DeviceCard): string {
-  const body = { v: 1, device_id: card.device_id, name: card.name, public_key: card.public_key, enc_public_key: card.enc_public_key };
+  const body = {
+    v: 1,
+    device_id: card.device_id,
+    name: card.name,
+    public_key: card.public_key,
+    enc_public_key: card.enc_public_key,
+    kind: card.kind,
+    machine_id: card.machine_id,
+  };
   return PREFIX + b64uEncode(utf8(JSON.stringify(body)));
 }
 
@@ -40,7 +58,11 @@ export function parseDeviceCard(uri: string): DeviceCard {
   for (const field of FIELDS) {
     if (typeof body[field] !== "string" || !body[field]) throw new Error("The code is incomplete.");
   }
-  return Object.fromEntries(FIELDS.map((f) => [f, body[f]])) as unknown as DeviceCard;
+  // Codes from before these two fields existed were all phones.
+  const kind = body.kind ?? "phone";
+  const machine = body.machine_id ?? "";
+  if ((kind !== "phone" && kind !== "mac") || typeof machine !== "string") throw new Error("The code is incomplete.");
+  return { ...(Object.fromEntries(FIELDS.map((f) => [f, body[f]])) as Record<(typeof FIELDS)[number], string>), kind, machine_id: machine };
 }
 
 export type TransferProblem = "bad_signature" | "wrong_broker" | "expired" | "bad_version" | "not_for_me";
@@ -79,6 +101,26 @@ export function cardMatches(request: TransferRequest, card: DeviceCard): boolean
   return card.device_id === request.new_device.device_id && card.enc_public_key === request.new_device.enc_public_key;
 }
 
+/**
+ * What this phone signs to make the scanned device an approver. Built only
+ * from the scan: a computer that lied about the device's keys, its kind or
+ * which machine it runs on gets a signature that does not fit its records.
+ */
+export function buildEndorsement(scanned: DeviceCard, endorserId: string, nowS: number): Endorsement {
+  return {
+    v: 1,
+    kind: "approver_endorsement",
+    device_id: scanned.device_id,
+    name: scanned.name,
+    public_key: scanned.public_key,
+    enc_public_key: scanned.enc_public_key,
+    device_kind: scanned.kind,
+    machine_id: scanned.machine_id,
+    endorser_id: endorserId,
+    endorsed_at: nowS,
+  };
+}
+
 export function buildTransferDecision(
   request: TransferRequest,
   deviceId: string,
@@ -87,12 +129,14 @@ export function buildTransferDecision(
   /** The new phone, as scanned. Required to approve. */
   scanned?: DeviceCard,
   releaser?: Releaser,
-): { decision: TransferDecision; skipped: number } {
+): { decision: TransferDecision; skipped: number; endorsement?: Endorsement } {
   const keys: ReleasedKey[] = [];
   let skipped = 0;
+  let endorsement: Endorsement | undefined;
   if (verdict === "approve") {
     if (!scanned || !releaser) throw new Error("Scan the new phone's code first.");
     if (!cardMatches(request, scanned)) throw new TransferMismatch();
+    endorsement = buildEndorsement(scanned, deviceId, nowS);
     for (const item of request.items) {
       // Same context going out as coming in: on the new phone this is an
       // ordinary vault key, bound to the same site, account and item.
@@ -120,5 +164,5 @@ export function buildTransferDecision(
     decided_at: nowS,
     keys,
   };
-  return { decision, skipped };
+  return { decision, skipped, endorsement };
 }

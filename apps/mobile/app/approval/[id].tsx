@@ -66,6 +66,9 @@ export default function ApprovalScreen() {
       if (inbox.sessions.some((f) => f.signed.request.id === id)) {
         return router.replace({ pathname: "/session/[id]", params: { id } });
       }
+      if (inbox.handoffs.some((h) => h.signed.request.id === id)) {
+        return router.replace({ pathname: "/handoff/[id]", params: { id } });
+      }
       const match = inbox.requests.find((r) => r.signed.request.id === id);
       if (!match) return setState({ kind: "gone" });
       const ceremony = await planFor(match.signed.request, match.pairing.deviceId);
