@@ -87,7 +87,7 @@ export default function SettingsScreen() {
         </View>
       ))}
       <Link href="/pair" asChild>
-        <Pressable style={[styles.button, { borderColor: theme.accent }]}>
+        <Pressable style={StyleSheet.flatten([styles.button, { borderColor: theme.accent }])}>
           <Text style={[styles.buttonText, { color: theme.accent }]}>Pair another computer</Text>
         </Pressable>
       </Link>

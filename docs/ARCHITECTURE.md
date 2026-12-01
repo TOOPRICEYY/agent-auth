@@ -311,7 +311,7 @@ phone is lost or stolen, change the passwords it had access to.
 
 An approver is any device holding a paired key. Two kinds exist: `phone` (the
 app in `apps/mobile`) and `mac` (a menu-bar app specified in
-[MAC_APPROVER.md](MAC_APPROVER.md), code in `apps/mac`, not yet proven on a real Mac). A Mac approver keeps its
+[MAC_APPROVER.md](MAC_APPROVER.md), code in `apps/mac`; pairing and approving with it not yet tried). A Mac approver keeps its
 keys in the Secure Enclave and needs Touch ID for every approval, so its key
 storage is stronger than the current phone app's.
 
@@ -428,7 +428,7 @@ sites you sign in to is itself sensitive.
 | Mobile app | Screens and logic written, type-checks, pure logic unit-tested. An iOS build is in internal TestFlight testing; no public build. Keys are software keys in the platform keychain behind a biometric, not yet hardware-backed |
 | Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
-| Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings); builds and `ApproverCore` passes the shared vectors in CI on macOS; **the Secure Enclave, Touch ID and window code have not been run on a real Mac** |
+| Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings). On a real Mac mini: builds clean, 19 tests pass, the Secure Enclave self-test passes (password prompt; that Mac has no Touch ID), and a Developer ID, hardened-runtime, sandboxed build works. **Pairing and approving on a device not yet tried** |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
 | `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation, broker key in the OS keystore | Stubs or not started |
 
