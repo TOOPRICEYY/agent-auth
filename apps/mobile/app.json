@@ -9,13 +9,13 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.example.agentauth",
+      "bundleIdentifier": "com.gabrielprice.agentauth",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Face ID confirms it is you before an agent login is approved."
       }
     },
     "android": {
-      "package": "com.example.agentauth",
+      "package": "com.gabrielprice.agentauth",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
