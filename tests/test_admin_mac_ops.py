@@ -172,3 +172,35 @@ def test_policy_store_round_trips_every_settable_type(tmp_path):
     assert loaded.for_origin("https://x.example").passkey_button == 'Use "passkey" \\ now'
     assert engine.blocked("https://x.example")
     assert store.remove_site("https://x.example") and not engine.blocked("https://x.example")
+
+
+def test_admin_vectors_are_what_the_broker_makes():
+    """protocol/testvectors/admin-v1.json, which the Mac app's tests read, matches the code here."""
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent
+    path = root / "protocol" / "testvectors" / "admin-v1.json"
+    def unsigned(text: str) -> dict:
+        data = json.loads(text)
+        data["call"].pop("sig")  # ECDSA signatures differ on every run; they are checked by verifying
+        data["result"].pop("sig")
+        return data
+
+    before = unsigned(path.read_text())
+    spec = importlib.util.spec_from_file_location("gen_admin", root / "protocol" / "gen_admin.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    original = path.read_text()
+    try:
+        gen.main()
+        assert unsigned(path.read_text()) == before, "run python protocol/gen_admin.py and commit the result"
+    finally:
+        path.write_text(original)
+    stored = json.loads(original)
+    call = stored["call"]
+    from agent_auth.admin_api.models import SignedAdminCall, SignedAdminResult, signable
+
+    assert signing.verify(stored["device_public_key"], signable(SignedAdminCall.model_validate(call).call), call["sig"])
+    result = SignedAdminResult.model_validate(stored["result"])
+    assert signing.verify(stored["broker_public_key"], signable(result.result), result.sig)

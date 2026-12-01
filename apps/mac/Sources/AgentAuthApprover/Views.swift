@@ -19,6 +19,7 @@ struct MainView: View {
                     RequestsView().tabItem { Text("Requests") }
                     ComputersView().tabItem { Text("Computers") }
                     ThisMacView().tabItem { Text("This Mac") }
+                    ManageView().tabItem { Text("Manage") }
                 }
                 .padding(12)
             }

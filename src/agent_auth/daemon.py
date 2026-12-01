@@ -187,7 +187,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # token the login user (and so the agent) could read would add nothing.
 ADMIN_CALL_PATH = "/admin/call"
 # An import carries a whole password-manager export, sealed; nothing else comes close.
-MAX_ADMIN_CALL_BYTES = 32 * 1024 * 1024
+MAX_ADMIN_CALL_BYTES = 64 * 1024 * 1024
 
 
 @app.middleware("http")
