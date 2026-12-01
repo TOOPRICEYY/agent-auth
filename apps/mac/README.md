@@ -3,11 +3,12 @@
 A menu bar app that lets a Mac approve sign-in requests, beside the phone.
 The design and its reasons are in [`docs/MAC_APPROVER.md`](../../docs/MAC_APPROVER.md).
 
-**Status: written without a Mac.** The code was written where there is no
-Swift compiler. `ApproverCore` (wire formats, sealed boxes, request checks) is
-covered by tests against the same vectors the broker and the phone app use.
-The Secure Enclave and window code has to be proven on real hardware: run the
-self-test below before trusting it.
+**Status.** On a real Mac mini (Swift 6.4.2) it builds clean, its 19 tests
+pass (`ApproverCore` against the same vectors the broker and the phone app
+use), the Secure Enclave self-test passes with one password prompt (that Mac
+has no Touch ID), and a Developer ID signed, hardened-runtime, sandboxed build
+works. Pairing with a broker and approving a real request have not been tried
+yet. Run the self-test below on your own Mac before trusting it.
 
 ## Build and check
 
@@ -35,6 +36,24 @@ checks that one prompt covered both. It never touches the real keys.
 4. When an agent asks to sign in, the window comes forward. Read the site and
    account, then **Approve** or **Deny**. Either needs Touch ID, and the
    system's Touch ID prompt names the same site and account: compare them.
+
+### Pairing from the app
+
+Under Computers, **Start pairing…** asks the agent-auth on this Mac for a
+pairing link and shows it as a code for your phone to scan (or pairs this Mac
+with it). No Terminal.
+
+Starting a pairing is the first step to a new approver, and this app runs as
+you, the same user as the agent. So it has no way of its own to do it: it
+runs the command you would type, `agent-auth pair --start`, through the same
+gate. In separate-user mode that is the broker's account, and macOS asks for
+an administrator's password in its own dialog. The program it runs is the one
+named in `/etc/agent-auth/client.json`, believed only if root owns that file
+and its directory. In ordinary mode it runs `agent-auth` directly, which the
+agent could also do; that is what ordinary mode means.
+
+The link holds the pairing secret. The app keeps it in memory for five
+minutes and never writes it down.
 
 ## Rules the app keeps
 

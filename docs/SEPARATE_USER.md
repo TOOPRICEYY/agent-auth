@@ -101,11 +101,36 @@ it root through the script.
 a shell has already run as you, look at `devices` afterwards for approvers you
 do not recognise, or start clean and pair again.
 
+### The relay
+
+The installer also sets up the relay, the mailbox the phone and the broker
+meet at, because nothing reaches the phone without it:
+
+- It runs as a **third account**, `_agentauthrelay` (`agentauthrelay` on
+  Linux), started at boot by launchd or systemd. It is the one piece that
+  answers the network, so it is kept apart from the broker: breaking into it
+  reaches no vault, key or policy, only the mailbox, which is designed to be
+  untrusted anyway.
+- It listens on loopback. `tailscale serve` puts HTTPS in front of it, inside
+  your tailnet only. The installer runs Tailscale's program as root only if
+  you could not have replaced that file; otherwise as you.
+- Creating a mailbox takes an admin token. There are two copies, one in each
+  service account's directory, each readable by its owner alone. The agent has
+  neither, so it cannot make mailboxes, and `pair` still takes your password.
+- `/etc/agent-auth/relay.json` (root-owned) records the address. `doctor`
+  checks that the relay is up, that it does not answer on your ordinary
+  network address, that the HTTPS address works, and that Tailscale Funnel
+  (which would publish it to the internet) is off.
+
+Without Tailscale the install completes and says what is missing; run it
+again afterwards. `--relay-url https://…` names your own HTTPS front instead,
+and `--no-relay` skips the relay when yours runs elsewhere.
+
 ## Day to day
 
 ```bash
 sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth vault add https://github.com/login --label work
-sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth pair --relay https://your-relay
+sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth pair
 sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth devices
 ```
 

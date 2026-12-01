@@ -44,7 +44,7 @@ export default function InboxScreen() {
           Run “agent-auth pair” on your computer, then scan the code it shows.
         </Text>
         <Link href="/pair" asChild>
-          <Pressable style={[styles.button, { backgroundColor: theme.accent }]}>
+          <Pressable style={StyleSheet.flatten([styles.button, { backgroundColor: theme.accent }])}>
             <Text style={styles.buttonText}>Scan pairing code</Text>
           </Pressable>
         </Link>
@@ -71,7 +71,7 @@ export default function InboxScreen() {
       ))}
       {inbox.transfers.map(({ signed }) => (
         <Link key={signed.request.id} href={{ pathname: "/transfer/[id]", params: { id: signed.request.id } }} asChild>
-          <Pressable style={[styles.card, styles.transfer, { backgroundColor: theme.warnBg, borderColor: theme.border }]}>
+          <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.warnBg, borderColor: theme.border }])}>
             <Text style={[styles.cardTitle, { color: theme.warnText }]}>Add another phone as an approver</Text>
             <Text style={{ color: theme.warnText }}>
               {signed.request.new_device.name} · {signed.request.items.length} saved login
@@ -88,7 +88,7 @@ export default function InboxScreen() {
         ListEmptyComponent={<Text style={[styles.body, { color: theme.muted }]}>Nothing waiting for you.</Text>}
         renderItem={({ item }) => (
           <Link href={{ pathname: "/approval/[id]", params: { id: item.signed.request.id } }} asChild>
-            <Pressable style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+            <Pressable style={StyleSheet.flatten([styles.card, { backgroundColor: theme.card, borderColor: theme.border }])}>
               <Text style={[styles.cardTitle, { color: theme.text }]}>{item.signed.request.origin}</Text>
               <Text style={{ color: theme.muted }}>
                 {item.signed.request.account} · {item.signed.request.methods.join(", ")}

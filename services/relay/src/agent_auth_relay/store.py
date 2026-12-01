@@ -1,13 +1,23 @@
-"""In-memory mailboxes. Tokens are stored hashed; envelopes are opaque."""
+"""Mailboxes. Tokens are stored hashed; envelopes are opaque.
+
+Which mailboxes exist is written to disk when a path is given, so that a
+restart does not orphan every paired phone. What is in flight (requests,
+decisions, a pairing message) lives in memory only: it expires within minutes
+and the broker simply asks again.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import hmac
+import json
+import os
 import secrets
+import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 MAX_PENDING = 10
 # Large enough for a key transfer, which carries one sealed key per vault item.
@@ -81,15 +91,51 @@ class Mailbox:
 
 
 class Store:
-    def __init__(self) -> None:
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = path
         self._boxes: dict[str, Mailbox] = {}
+        if path is not None and path.exists():
+            for raw in json.loads(path.read_text())["mailboxes"]:
+                box = Mailbox(raw["id"], raw["broker_hash"], raw["device_hash"], raw.get("push_provider"), raw.get("push_target"))
+                self._boxes[box.id] = box
 
     def create(self) -> tuple[Mailbox, str, str]:
         broker_token = "rb_" + secrets.token_urlsafe(32)
         device_token = "rd_" + secrets.token_urlsafe(32)
         box = Mailbox("mbx_" + secrets.token_urlsafe(12), _hash(broker_token), _hash(device_token))
         self._boxes[box.id] = box
+        self.save()
         return box, broker_token, device_token
 
     def get(self, mailbox_id: str) -> Mailbox | None:
         return self._boxes.get(mailbox_id)
+
+    def save(self) -> None:
+        """Write the mailbox list. Whole file, to a temporary name first, so a crash leaves the old one."""
+        if self._path is None:
+            return
+        body = json.dumps(
+            {
+                "mailboxes": [
+                    {
+                        "id": b.id,
+                        "broker_hash": b.broker_hash,
+                        "device_hash": b.device_hash,
+                        "push_provider": b.push_provider,
+                        "push_target": b.push_target,
+                    }
+                    for b in self._boxes.values()
+                ]
+            }
+        )
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=".mailboxes-")  # created 0600
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(body)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self._path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise

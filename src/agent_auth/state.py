@@ -80,7 +80,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
     channels: list[ApprovalChannel] = []
     relay = load_relay_config(home)
     if relay:
-        channels.append(RelayChannel(relay["base_url"], relay["mailbox_id"], relay["broker_token"]))
+        channels.append(RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]))
 
     approvals = ApprovalService(
         broker_id=broker_id,

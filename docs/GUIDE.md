@@ -59,39 +59,66 @@ Expo) to wake the phone. It holds no key that can approve anything. It can
 read request metadata (which site, which account label, the agent's reason),
 so host it yourself.
 
-```bash
-uv tool install 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay'
-openssl rand -hex 24 > ~/.agent-auth-relay-token && chmod 600 ~/.agent-auth-relay-token   # keep this: pairing needs it
-RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(cat ~/.agent-auth-relay-token) agent-auth-relay
-```
-
-If the relay runs on another machine, copy the token file to each computer
-you pair from. Or build the container: `docker build -t agent-auth-relay services/relay`.
-
-Where to put it, best first:
-
-1. **On your tailnet.** Bind to the machine's Tailscale address. Nothing is
-   exposed to the internet, and WireGuard encrypts the traffic, so plain HTTP
-   is acceptable. The phone must be on the tailnet too.
-2. **A small server behind TLS.** Terminate HTTPS in front of it, and always
-   set `RELAY_ADMIN_TOKEN`, otherwise anyone can create mailboxes on it.
-
-Never expose it over plain HTTP on the public internet. Approvals would still
-be unforgeable, but the request metadata and bearer tokens would be readable
-in transit.
-
-The relay keeps everything in memory. Restarting it drops pending requests
-(they time out on the broker) and **mailboxes, which means pairing again**.
-Because `agent-auth pair` reuses the mailbox saved in `~/.agent-auth/relay.json`
-when the relay URL is unchanged, delete that file first, then pair and restart
-the daemon:
+### On this computer (the usual way)
 
 ```bash
-rm ~/.agent-auth/relay.json
-agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
+agent-auth relay install     # once
+agent-auth relay status      # any time: is it up, and reachable only the way it should be
 ```
 
-Your vault and paired devices are untouched.
+`relay install` does four things:
+
+1. Creates an admin token (creating a mailbox needs it) in `~/.agent-auth`.
+2. Registers the relay as a service that starts at login and restarts if it
+   stops: a launchd agent on macOS, a systemd user unit on Linux.
+3. Has it listen on **loopback only** (`127.0.0.1:8787`).
+4. Runs `tailscale serve` to put HTTPS in front of it at
+   `https://<machine>.<tailnet>.ts.net:8443`, reachable from your tailnet and
+   nowhere else.
+
+Why HTTPS, when the tailnet already encrypts: phones insist on it. iOS (App
+Transport Security) and Android both refuse plain `http://` from an app, and
+the app does not ask for an exception. Tailscale issues a real certificate
+for the machine's tailnet name, so nothing has to be trusted by hand. This
+needs MagicDNS and "HTTPS Certificates" switched on in the Tailscale admin
+console (DNS page); `relay install` says so if they are not.
+
+`agent-auth pair` with no arguments then uses this relay. The phone is given
+the HTTPS address; the broker talks to the loopback one, so its half does not
+depend on the tailnet.
+
+If the `agent-auth-relay` package is missing, install both together:
+
+```bash
+uv tool install --with 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay' 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
+```
+
+In [separate-user mode](SEPARATE_USER.md) the installer does all of this
+itself, and runs the relay as a third account of its own.
+
+### Somewhere else
+
+Run `agent-auth-relay` (or the container: `docker build -t agent-auth-relay
+services/relay`) on a server, **behind HTTPS**, with an admin token, and name
+it when pairing:
+
+```bash
+agent-auth pair --relay https://relay.example.com --relay-token "$(cat ~/.agent-auth-relay-token)"
+```
+
+The relay refuses to listen on anything but loopback or a Tailscale address
+unless `RELAY_PUBLIC=1` says TLS is terminated in front of it. Never expose it
+over plain HTTP: approvals would still be unforgeable, but request metadata
+and bearer tokens would be readable in transit.
+
+### What it remembers
+
+With `RELAY_STATE` set (the installed service sets it), the list of mailboxes
+is saved, with tokens hashed, so a restart does not unpair anything. Requests
+in flight are kept in memory only; they expire within two minutes and the
+broker asks again. If a relay does lose its mailboxes, `agent-auth pair`
+notices and makes a new one; phones then need pairing again.
+
 Settings: [services/relay/README.md](../services/relay/README.md).
 
 ## Get the phone app
@@ -107,8 +134,10 @@ goes to the most recently paired phone only.
 
 A Mac can also approve, as a second approver beside the phone. The menu-bar
 app is in `apps/mac`; it keeps its keys in the Secure Enclave and asks for
-Touch ID on every decision. It has not yet been proven on real hardware, so
-run its self-test first, and keep the phone as your main approver. By default
+Touch ID (or the login password on a Mac without it) on every decision. It
+builds and passes its Secure Enclave self-test on a real Mac, but pairing and
+approving with it have not been tried end to end yet, so keep the phone as
+your main approver. By default
 it is not accepted for logins requested on the same Mac (see
 [CONFIGURATION.md](CONFIGURATION.md#policytoml)). Setup:
 [apps/mac/README.md](../apps/mac/README.md).
@@ -116,10 +145,10 @@ it is not accepted for logins requested on the same Mac (see
 ## Pair a phone
 
 ```bash
-agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
+agent-auth pair
 ```
 
-Leave out `--relay-token` if your relay has no admin token. A QR code appears.
+For a relay elsewhere add `--relay https://… --relay-token …`. A QR code appears.
 In the app, choose Pair a computer and scan it. The terminal confirms:
 
 ```

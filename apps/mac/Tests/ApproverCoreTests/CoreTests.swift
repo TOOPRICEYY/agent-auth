@@ -124,4 +124,75 @@ extension CoreTests {
         XCTAssertEqual(Decide.grantChoices(maxTTL: 0).count, 0)
         XCTAssertEqual(Decide.grantChoices(maxTTL: 3600).map(\.ttl), [900, 3600])
     }
+
+    // MARK: Starting a pairing from the app
+
+    func testInstalledConfigIsBelievedOnlyWhenRootOwnsIt() throws {
+        let config = Data(#"{"service_user": "_agentauth", "binary": "/opt/agent-auth/bin/agent-auth", "port": 19876}"#.utf8)
+        let broker = try LocalBroker.fromInstalledConfig(
+            config, ownerUID: 0, permissions: 0o644, directoryOwnerUID: 0, directoryPermissions: 0o755)
+        XCTAssertEqual(broker, .separateUser(serviceUser: "_agentauth", binary: "/opt/agent-auth/bin/agent-auth"))
+        XCTAssertTrue(broker.needsAdministrator)
+
+        // Written by, or writable by, anyone but root: it names a program run with an administrator's rights.
+        for (owner, mode, dirOwner, dirMode): (UInt32, UInt16, UInt32, UInt16) in [
+            (501, 0o644, 0, 0o755), (0, 0o664, 0, 0o755), (0, 0o646, 0, 0o755), (0, 0o644, 501, 0o755),
+            (0, 0o644, 0, 0o775),
+        ] {
+            XCTAssertThrowsError(
+                try LocalBroker.fromInstalledConfig(
+                    config, ownerUID: owner, permissions: mode, directoryOwnerUID: dirOwner, directoryPermissions: dirMode)
+            ) { XCTAssertEqual($0 as? LocalBroker.Problem, .untrustedConfig) }
+        }
+    }
+
+    func testNothingButPlainNamesReachesACommandLine() throws {
+        for bad in [
+            #"{"service_user": "_agentauth; rm -rf /", "binary": "/opt/agent-auth/bin/agent-auth"}"#,
+            #"{"service_user": "_agentauth", "binary": "/opt/a\" & do shell script \"id"}"#,
+            #"{"service_user": "_agentauth", "binary": "relative/agent-auth"}"#,
+            #"{"service_user": "-u", "binary": "/opt/agent-auth/bin/agent-auth"}"#,
+            #"{"service_user": "a/b", "binary": "/opt/agent-auth/bin/agent-auth"}"#,
+            #"{"service_user": "_agentauth", "binary": "/opt/../tmp/agent-auth"}"#,
+            #"{"service_user": "_agentauth", "binary": "/opt/agent auth/bin/agent-auth"}"#,
+        ] {
+            XCTAssertThrowsError(
+                try LocalBroker.fromInstalledConfig(
+                    Data(bad.utf8), ownerUID: 0, permissions: 0o644, directoryOwnerUID: 0, directoryPermissions: 0o755),
+                bad
+            ) { XCTAssertEqual($0 as? LocalBroker.Problem, .unsafeValue) }
+        }
+        XCTAssertThrowsError(
+            try LocalBroker.fromInstalledConfig(
+                Data("{}".utf8), ownerUID: 0, permissions: 0o644, directoryOwnerUID: 0, directoryPermissions: 0o755)
+        ) { XCTAssertEqual($0 as? LocalBroker.Problem, .damagedConfig) }
+    }
+
+    func testTheCommandIsTheOneAPersonWouldType() {
+        let separate = LocalBroker.separateUser(serviceUser: "_agentauth", binary: "/opt/agent-auth/bin/agent-auth").command
+        XCTAssertEqual(separate.executable, "/usr/bin/osascript")
+        XCTAssertEqual(separate.arguments.first, "-e")
+        XCTAssertTrue(
+            separate.arguments[1].hasPrefix(
+                "do shell script \"/usr/bin/sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth pair --start\""))
+        XCTAssertTrue(separate.arguments[1].hasSuffix("with administrator privileges"))
+
+        let same = LocalBroker.sameUser(binary: "/Users/me/.local/bin/agent-auth")
+        XCTAssertFalse(same.needsAdministrator)
+        XCTAssertEqual(same.command.executable, "/Users/me/.local/bin/agent-auth")
+        XCTAssertEqual(same.command.arguments, ["pair", "--start"])
+    }
+
+    func testOnlyARealPairingLinkIsTakenFromTheOutput() throws {
+        let body = JSON.object([
+            "v": .int(2), "relay": .string("https://mini.tail0.ts.net:8443"), "mailbox": .string("mbx_1"),
+            "device_token": .string("rd_1"), "broker_id": .string("brk_1"), "broker_pub": .string("pk"),
+            "secret": .string("c2VjcmV0"), "broker_machine": .string("abc"),
+        ])
+        let link = "agentauth://pair#" + B64U.encode(try body.canonicalData())
+        XCTAssertEqual(LocalBroker.link(inOutput: "This runs as _agentauth\n" + link + "\n"), link)
+        XCTAssertNil(LocalBroker.link(inOutput: "No relay is installed on this computer, and none was named.\n"))
+        XCTAssertNil(LocalBroker.link(inOutput: "agentauth://pair#not-a-link\n"))
+        XCTAssertNil(LocalBroker.link(inOutput: ""))
+    }
 }
