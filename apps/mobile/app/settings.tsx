@@ -2,6 +2,7 @@ import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import { AdminClient } from "@/admin/client";
 import type { StoredPasskey } from "@/passkeys/ceremony";
 import { forgetPasskey, listPasskeys } from "@/passkeys/enclave";
 import { deviceCard, destroyIdentity, loadIdentity } from "@/storage/identity";
@@ -44,6 +45,7 @@ export default function SettingsScreen() {
           text: "Unpair",
           style: "destructive",
           onPress: async () => {
+            AdminClient.forget(pairing.brokerId);
             await removePairing(pairing.brokerId);
             await load();
           },
@@ -97,9 +99,9 @@ export default function SettingsScreen() {
       {pairings.map((p) => (
         <View key={p.brokerId} style={[styles.row, { borderColor: theme.border }]}>
           <View style={styles.grow}>
-            <Text style={[styles.value, { color: theme.text }]} selectable>
-              {p.brokerId}
-            </Text>
+            <Link href={{ pathname: "/computer/[brokerId]", params: { brokerId: p.brokerId } }}>
+              <Text style={[styles.value, { color: theme.accent }]}>{p.computerName || p.brokerId} ›</Text>
+            </Link>
             <Text style={{ color: theme.muted }}>
               {p.relay} · since {new Date(p.pairedAt * 1000).toLocaleDateString()}
             </Text>
