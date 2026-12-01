@@ -160,7 +160,9 @@ The private key never leaves the broker. What crosses is the signature, which
 is good for that site and that one challenge.
 
 An older phone app, from before this existed, would show an agent's request as
-"You asked Chrome to fill". The broker therefore accepts an approval of an
+"You asked Chrome to fill" (a fill from the menu now reads "Started from the
+extension menu in Chrome", because the broker cannot know who clicked; see
+`manual_fill` in [CONFIGURATION.md](CONFIGURATION.md)). The broker therefore accepts an approval of an
 agent's request only if the phone's signed answer says its screen named the
 agent; an old app's approval is refused with a message to update it.
 

@@ -22,6 +22,7 @@ create.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -31,6 +32,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -38,7 +40,7 @@ from playwright.async_api import Browser, BrowserContext, Playwright, async_play
 from pydantic import BaseModel
 
 from agent_auth import HOME, ensure_home
-from agent_auth.hardening import check_request, harden_process, needs_admin
+from agent_auth.hardening import check_request, harden_process, needs_admin, needs_browser
 
 NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 META_PATH = HOME / "meta.json"
@@ -108,7 +110,9 @@ def _meta() -> dict:
 
 def _save_meta(data: dict) -> None:
     ensure_home()
-    META_PATH.write_text(json.dumps(data, indent=2))
+    from agent_auth.files import write_private
+
+    write_private(META_PATH, json.dumps(data, indent=2))
 
 
 def _check_name(name: str) -> str:
@@ -166,8 +170,17 @@ async def _launch_isolated(path: Path, *, headless: bool) -> BrowserContext:
     else:
         channels = ["chrome", "msedge", None]
     errors: list[str] = []
+    from agent_auth import browsers
+
     for ch in channels:
-        kwargs: dict = {"headless": headless, "viewport": {"width": 1280, "height": 860}}
+        if ch and (why := browsers.unsafe_for_service(ch)):
+            # In separate-user mode the broker does not run a browser the
+            # login user (and so the agent) could have replaced.
+            errors.append(f"{ch}: {why}")
+            continue
+        # No downloads: a file the agent's URL makes the browser save would land
+        # in the broker's own folders, next to its keys.
+        kwargs: dict = {"headless": headless, "viewport": {"width": 1280, "height": 860}, "accept_downloads": False}
         if ch:
             kwargs["channel"] = ch
         else:
@@ -257,6 +270,7 @@ async def _guard(request: Request, call_next):
             request.headers.get("host"),
             request.headers.get("authorization"),
             admin=needs_admin(request.method, path),
+            browser=needs_browser(path),
         )
     if problem:
         return JSONResponse({"detail": problem}, status_code=401)
@@ -265,6 +279,13 @@ async def _guard(request: Request, call_next):
 
         # The whole agent API, not only new logins: a lockout also stops the
         # agent browsing with sessions it already has.
+        if _broker_state is not None and (broken := _broker_state.policy.refresh()):
+            # Hand-edited while running, and no longer valid. The old rules
+            # may be looser than what the owner just tried to write.
+            return JSONResponse(
+                {"detail": f"The agent-auth policy file has an error, so nothing is allowed until it is fixed: {broken}"},
+                status_code=503,
+            )
         if Lockout(HOME / "lockout.json").locked():
             return JSONResponse(
                 {
@@ -287,6 +308,119 @@ def _refuse_blocked(url: str) -> None:
         return  # the endpoint itself reports a bad URL
     if _broker().policy.blocked(origin):
         raise HTTPException(403, f"The user does not let the agent ask for {origin}. Do not retry; tell the user.")
+
+
+def _web_url(url: str) -> str:
+    """The only addresses the broker's browser is ever sent to: https, or http on this computer.
+
+    The address comes from the agent, and the browser runs as the broker.
+    `file:` would read the broker's own files (its token, its relay
+    credentials) back to the agent as page text; `javascript:` would run the
+    agent's script inside the session's page, where the next login types a
+    password; `chrome:`, `view-source:` and the rest have no business here
+    either. So this is an allow-list, checked on every endpoint that
+    navigates, before anything else happens.
+    """
+    from agent_auth.policy.engine import is_secure_origin, origin_of
+
+    if not isinstance(url, str) or len(url) > 4096 or any(ord(c) < 0x20 for c in url):
+        raise HTTPException(400, "not a web address")
+    try:
+        origin = origin_of(url.strip())
+    except ValueError:
+        raise HTTPException(400, "only https:// web addresses can be opened (http:// only for localhost)") from None
+    if not is_secure_origin(origin):
+        raise HTTPException(400, f"{origin} is not HTTPS; agent-auth only opens https:// pages (http:// only for localhost)")
+    return url.strip()
+
+
+async def _goto(page, url: str) -> None:
+    """Navigate, then make sure where the browser ended up is still a web page."""
+    await page.goto(_web_url(url), wait_until="domcontentloaded", timeout=45000)
+    await _still_web(page)
+
+
+async def _still_web(page) -> None:
+    if urlsplit(page.url).scheme not in ("https", "http"):
+        try:
+            await page.goto("about:blank")
+        except Exception:
+            pass
+        raise HTTPException(400, "the page moved to an address that is not a web page; nothing was read")
+
+
+# One thing at a time per session. While the broker is signing in (the phone
+# may take two minutes to answer, and then a password is typed), no other call
+# may touch that session's browser: not a `browse` that navigates the page
+# under the login, not a `complete` or a revoke that closes it. Attached to a
+# browser of the person's own there is one browser for every session, so a
+# login there holds all of them.
+_busy: dict[str, str] = {}
+_WHOLE_BROWSER = "*"
+
+
+def _refuse_busy(name: str) -> None:
+    what = _busy.get(name) or _busy.get(_WHOLE_BROWSER)
+    if what:
+        raise HTTPException(409, f"Session '{name}' is busy: {what} is in progress. Wait for it to finish, then try again.")
+
+
+@contextlib.contextmanager
+def _holding(name: str, what: str, *, secret: bool = False):
+    """Hold the session for `what`. No await between the check and the claim, so two calls cannot both get it."""
+    key = _WHOLE_BROWSER if (secret and not ISOLATED) else name
+    if key == _WHOLE_BROWSER and _busy:
+        raise HTTPException(409, f"The browser is busy: {next(iter(_busy.values()))} is in progress. Try again after.")
+    _refuse_busy(name)
+    _busy[key] = what
+    try:
+        yield
+    finally:
+        _busy.pop(key, None)
+
+
+async def _page_for(ctx: BrowserContext, *, fresh: bool = False):
+    """The page a call works in.
+
+    `fresh` is for anything that types a secret: a new page, and in a profile
+    of the broker's own every older page closed, so nothing left over from
+    earlier navigation is in the document the password goes into.
+    """
+    if not ISOLATED:
+        return await ctx.new_page()
+    if not fresh:
+        return ctx.pages[0] if ctx.pages else await ctx.new_page()
+    page = await ctx.new_page()
+    for old in list(ctx.pages):
+        if old is not page:
+            try:
+                await old.close()
+            except Exception:
+                pass
+    return page
+
+
+def _sign_in_page(origin: str, asked: str) -> str:
+    """Where the broker goes to sign in: the page the owner named for the site, when they named one.
+
+    An approval names a site, and the agent names the address. On a site that
+    also hosts other people's pages, "any page on this site" includes pages
+    with a password box that are not the site's login. `login_url` in the
+    policy file takes the choice away from the agent.
+    """
+    return _broker().policy.for_origin(origin).login_url or asked
+
+
+def _page_note(origin: str, url: str, reason: str) -> str:
+    """The reason shown on the phone, with the page named first when it is not the site's front page and the owner named none."""
+    if _broker().policy.for_origin(origin).login_url:
+        return reason
+    parts = urlsplit(url)
+    path = parts.path or "/"
+    if path == "/" and not parts.query:
+        return reason
+    shown = path + ("?…" if parts.query else "")
+    return f"[page {shown[:80]}] {reason}".strip()
 
 
 @app.post(ADMIN_CALL_PATH)
@@ -428,13 +562,13 @@ async def _start_handoff(name: str, body: SignInIn) -> dict:
         return {"ok": True, "message": f"A hand-off for '{name}' is already on the user's approver app."}
     if _handoff_starting or any(not t.done() for t in handoffs.values()):
         return {"ok": False, "message": "The user is already signing in to something else on their phone. Try again after."}
-    try:
-        origin = origin_of(body.url)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+    origin = origin_of(_web_url(body.url))
     if _handoff_quiet.get(origin, 0) > time.time():
         return {"ok": False, "message": f"The user declined or did not answer a sign-in to {origin} just now. Do not ask again yet."}
     broker = _broker()
+    budget = getattr(broker, "budget", None)
+    if budget is not None and (why := budget.refusal(origin)):
+        return {"ok": False, "message": f"{why[0].upper()}{why[1:]}. Do not retry; tell the user."}
     # Taken before the first await. Opening the page can take most of a
     # minute, and a second request arriving meanwhile must find the slot
     # occupied, or both would ring the phone.
@@ -443,7 +577,9 @@ async def _start_handoff(name: str, body: SignInIn) -> dict:
         ctx = await _ctx_for(name, headless=True)
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         try:
-            await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+            await _goto(page, body.url)
+        except HTTPException:
+            raise
         except Exception as e:  # nothing to show, so do not ring the phone
             return {"ok": False, "message": f"Could not open {body.url}: {str(e).splitlines()[0]}"}
         _touch(name, body.url)
@@ -458,6 +594,9 @@ def _run_handoff(name: str, body: SignInIn, origin: str, page, channel) -> dict:
     from agent_auth.approvals.models import AgentInfo
 
     broker = _broker()
+    budget = getattr(broker, "budget", None)
+    if budget is not None and (why := budget.spend(origin)):
+        return {"ok": False, "message": f"{why[0].upper()}{why[1:]}. Do not retry; tell the user."}
     signed, stream_private = handoff.build_request(
         broker_id=broker.broker_id,
         key=broker.key,
@@ -480,6 +619,8 @@ def _run_handoff(name: str, body: SignInIn, origin: str, page, channel) -> dict:
             )
             if outcome in ("denied", "timeout", "rejected"):
                 _handoff_quiet[origin] = time.time() + HANDOFF_COOLDOWN_S
+            if outcome == "timeout" and budget is not None:
+                budget.unanswered(origin)
             return outcome
         except Exception as e:  # the relay went away, the page closed: end quietly
             broker.audit.append("handoff.failed", request_id=signed.request.id, error=type(e).__name__)
@@ -555,13 +696,15 @@ async def list_sessions():
 @app.post("/sessions/{name}/sign-in")
 async def sign_in(name: str, body: SignInIn):
     name = _check_name(name)
+    body.url = _web_url(body.url)
     _refuse_blocked(body.url)
-    if _windows_unavailable():
-        return await _start_handoff(name, body)
-    ctx = await _ctx_for(name, headless=False)
-    page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
-    await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
-    _touch(name, body.url)
+    with _holding(name, "opening a sign-in"):
+        if _windows_unavailable():
+            return await _start_handoff(name, body)
+        ctx = await _ctx_for(name, headless=False)
+        page = await _page_for(ctx)
+        await _goto(page, body.url)
+        _touch(name, body.url)
     which = active_channel
     extra = "" if ISOLATED else " This is the browser you attached with AGENT_AUTH_CDP."
     return {
@@ -576,6 +719,7 @@ async def sign_in(name: str, body: SignInIn):
 @app.post("/sessions/{name}/complete")
 async def complete(name: str):
     name = _check_name(name)
+    _refuse_busy(name)
     if _handoff_live(name):
         handoffs.pop(name).cancel()  # whatever was signed in so far is what counts
     if name not in live and system_ctx is None:
@@ -610,19 +754,30 @@ async def browse(name: str, body: BrowseIn):
     url = body.url or (meta.get(name) or {}).get("url")
     if not url:
         raise HTTPException(400, "pass url, or sign_in first so a default url is stored")
+    url = _web_url(url)
     if _broker_state is not None or (HOME / "policy.toml").exists():
         _refuse_blocked(url)
-    if name in live:
-        ctx = live[name]
-    elif system_ctx is not None:
-        ctx = system_ctx
-    else:
-        ctx = await _ctx_for(name, headless=ISOLATED)
-    page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
-    await page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    await asyncio.sleep(4)
-    _touch(name, url)
-    if "/sign-in" in page.url or "/login" in page.url:
+    with _holding(name, "another page load"):
+        if name in live:
+            ctx = live[name]
+        elif system_ctx is not None:
+            ctx = system_ctx
+        else:
+            ctx = await _ctx_for(name, headless=ISOLATED)
+        page = await _page_for(ctx)
+        await _goto(page, url)
+        await asyncio.sleep(4)
+        await _still_web(page)
+        _touch(name, url)
+        return await _read_page(name, page)
+
+
+_LOGIN_PATH = re.compile(r"/(sign-in|login)(/|$|\.)", re.I)
+
+
+async def _read_page(name: str, page) -> dict:
+    # The path only: `?next=/login` on an ordinary page is not a login wall.
+    if _LOGIN_PATH.search(urlsplit(page.url).path):
         return {
             "ok": False,
             "login_required": True,
@@ -639,6 +794,13 @@ async def browse(name: str, body: BrowseIn):
 @app.delete("/sessions/{name}")
 async def revoke(name: str):
     name = _check_name(name)
+    # The agent may not pull a session out from under a login. The owner can:
+    # the approver apps' revoke goes to _revoke directly.
+    _refuse_busy(name)
+    return await _revoke(name)
+
+
+async def _revoke(name: str) -> dict:
     if _handoff_live(name):
         handoffs.pop(name).cancel()
     await _close(name)
@@ -691,13 +853,11 @@ async def login(name: str, body: LoginIn):
     from agent_auth.vault.base import Account
 
     name = _check_name(name)
+    body.url = _web_url(body.url)
     _refuse_blocked(body.url)
     if _handoff_live(name):
         return {"status": "needs_human", "detail": f"The user is signing in to '{name}' on their approver app. Wait for them."}
-    try:
-        origin = origin_of(body.url)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+    origin = origin_of(body.url)
 
     broker = _broker()
     candidates = broker.vault.accounts(origin)
@@ -710,23 +870,25 @@ async def login(name: str, body: LoginIn):
     # already be signed in, and if not the answer is a clean human hand-off.
     account = candidates[0] if candidates else Account(origin=origin, label=body.account or "default")
 
-    ctx = await _ctx_for(name, headless=_login_headless())
-    page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
-    await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
-    _touch(name, body.url)
+    with _holding(name, "a sign-in", secret=True):
+        ctx = await _ctx_for(name, headless=_login_headless())
+        page = await _page_for(ctx, fresh=True)
+        await _goto(page, _sign_in_page(origin, body.url))
+        _touch(name, body.url)
 
-    outcome = await broker.orchestrator.login(
-        session=name,
-        page=page,
-        account=account,
-        agent=AgentInfo(client=body.client, session=name),
-        reason=body.reason,
-    )
-    if outcome.status == "signed_in":
-        headed.discard(name)
-        # Remember where the login ended up, not the login page it started on,
-        # so the next `browse` without a URL does not walk back into the wall.
-        _touch(name, page.url)
+        outcome = await broker.orchestrator.login(
+            session=name,
+            page=page,
+            account=account,
+            agent=AgentInfo(client=body.client, session=name),
+            reason=_page_note(origin, body.url, body.reason),
+        )
+        if outcome.status == "signed_in":
+            headed.discard(name)
+            # Remember where the login ended up, not the login page it started on,
+            # so the next `browse` without a URL does not walk back into the wall.
+            if urlsplit(page.url).scheme in ("https", "http"):
+                _touch(name, page.url)
     result = outcome.as_dict()
     if outcome.status == "needs_human" and _windows_unavailable():
         # sign_in will not open a window here; it sends the page to the approver app.
@@ -809,6 +971,12 @@ async def browser_fill(body: FillIn):
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
         return {"status": "off", "detail": f"filling is off for {origin}"}
+    if body.agent_request is None and not site.manual_fill:
+        # Nothing tells the broker that a person, and not a program driving
+        # this Chrome, opened the extension's menu. Where the owner turned
+        # menu-started fills off, only the agent's own requests go to the
+        # phone, and those say the agent asked.
+        return {"status": "off", "detail": f"fills started from the extension's menu are off for {origin} (manual_fill = false)"}
     try:
         methods = sorted({Method(m) for m in body.methods}, key=lambda m: m.value)
         browser = FillBrowser.model_validate(body.browser)
@@ -1067,7 +1235,7 @@ async def browser_session(body: SessionIn):
     try:
         ctx = await _ctx_for(name, headless=True)
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        await page.goto(wish.url, wait_until="domcontentloaded", timeout=45000)
+        await _goto(page, _sign_in_page(origin, wish.url))
         outcome = await broker.orchestrator.login(
             session=name,
             page=page,
@@ -1290,9 +1458,17 @@ async def enrol_passkey(name: str, body: EnrolIn):
         if not broker.policy.may_approve(holder, origin):
             raise HTTPException(400, f"policy does not accept {holder.name} as an approver for {origin}")
 
+    with _holding(name, "a passkey registration", secret=True):
+        return await _enrol(name, origin, body, holder)
+
+
+async def _enrol(name: str, origin: str, body: EnrolIn, holder) -> dict:
+    from agent_auth.auth.passkey import enroll, rp_id_matches
+    from agent_auth.vault.local import NoDevice
+
     ctx = await _ctx_for(name, headless=False)
-    page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
-    await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+    page = await _page_for(ctx, fresh=True)
+    await _goto(page, body.url)
     if holder is not None:
         return await _enrol_enclave(page, origin, body, holder)
     credential = await enroll(page, wait_ms=max(5, min(body.wait_s, 600)) * 1000)
@@ -1381,6 +1557,6 @@ def _admin_sessions_revoke(broker, args: dict, ctx) -> dict:
     if _loop_for_admin is None:
         raise AdminError("unavailable", "the daemon is not running")
     # Handlers run off the event loop; closing a browser must happen on it.
-    asyncio.run_coroutine_threadsafe(revoke(name), _loop_for_admin).result(timeout=30)
+    asyncio.run_coroutine_threadsafe(_revoke(name), _loop_for_admin).result(timeout=30)
     broker.audit.append("session.revoked", session=name, by=ctx.device_id)
     return {"revoked": name}

@@ -16,7 +16,7 @@ from agent_auth.approvals.agent_fill import AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable
 from agent_auth.approvals.models import Method, SignedSessionDecision, Verdict
 from agent_auth.policy.engine import PolicyEngine
-from conftest import phone_decide_session
+from conftest import both_roles, phone_decide_session
 from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, Extension, _policy, extension, vault  # noqa: F401
 
 METHODS = [Method.PASSWORD, Method.TOTP]
@@ -172,7 +172,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
     load()
     monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=daemon.app), base_url=f"http://127.0.0.1:{PORT}",
-                                 headers=agent_auth.auth_headers()) as client:
+                                 auth=both_roles()) as client:
         r.http = client
         yield r
 

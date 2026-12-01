@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel
+from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     AgentInfo,
@@ -74,7 +74,10 @@ class ApprovalService:
         clock: Callable[[], float] = time.time,
         may_approve: Callable[[Device, str], bool] | None = None,
         locked: Callable[[], bool] | None = None,
+        budget=None,
     ):
+        # How often the phone may be rung at all (agent_auth.policy.budget). None: no limit beyond this class's own.
+        self._budget = budget
         # Lockout (agent_auth.policy.lockout): while it returns True, nothing is asked and no grant is used.
         self._locked = locked or (lambda: False)
         # Policy: which approvers a site accepts (PolicyEngine.may_approve).
@@ -363,14 +366,19 @@ class ApprovalService:
             # opt-in. Not built yet; refuse rather than weaken the check.
             raise ApprovalUnavailable("only unsigned approval channels are configured")
 
-        signed_request = self.build_request(**kwargs)
-        request = signed_request.request
+        # Every refusal comes before the request is built: building one makes
+        # a reply key and holds it, and a refused request must leave nothing.
         now = int(self._clock())
-        until = self._cooldown.get((request.origin, request.account), 0)
+        until = self._cooldown.get((kwargs.get("origin", ""), kwargs.get("account", "")), 0)
         if now < until:
             raise ApprovalDenied(f"denied recently; this account can ask again in {until - now}s")
         if self._pending >= MAX_PENDING:
             raise ApprovalUnavailable("too many approval requests are already waiting")
+        if self._budget is not None and (why := self._budget.spend(kwargs.get("origin", ""))):
+            self._audit.append("approval.over_budget", origin=kwargs.get("origin", ""))
+            raise ApprovalUnavailable(f"{why}. Do not retry; tell the user.")
+        signed_request = self.build_request(**kwargs)
+        request = signed_request.request
 
         self._pending += 1
         self._inflight[request.id] = request
@@ -394,7 +402,12 @@ class ApprovalService:
                 for task in waits:
                     task.cancel()
             self._audit.append("approval.timeout", request_id=request.id)
+            if self._budget is not None:
+                self._budget.unanswered(request.origin)
             raise ApprovalTimeout("nobody answered the approval request in time")
+        except MalformedAnswer as e:
+            self._audit.append("approval.rejected", request_id=request.id, why=str(e))
+            raise ApprovalRejected(str(e)) from e
         except ApprovalRejected as e:
             self._audit.append("approval.rejected", request_id=request.id, why=str(e))
             raise

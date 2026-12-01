@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_auth.audit.log import AuditLog
+from agent_auth.files import write_private
 
 WISH_TTL_S = 150  # the phone's two minutes, and time for the extension to collect it
 COLLECT_S = 30  # an extension that is listening collects within its poll; longer means nobody is
@@ -87,15 +88,14 @@ class AgentFills:
 
     def block(self, origin: str) -> None:
         sites = sorted({*self._blocked(), origin})
-        self._path.write_text(json.dumps(sites, indent=2))
-        self._path.chmod(0o600)
+        write_private(self._path, json.dumps(sites, indent=2))
         self._audit.append("agent_fill.blocked", origin=origin)
 
     def unblock(self, origin: str) -> bool:
         sites = self._blocked()
         if origin not in sites:
             return False
-        self._path.write_text(json.dumps([s for s in sites if s != origin], indent=2))
+        write_private(self._path, json.dumps([s for s in sites if s != origin], indent=2))
         self._audit.append("agent_fill.unblocked", origin=origin)
         return True
 

@@ -300,3 +300,97 @@ async def test_over_relay(rig):
     assert out["ok"] and out["data"]["session"]
     # Delivered once.
     assert (await dev.get(f"/v1/mailboxes/{mb}/admin/{signed.call.id}/result")).status_code == 204
+
+
+# -- owner-only: a later approver may tighten, never widen ----------------------
+
+
+@pytest.fixture
+def two(rig):
+    """The first phone (the owner) and a second one it signed for."""
+    broker, api, app = rig
+    second = Phone("dev_second", "Second phone")
+    add_approver(broker.devices, app.phone, second)
+    app.open_session(api)
+    other = App(second, broker.broker_id)
+    other.open_session(api)
+    pub = signing.public_key_b64u(broker.key)
+
+    def run(who: App, op: str, args: dict | None = None) -> dict:
+        return who.read(api.dispatch(who.call(op, args).model_dump(mode="json"), "relay"), pub)
+
+    return broker, app, other, run
+
+
+def test_a_later_approver_can_lock_but_only_the_owner_can_unlock(two):
+    broker, owner, other, run = two
+    assert run(other, "security.lockout", {"hours": 1})["ok"]
+    refused = run(other, "security.unlock")
+    assert not refused["ok"] and refused["error"]["code"] == "owner_only"
+    assert broker.lockout.locked()
+    assert run(owner, "security.unlock")["ok"] and not broker.lockout.locked()
+
+
+def test_a_later_approver_can_tighten_policy_but_not_relax_it(two):
+    broker, owner, other, run = two
+    site = "https://bank.example"
+    assert run(other, "policy.block_add", {"origin": site})["ok"]
+    assert run(other, "policy.set_site", {"origin": site, "set": {"agent_fill": False, "approval": "always"}})["ok"]
+    for op, args in (
+        ("policy.block_remove", {"origin": site}),
+        ("policy.remove_site", {"origin": site}),
+        ("policy.set_site", {"origin": site, "set": {"same_machine": True}}),
+        ("policy.set_site", {"origin": site, "set": {"blocked": False}}),
+        ("policy.set_site", {"origin": site, "unset": ["blocked"]}),
+        ("policy.set_site", {"origin": site, "set": {"approval": "never"}}),
+        ("policy.set_site", {"origin": site, "set": {"same_machine": 0}}),
+        ("policy.set_default", {"set": {"fill_in_browser": True}}),
+        ("devices.pair_start", {}),
+        ("devices.grant_keys", {"device_id": "dev_test"}),
+        ("devices.unpair", {"device_id": "dev_test"}),
+    ):
+        out = run(other, op, args)
+        assert not out["ok"] and out["error"]["code"] == "owner_only", (op, args, out)
+    assert broker.policy.blocked(site)
+    assert run(owner, "policy.block_remove", {"origin": site})["ok"] and not broker.policy.blocked(site)
+
+
+def test_an_approver_can_remove_itself_and_the_owner_can_remove_anyone(two):
+    broker, owner, other, run = two
+    assert run(owner, "devices.list")["data"]["devices"][0]["is_owner"] is True
+    assert run(other, "devices.unpair", {"device_id": "dev_second"})["ok"]
+    assert broker.devices.get("dev_second") is None
+
+
+def test_the_owner_role_passes_on_when_the_first_approver_is_removed(rig):
+    broker, api, app = rig
+    second = Phone("dev_second", "Second phone")
+    add_approver(broker.devices, app.phone, second)
+    assert broker.devices.owner_id() == "dev_test"
+    broker.devices.remove("dev_test")
+    assert broker.devices.owner_id() == "dev_second"
+
+
+def test_a_removed_approver_cannot_sign_for_new_ones(rig, monkeypatch):
+    """Its key still exists (a lost phone); what it signs after removal counts for nothing."""
+    import json as _json
+
+    from agent_auth.approvals.devices import endorsement
+
+    broker, api, app = rig
+    second, third = Phone("dev_second", "Second"), Phone("dev_third", "Third")
+    add_approver(broker.devices, app.phone, second)
+    add_approver(broker.devices, second, Phone("dev_keep", "Kept"))  # so second's record stays as a tombstone
+    broker.devices.remove("dev_second")
+    assert broker.devices.get("dev_keep") is not None  # signed for before the removal: still counts
+    # Whoever holds the removed phone, and can write the file, adds a device of their own.
+    path = broker.devices._path  # noqa: SLF001
+    rows = _json.loads(path.read_text())
+    at = int(time.time()) + 5
+    row = dict(rows[-1], device_id=third.device_id, name=third.name, public_key=third.public_key,
+               enc_public_key=third.enc_public_key, endorser_id="dev_second", endorsed_at=at)
+    from agent_auth.approvals.devices import Device
+
+    row["endorsement_sig"] = signing.sign(second.key, endorsement(Device(**row), "dev_second", at))
+    path.write_text(_json.dumps(rows + [row]))
+    assert broker.devices.get("dev_third") is None
