@@ -87,11 +87,19 @@ class Orchestrator:
             and m.available(ctx)
         ]
 
-    async def _grant(self, ctx: AuthContext, method: Method, agent: AgentInfo, reason: str, wants_otp: bool) -> Grant:
-        if not wants_otp:  # an OTP is single-use, so a cached grant cannot carry one
-            existing = self.approvals.find_grant(ctx.origin, ctx.account.label, method)
-            if existing:
-                return existing
+    async def _grant(
+        self, ctx: AuthContext, method: Method, agent: AgentInfo, reason: str, wants_otp: bool, mine: list[Grant]
+    ) -> Grant:
+        if not wants_otp:  # an OTP is single-use, so an earlier grant cannot carry one
+            now = int(time.time())
+            # First what this login was itself granted (covers password then
+            # TOTP with one tap), then a timed grant the human left standing.
+            for grant in mine:
+                if grant.covers(ctx.origin, ctx.account.label, method, now):
+                    return grant
+            standing = self.approvals.find_grant(ctx.origin, ctx.account.label, method)
+            if standing:
+                return standing
         site = self.policy.for_origin(ctx.origin)
         methods = self._plan(ctx)
         if method not in methods:
@@ -112,12 +120,10 @@ class Orchestrator:
         )
         site = self.policy.for_origin(ctx.origin)
         steps: list[str] = []
-        used: list[Grant] = []
+        mine: list[Grant] = []  # grants obtained by this login; they die with it
         started = time.time()
 
         def done(status: str, detail: str) -> LoginOutcome:
-            for grant in used:
-                self.approvals.consume(grant)
             self.audit.append(
                 "login." + status,
                 session=session,
@@ -145,11 +151,11 @@ class Orchestrator:
 
             if site.needs_approval(method.method):
                 try:
-                    ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP)
+                    ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP, mine)
                 except ApprovalError as e:
                     return done("denied", str(e))
-                if ctx.grant not in used:
-                    used.append(ctx.grant)
+                if ctx.grant not in mine:
+                    mine.append(ctx.grant)
 
             try:
                 result = await method.perform(ctx, challenge)

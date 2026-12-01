@@ -160,3 +160,24 @@ async def test_passkey_key_does_not_linger_in_the_browser(site, page):
         assert len(await authenticator.credentials()) == 1
     async with VirtualAuthenticator(page) as fresh:
         assert await fresh.credentials() == []
+
+
+async def test_once_grant_is_not_shared_between_overlapping_logins(site, devices, audit, phone):
+    """Two sessions log in to the same account at once: each needs its own approval."""
+    import asyncio
+
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(executable_path=chromium_path(), headless=True)
+        pages = [await (await browser.new_context()).new_page() for _ in range(2)]
+        for p in pages:
+            await p.goto(site.origin + "/login")
+        outcomes = await asyncio.gather(
+            *(
+                orchestrator.login(session=f"s{i}", page=p, account=vault.accounts()[0], agent=AgentInfo(client="t", session=f"s{i}"))
+                for i, p in enumerate(pages)
+            )
+        )
+        await browser.close()
+    assert [o.status for o in outcomes] == ["signed_in", "signed_in"]
+    assert sorted(r.request.agent.session for r in channel.delivered) == ["s0", "s1"]

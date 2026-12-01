@@ -84,17 +84,19 @@ class ApprovalService:
     # -- grants ---------------------------------------------------------
 
     def find_grant(self, origin: str, account: str, method: Method) -> Grant | None:
+        """A live *timed* grant covering this use, if the human gave one.
+
+        Once-only grants are never stored here. They are returned to the login
+        that asked and live only in that login's own state, so a second login
+        running at the same time cannot ride on an approval that named a
+        different session.
+        """
         now = int(self._clock())
         self._grants = [g for g in self._grants if now < g.expires_at]
         for grant in self._grants:
             if grant.covers(origin, account, method, now):
                 return grant
         return None
-
-    def consume(self, grant: Grant) -> None:
-        """Call after a once-only grant has been used."""
-        if grant.scope is GrantScope.ONCE and grant in self._grants:
-            self._grants.remove(grant)
 
     def revoke_all(self) -> int:
         n = len(self._grants)
@@ -184,7 +186,8 @@ class ApprovalService:
             device_id=device.device_id,
             otp=decision.otp,
         )
-        self._grants.append(grant)
+        if grant.scope is GrantScope.TIMED:
+            self._grants.append(grant)
         self._audit.append(
             "approval.granted",
             request_id=request.id,

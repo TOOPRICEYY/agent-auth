@@ -44,7 +44,7 @@ class FakeChannel:
         self.delivered.append(signed_request)
 
     async def wait(self, request_id, timeout_s):
-        return self.respond(self.delivered[-1])
+        return self.respond(next(r for r in self.delivered if r.request.id == request_id))
 
     async def cancel(self, request_id):
         pass
@@ -76,17 +76,26 @@ def test_request_is_signed_by_broker(devices, audit):
     assert not signing.verify(pub, tampered.model_dump(mode="json"), signed.sig)
 
 
-def test_valid_approval_gives_scoped_once_grant(devices, audit, phone):
+def test_once_grant_is_scoped_and_never_shared(devices, audit, phone):
     svc = service(devices, audit)
     signed = build(svc)
     grant = svc.accept(signed, phone.decide(signed))
+    now = int(time.time())
     assert grant.scope is GrantScope.ONCE
-    assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is grant
-    assert svc.find_grant(ORIGIN, "work", Method.PASSKEY) is None  # method not in the request
-    assert svc.find_grant("https://gitlab.com", "work", Method.PASSWORD) is None
-    assert svc.find_grant(ORIGIN, "personal", Method.PASSWORD) is None
-    svc.consume(grant)
+    assert grant.covers(ORIGIN, "work", Method.PASSWORD, now)
+    assert not grant.covers(ORIGIN, "work", Method.PASSKEY, now)  # method not in the request
+    assert not grant.covers("https://gitlab.com", "work", Method.PASSWORD, now)
+    assert not grant.covers(ORIGIN, "personal", Method.PASSWORD, now)
+    # It belongs to the login that asked: nothing else can look it up.
     assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is None
+
+
+def test_timed_grant_is_reusable(devices, audit, phone):
+    svc = service(devices, audit)
+    signed = build(svc, max_ttl_s=3600)
+    grant = svc.accept(signed, phone.decide(signed, scope=GrantScope.TIMED, ttl_s=600))
+    assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is grant
+    assert svc.find_grant(ORIGIN, "work", Method.PASSKEY) is None
 
 
 def test_unknown_device_is_rejected(devices, audit):
@@ -153,6 +162,7 @@ def test_timed_grant_is_clamped_to_policy(devices, audit, phone):
     signed = build(svc, max_ttl_s=3600)
     grant = svc.accept(signed, phone.decide(signed, scope=GrantScope.TIMED, ttl_s=8 * 3600))
     assert grant.expires_at == int(clock.now) + 3600
+    assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is grant
     clock.now += 3601
     assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is None
 

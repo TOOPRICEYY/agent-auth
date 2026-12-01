@@ -61,6 +61,9 @@ class TotpMethod:
         # transit. Waiting for the next window is cheaper than a failed attempt.
         if seconds_left(seed) < 3:
             await ctx.page.wait_for_timeout(3000)
+            # The page had three seconds to navigate. Check again where we are
+            # before a fresh code is computed and typed.
+            ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
 
         box = ctx.page.locator(detect.ONE_TIME_CODE).first
         await box.fill(totp(seed))

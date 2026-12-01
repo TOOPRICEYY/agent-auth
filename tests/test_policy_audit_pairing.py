@@ -109,6 +109,18 @@ def test_audit_chain_detects_edits(tmp_path):
     assert AuditLog(path).verify()[0] is False
 
 
+def test_audit_chain_survives_two_writers(tmp_path):
+    """The daemon and the CLI each hold their own AuditLog on the same file."""
+    path = tmp_path / "audit.jsonl"
+    daemon, cli = AuditLog(path), AuditLog(path)
+    daemon.append("login.signed_in")
+    cli.append("device.paired")
+    daemon.append("login.signed_in")
+    cli.append("device.removed")
+    assert daemon.verify() == (True, 4)
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
 def test_canonical_form():
     assert canonical_bytes({"b": 1, "a": [True, None, "é"]}) == '{"a":[true,null,"é"],"b":1}'.encode()
     with pytest.raises(ValueError):
