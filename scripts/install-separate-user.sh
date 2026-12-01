@@ -149,9 +149,29 @@ make_account() {  # $1 = name, $2 = home, $3 = description: an account that cann
 echo "==> 1/5 service account $SERVICE_USER"
 make_account "$SERVICE_USER" "$SERVICE_HOME" "agent-auth broker"
 SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
-mkdir -p "$SERVICE_HOME/.agent-auth"
-chown -R "$SERVICE_USER:$SERVICE_GROUP" "$SERVICE_HOME"
-chmod 700 "$SERVICE_HOME" "$SERVICE_HOME/.agent-auth"
+# A rule for everything below: root never creates, writes, reads or changes
+# the owner of anything INSIDE a service account's directory. That account
+# can put a link there pointing at any file on the machine, and root would
+# follow it: a chown hands the target over, a write overwrites it, a read
+# copies it out. So root makes the directory itself (its parent is root's,
+# so it cannot be swapped) and everything inside is done as the account.
+as_owner() {  # $1 = account; run the rest as that account, clean environment, in /
+  local who="$1"; shift
+  (cd / && sudo -n -H -u "$who" /usr/bin/env -i PATH=/usr/bin:/bin "$@")
+}
+own_dir() {  # $1 = account, $2 = its directory, whose parent only root can write
+  [ -L "$2" ] && { echo "Refusing: $2 is a link." >&2; exit 1; }
+  [ -d "$2" ] || mkdir "$2"
+  chown -h "$1:$(id -gn "$1")" "$2"
+  chmod 700 "$2"
+}
+new_token() {  # $1 = account, $2 = file: keep the token that is there, or make one, as the account
+  as_owner "$1" /bin/sh -c 'umask 077
+    [ -s "$1" ] || /usr/bin/od -An -N32 -tx1 /dev/urandom | /usr/bin/tr -d " \n" > "$1"
+    chmod 600 "$1"' sh "$2"
+}
+own_dir "$SERVICE_USER" "$SERVICE_HOME"
+as_owner "$SERVICE_USER" /bin/sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$SERVICE_HOME/.agent-auth"
 
 echo "==> 2/5 code in $PREFIX (owned by root)"
 # Two rules for this step.
@@ -383,13 +403,13 @@ mkdir -p "$CONFIG_DIR"
 chown root "$CONFIG_DIR"; chmod 755 "$CONFIG_DIR"
 umask 077
 TOKEN_FILE="$SERVICE_HOME/.agent-auth/daemon.token"
-if [ ! -s "$TOKEN_FILE" ]; then
-  "$PREFIX/venv/bin/python" -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$TOKEN_FILE"
-fi
-chown "$SERVICE_USER:$SERVICE_GROUP" "$TOKEN_FILE"; chmod 600 "$TOKEN_FILE"
+new_token "$SERVICE_USER" "$TOKEN_FILE"
 # The agent's copy. It opens the agent-level API only; administration needs a
 # second token that stays in the service account's directory.
-cp "$TOKEN_FILE" "$CONFIG_DIR/client.token"
+# Read as the service account, not as root: were the token a link to some
+# other file, root would copy that file to where the login user can read it.
+as_owner "$SERVICE_USER" /usr/bin/head -c 256 "$TOKEN_FILE" > "$CONFIG_DIR/client.token"
+[ -s "$CONFIG_DIR/client.token" ] || { echo "Could not read the daemon token." >&2; exit 1; }
 chown "$LOGIN_USER:$LOGIN_GROUP" "$CONFIG_DIR/client.token"; chmod 600 "$CONFIG_DIR/client.token"
 umask 022
 printf '{"service_user": "%s", "binary": "%s", "port": %s}\n' "$SERVICE_USER" "$BINARY" "$PORT" > "$CONFIG_DIR/client.json"
@@ -420,19 +440,13 @@ if [ "$RELAY" = "1" ]; then
   # account of its own: breaking into it reaches no vault, key or policy.
   make_account "$RELAY_USER" "$RELAY_HOME" "agent-auth relay"
   RELAY_GROUP="$(id -gn "$RELAY_USER")"
-  mkdir -p "$RELAY_HOME"
-  chown -R "$RELAY_USER:$RELAY_GROUP" "$RELAY_HOME"
-  chmod 700 "$RELAY_HOME"
+  own_dir "$RELAY_USER" "$RELAY_HOME"
   # Creating a mailbox takes this token. Two copies, one per account that
   # needs it, each readable by its owner only. The login user gets none.
-  umask 077
-  if [ ! -s "$RELAY_HOME/admin.token" ]; then
-    /usr/bin/env -i "$VENV_PYTHON" -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$RELAY_HOME/admin.token"
-  fi
-  chown "$RELAY_USER:$RELAY_GROUP" "$RELAY_HOME/admin.token"; chmod 600 "$RELAY_HOME/admin.token"
-  cp "$RELAY_HOME/admin.token" "$SERVICE_HOME/.agent-auth/relay-admin.token"
-  chown "$SERVICE_USER:$SERVICE_GROUP" "$SERVICE_HOME/.agent-auth/relay-admin.token"; chmod 600 "$SERVICE_HOME/.agent-auth/relay-admin.token"
-  umask 022
+  # Each copy is written by the account that keeps it; see the rule above.
+  new_token "$RELAY_USER" "$RELAY_HOME/admin.token"
+  as_owner "$RELAY_USER" /usr/bin/head -c 256 "$RELAY_HOME/admin.token" \
+    | as_owner "$SERVICE_USER" /bin/sh -c 'umask 077; cat > "$1"; chmod 600 "$1"' sh "$SERVICE_HOME/.agent-auth/relay-admin.token"
   relay_unit() {  # $1 = launchd | systemd: print the service definition
     /usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service unit --kind "$1" \
       --program "$PREFIX/venv/bin/agent-auth-relay" --user "$RELAY_USER" --home "$RELAY_HOME" \
@@ -508,9 +522,13 @@ if [ "$MIGRATE" = "1" ] && [ -d "$LOGIN_HOME/.agent-auth" ]; then
   # broker.json and broker_key.pem are one identity, and relay.json is how the
   # paired phone is reached: without all three the phone would have to be paired again.
   for f in vault.json devices.json broker.json broker_key.pem relay.json policy.toml audit.jsonl sync.json sync_key.pem peers.json; do
-    if [ -f "$LOGIN_HOME/.agent-auth/$f" ] && [ ! -e "$SERVICE_HOME/.agent-auth/$f" ]; then
-      cp "$LOGIN_HOME/.agent-auth/$f" "$SERVICE_HOME/.agent-auth/$f"
-      chown "$SERVICE_USER:$SERVICE_GROUP" "$SERVICE_HOME/.agent-auth/$f"; chmod 600 "$SERVICE_HOME/.agent-auth/$f"
+    # Read as the login user and written as the service account: root
+    # touches neither side, so a link planted on either gets nobody's rights
+    # but its planter's.
+    if as_owner "$LOGIN_USER" /bin/test -f "$LOGIN_HOME/.agent-auth/$f" \
+        && ! as_owner "$SERVICE_USER" /bin/test -e "$SERVICE_HOME/.agent-auth/$f"; then
+      as_owner "$LOGIN_USER" /bin/cat "$LOGIN_HOME/.agent-auth/$f" \
+        | as_owner "$SERVICE_USER" /bin/sh -c 'umask 077; cat > "$1"; chmod 600 "$1"' sh "$SERVICE_HOME/.agent-auth/$f"
     fi
   done
 fi

@@ -226,6 +226,17 @@ def test_pair_makes_a_new_mailbox_when_the_relay_has_forgotten_the_old_one(home,
     assert new != old and store.get(new) is not None
 
 
+def test_naming_a_relay_drops_the_loopback_address_saved_for_the_local_one(home, running_relay):
+    port, _ = running_relay
+    url = f"http://127.0.0.1:{port}"
+    (home / relay_service.USER_CONFIG_NAME).write_text(json.dumps({"port": port, "url": url}))
+    (home / relay_service.TOKEN_NAME).write_text("admin-token")
+    admin.pair(timeout_s=0)
+    assert state.load_relay_config(home)["local_url"] == url
+    admin.pair(url, "admin-token", timeout_s=0)  # the same relay, now named as one elsewhere
+    assert "local_url" not in state.load_relay_config(home)
+
+
 def test_pair_says_what_to_do_when_there_is_no_relay_or_no_https_address(home, running_relay, capsys):
     assert admin.pair(timeout_s=0) == 1
     assert "agent-auth relay install" in capsys.readouterr().out
