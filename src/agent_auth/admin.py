@@ -66,6 +66,31 @@ def _carry_on_alone() -> None:
         os.dup2(null, fd)
 
 
+def _only_listener(home) -> None:
+    """Make this process the one pairing in progress, ending an earlier one.
+
+    A relay hands a device's answer to whoever asks first, once. An earlier
+    `pair` still waiting (one started from the Mac app and abandoned, say)
+    would take the answer meant for this one, fail its proof against the old
+    secret, and the device would believe it had paired when it had not.
+    """
+    import os
+    import signal
+
+    path = home / "pairing.pid"
+    try:
+        earlier = int(path.read_text())
+        if earlier != os.getpid():
+            os.kill(earlier, signal.SIGTERM)
+            for _ in range(20):  # gone within a moment; do not race it for the mailbox
+                os.kill(earlier, 0)
+                time.sleep(0.1)
+    except (OSError, ValueError):
+        pass  # none, or already gone
+    path.write_text(str(os.getpid()))
+    path.chmod(0o600)
+
+
 def pair(
     relay_url: str | None = None,
     relay_token: str | None = None,
@@ -140,6 +165,7 @@ def pair(
             _print_qr(uri)
             print(f"\n{uri}\n\nWaiting for the phone...", flush=True)  # a pipe would otherwise hold the link back until exit
 
+        _only_listener(home)
         deadline = time.time() + timeout_s
         auth = {"Authorization": f"Bearer {config['broker_token']}"}
         while time.time() < deadline:

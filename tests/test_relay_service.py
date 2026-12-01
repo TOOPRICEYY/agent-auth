@@ -326,3 +326,51 @@ def test_pair_start_prints_only_the_link_and_finishes_in_the_background(home, ru
     while time.time() < deadline and DeviceRegistry(home / "devices.json").get("dev_app") is None:
         time.sleep(0.2)
     assert DeviceRegistry(home / "devices.json").get("dev_app") is not None
+
+
+def test_a_new_pairing_ends_the_one_still_waiting(home, running_relay):
+    """Start, abandon, start again (Done, then Start pairing in the Mac app): the
+    first listener must not be left to take the answer meant for the second."""
+    import os
+    import subprocess
+    import sys
+
+    port, _ = running_relay
+    _install(home, port)
+    script = (
+        "import sys; from pathlib import Path; from agent_auth import admin; "
+        "admin.ensure_home = lambda: Path(sys.argv[1]); sys.exit(admin.pair(start_only=True, timeout_s=30))"
+    )
+
+    def start(after: int = 0) -> int:
+        subprocess.run([sys.executable, "-c", script, str(home)], capture_output=True, text=True, timeout=15, check=True)
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            try:
+                pid = int((home / "pairing.pid").read_text())
+                if pid != after:
+                    return pid
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.1)
+        raise AssertionError("no new listener recorded itself")
+
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    first = start()
+    assert alive(first)
+    second = start(after=first)
+    try:
+        assert alive(second)
+        deadline = time.time() + 5
+        while alive(first) and time.time() < deadline:
+            time.sleep(0.1)
+        assert not alive(first)
+    finally:
+        if alive(second):
+            os.kill(second, 15)
