@@ -199,7 +199,7 @@ class BrowserFills:
         broker_id: str,
         key: ec.EllipticCurvePrivateKey,
         devices: DeviceRegistry,
-        channels: list[ApprovalChannel],
+        channels: list[ApprovalChannel] | Callable[[], list[ApprovalChannel]],
         audit: AuditLog,
         may_approve: Callable[[Device, str], bool],
         clock: Callable[[], float] = time.time,
@@ -209,13 +209,18 @@ class BrowserFills:
         self._broker_id = broker_id
         self._key = key
         self._devices = devices
-        self._channels = [c for c in channels if c.signed]
+        # A list, or something to call for the current one (the daemon's follows relay.json as phones pair).
+        self._channel_source = channels if callable(channels) else (lambda: channels)
         self._audit = audit
         self._may_approve = may_approve
         self._clock = clock
         self._busy = False
         self._used: set[str] = set()
         self._cooldown: dict[tuple[str, str], int] = {}
+
+    @property
+    def _channels(self) -> list[ApprovalChannel]:
+        return [c for c in self._channel_source() if c.signed]
 
     async def fill(
         self,

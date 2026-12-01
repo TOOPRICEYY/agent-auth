@@ -125,7 +125,7 @@ Leave out `--relay-token` if your relay has no admin token. A QR code appears.
 In the app, choose Pair a computer and scan it. The terminal confirms:
 
 ```
-Paired with <phone name> (<device id>, phone). Restart the daemon to pick it up.
+Paired with <phone name> (<device id>, phone). The running daemon picks it up by itself.
 ```
 
 Why the QR code: the relay sits between the phone and the computer and could
@@ -401,7 +401,7 @@ it as a record, not as tamper-proof.
 |---|---|
 | Tool calls fail with "daemon down" or connection errors | `agent-auth status`; the log is `~/.agent-auth/daemon.log` |
 | `missing or wrong daemon token` | The caller is not running as your OS user, or is using a different `AGENT_AUTH_HOME` than the daemon |
-| Phone gets nothing | Restart the daemon after pairing. Relay restarted? Then pair again. No EAS project id? Open the app by hand |
+| Phone gets nothing | Relay restarted? Then pair again. No EAS project id? Open the app by hand |
 | `login` returns `needs_human` on a normal login page | Detection did not recognise it. Finish by hand; open an issue with the site's origin |
 | `failed: origin mismatch` | The page redirected somewhere other than the stored origin. This is the protection working; check the URL you stored |
 | Sync says Tailscale is not installed or not up | `tailscale ip -4` must print an address. Log: `~/.agent-auth/sync.log` |
