@@ -186,9 +186,9 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
     return {"accounts": rows}
 
 
-@op("vault.put", Scope.WRITE, kinds=("mac",), summary="Store or replace a login and/or an authenticator seed")
+@op("vault.put", Scope.WRITE, summary="Store or replace a login and/or an authenticator seed")
 def vault_put(broker, args: dict, ctx: Ctx) -> dict:
-    """Mac only for now: typing a password on a phone for a computer's vault has no use yet."""
+    """From a Mac or a phone. The secrets arrive sealed to this broker for this one call, never in the clear."""
     from agent_auth.admin import parse_totp
     from agent_auth.policy.engine import is_secure_origin
     from agent_auth.vault.base import PasswordLogin, Secret
