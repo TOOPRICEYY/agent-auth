@@ -152,6 +152,11 @@ uv tool install --with 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/age
    agent-auth vault add https://github.com/login --label work --totp
    ```
 
+   Already have them in a password manager? `agent-auth vault import <export>`
+   previews a Chrome, Firefox, Apple Passwords, 1Password or Bitwarden export
+   and imports only the sites you name; Bitwarden JSON also brings passkeys.
+   See [Import from a password manager](docs/GUIDE.md#import-from-a-password-manager).
+
 5. Ask the agent to `login`. Your phone rings. (The daemon notices the
    pairing by itself; no restart.)
 

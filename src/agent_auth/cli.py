@@ -65,6 +65,25 @@ def main(argv: list[str] | None = None) -> None:
     vrm.add_argument("--label", default="default")
     vrm.add_argument("--kind", choices=["password", "totp", "passkey"], default=None)
 
+    vimp = vsub.add_parser(
+        "import",
+        help="import logins from a password manager export, only for sites you name (preview by default)",
+    )
+    vimp.add_argument("file", help="the export file, or - to read it from stdin (use - in separate-user mode)")
+    vimp.add_argument("--format", default="auto", choices=["auto", "csv", "bitwarden", "1pux", "cxf"])
+    vimp.add_argument("--site", action="append", default=[], help="import this site (repeatable)")
+    vimp.add_argument("--sites-from", metavar="FILE", default=None, help="import the sites listed in FILE, one per line")
+    vimp.add_argument("--choose", action="store_true", help="ask site by site")
+    vimp.add_argument("--replace", action="store_true", help="replace a password or seed already stored for the same account")
+    vimp.add_argument(
+        "--kind", action="append", choices=["password", "totp", "passkey"], default=None, help="import only these kinds"
+    )
+    vimp.add_argument("--dry-run", action="store_true", help="only show what the file contains (origins only)")
+    vimp.add_argument("--json", action="store_true", help="print one JSON object instead of text (for the Mac app)")
+    vimp.add_argument("--parse-only", action="store_true", help="preview without reading the vault (for the Mac app)")
+    vimp.add_argument("--password-stdin", action="store_true", help="first line of stdin is the export's password")
+    vimp.add_argument("--yes", action="store_true", help="skip the typed confirmation (the Mac app confirms instead)")
+
     pk = sub.add_parser("passkey", help="give the agent its own passkey for a site")
     pksub = pk.add_subparsers(dest="passkey_cmd", required=True)
     pkadd = pksub.add_parser("add", help="open the site's passkey settings and capture the passkey you register there")
@@ -277,6 +296,23 @@ def main(argv: list[str] | None = None) -> None:
                     sys.exit(
                         admin.vault_add(
                             args.url, args.label, args.username, not args.totp_only, args.totp or args.totp_only
+                        )
+                    )
+                if args.vault_cmd == "import":
+                    sys.exit(
+                        admin.vault_import(
+                            args.file,
+                            fmt=args.format,
+                            sites=args.site,
+                            sites_file=args.sites_from,
+                            choose=args.choose,
+                            replace=args.replace,
+                            kinds=args.kind,
+                            dry_run=args.dry_run,
+                            as_json=args.json,
+                            parse_only=args.parse_only,
+                            yes=args.yes,
+                            password_stdin=args.password_stdin,
                         )
                     )
                 if args.vault_cmd == "list":
