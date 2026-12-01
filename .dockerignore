@@ -1,0 +1,7 @@
+.git
+**/node_modules
+**/.venv
+**/__pycache__
+sandbox/out
+apps/mobile/sandbox/dist
+apps/mac/.build
