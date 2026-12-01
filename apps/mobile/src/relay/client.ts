@@ -23,7 +23,7 @@ export class RelayClient {
     await this.call("POST", "/pairing", message);
   }
 
-  async setPushTarget(provider: "expo" | "ntfy" | "none", target: string): Promise<void> {
+  async setPushTarget(provider: "apns" | "apns-sandbox" | "expo" | "ntfy" | "none", target: string): Promise<void> {
     await this.call("PUT", "/push-target", { provider, target });
   }
 

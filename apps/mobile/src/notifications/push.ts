@@ -1,3 +1,4 @@
+import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
@@ -22,8 +23,21 @@ Notifications.setNotificationHandler({
   }),
 });
 
-export async function registerForPush(): Promise<string | null> {
-  if (!Device.isDevice) return null; // simulators cannot receive remote pushes
+/** Where the relay should ring this phone. Tried in order; the first the relay accepts is kept. */
+export interface PushTarget {
+  provider: "apns" | "apns-sandbox" | "expo";
+  target: string;
+}
+
+/**
+ * On iPhone the first choice is Apple's own device token, which the relay
+ * sends to directly (RELAY_PUSH=apns): no Expo account and nobody else in
+ * between. A development build's token only works with Apple's sandbox, a
+ * TestFlight or App Store build's only with production, so the app says which
+ * it is. An Expo token follows as a fallback, for a relay set up that way.
+ */
+export async function registerForPush(): Promise<PushTarget[]> {
+  if (!Device.isDevice) return []; // simulators cannot receive remote pushes
 
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("approvals", {
@@ -34,14 +48,49 @@ export async function registerForPush(): Promise<string | null> {
 
   let { status } = await Notifications.getPermissionsAsync();
   if (status !== "granted") ({ status } = await Notifications.requestPermissionsAsync());
-  if (status !== "granted") return null;
+  if (status !== "granted") return [];
 
-  // TODO: needs an EAS project id in app.json (extra.eas.projectId) before
-  // Expo will issue a token. Until then pairing works and the inbox can be
-  // refreshed by hand.
+  const targets: PushTarget[] = [];
+  if (Platform.OS === "ios") {
+    try {
+      const token = await Notifications.getDevicePushTokenAsync();
+      const environment = await Application.getIosPushNotificationServiceEnvironmentAsync();
+      if (typeof token.data === "string" && token.data) {
+        targets.push({
+          provider: environment === "development" ? "apns-sandbox" : "apns",
+          target: token.data.toLowerCase(),
+        });
+      }
+    } catch {
+      // No token (no network yet, or the entitlement is missing); the Expo route may still work.
+    }
+  }
+  // Expo issues a token only once app.json names an EAS project (extra.eas.projectId).
   const projectId = Constants.expoConfig?.extra?.eas?.projectId as string | undefined;
-  if (!projectId) return null;
-  return (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  if (projectId) {
+    try {
+      targets.push({ provider: "expo", target: (await Notifications.getExpoPushTokenAsync({ projectId })).data });
+    } catch {
+      // Expo unreachable: keep whatever else there is.
+    }
+  }
+  return targets;
+}
+
+/** Tell one relay mailbox where to ring. Returns the provider it accepted, or null. */
+export async function setPushTarget(
+  relay: { setPushTarget(provider: PushTarget["provider"], target: string): Promise<void> },
+  targets: PushTarget[],
+): Promise<PushTarget["provider"] | null> {
+  for (const { provider, target } of targets) {
+    try {
+      await relay.setPushTarget(provider, target);
+      return provider;
+    } catch {
+      // This relay does not run that provider (or refused the token); try the next.
+    }
+  }
+  return null;
 }
 
 /** Request id from a tapped notification, if it was one of ours. */

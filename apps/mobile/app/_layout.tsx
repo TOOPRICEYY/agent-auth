@@ -4,10 +4,15 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
 
 import { requestIdFrom } from "@/notifications/push";
+import { refreshPushTargets } from "@/pairing/pair";
 import { useTheme } from "@/ui/theme";
 
 export default function RootLayout() {
   const theme = useTheme();
+
+  useEffect(() => {
+    refreshPushTargets().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     // Tapping the push opens that request's screen.
