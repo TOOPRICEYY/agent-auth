@@ -15,6 +15,15 @@
 #   4. adds ONE sudoers line: the login user may start the daemon as the service account
 set -euo pipefail
 
+# Under sudo, PATH can still be the caller's (macOS keeps it). Every bare
+# command below would then be looked up in directories the login user owns,
+# and run as root. Use the system's directories only; the caller's PATH is
+# kept solely as a list of places to look for a Python, each checked before use.
+CALLER_PATH="$PATH"
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+in_caller_path() { PATH="$CALLER_PATH" command -v "$1" || true; }
+
 LOGIN_USER="${SUDO_USER:-}"
 PREFIX="/opt/agent-auth"
 CONFIG_DIR="/etc/agent-auth"
@@ -97,12 +106,22 @@ chown -R "$SERVICE_USER:$SERVICE_GROUP" "$SERVICE_HOME"
 chmod 700 "$SERVICE_HOME" "$SERVICE_HOME/.agent-auth"
 
 echo "==> 2/4 code in $PREFIX (owned by root)"
-# The interpreter matters as much as our own code. A virtual environment does
-# not contain Python: it points at an interpreter and standard library that
-# live elsewhere. If that elsewhere belongs to the login user (Homebrew, pyenv,
-# uv, conda all install that way), an agent running as them can edit, say,
-# json/__init__.py, and the broker will import it as the service account. So
-# an interpreter is accepted only if the login user can change nothing in it.
+# Two rules for this step.
+#
+# First, the interpreter matters as much as our own code. A virtual environment
+# does not contain Python: it points at an interpreter and standard library
+# that live elsewhere. If that elsewhere belongs to the login user (Homebrew,
+# pyenv, uv, conda all install that way), an agent running as them can edit,
+# say, json/__init__.py, and the broker will import it as the service account.
+# So an interpreter is accepted only if the login user can change nothing in it.
+#
+# Second, this script is root, and nothing it has not verified may run as
+# root. A candidate interpreter, uv, pip and the package's own build hooks are
+# all programs that came from somewhere. They run as the service account: the
+# most they would ever get anyway, since that is who the broker runs as. A
+# program is not run at all, by anyone, while the login user could have
+# replaced it.
+cd /  # python puts the current directory on its import path; never the caller's
 writable_by_login() {  # prints the first path under "$@" that $LOGIN_USER could change
   sudo -n -u "$LOGIN_USER" /usr/bin/env -i "$CHECK_PYTHON" - "$@" <<'PY'
 import os, sys
@@ -122,19 +141,56 @@ for root in sys.argv[1:]:
                 print(path); sys.exit(0)
 PY
 }
-# Any Python can run the check itself; it only needs to exist.
-CHECK_PYTHON="$(command -v python3 || true)"
+# Any Python can run the check itself; it only needs to exist. It runs as the
+# login user, on their own files, so it is given nothing.
+CHECK_PYTHON="$(in_caller_path python3)"
 [ -x /usr/bin/python3 ] && CHECK_PYTHON=/usr/bin/python3
 [ -n "$CHECK_PYTHON" ] || { echo "No python3 found to run the install checks." >&2; exit 1; }
 
-usable() {  # $1 = interpreter: new enough, and out of the login user's reach
-  "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null || return 1
-  local base; base="$("$1" -c 'import sys; print(sys.base_prefix)')"
-  [ -z "$(writable_by_login "$base" "$(command -v "$1")")" ]
+BUILD="$(mktemp -d)"
+trap 'rm -rf "$BUILD"' EXIT
+chown "$SERVICE_USER" "$BUILD"; chmod 700 "$BUILD"
+PASS=""  # how to reach the package index, and nothing else, from the caller's environment
+for var in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE PIP_CERT; do
+  if [ -n "${!var:-}" ]; then
+    case "${!var}" in *[[:space:]]*) ;; *) PASS="$PASS $var=${!var}" ;; esac
+  fi
+done
+as_service() {  # run "$@" as the service account, with a clean environment, in an empty directory
+  # shellcheck disable=SC2086
+  (cd "$BUILD" && sudo -n -H -u "$SERVICE_USER" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    HOME="$BUILD" TMPDIR="$BUILD" $PASS "$@")
+}
+resolve() { realpath "$1" 2>/dev/null || readlink -f "$1"; }  # follow links to the real file
+out_of_reach() {  # $1 = a program: the login user can change neither it nor any directory above it
+  local real; real="$(resolve "$1")" || return 1
+  [ -f "$real" ] || return 1
+  # Asked as the login user, of the kernel, one path at a time. No walk: this
+  # is about the file itself and what could be swapped in above it.
+  local path="$real"
+  while :; do
+    if sudo -n -u "$LOGIN_USER" /usr/bin/env -i /bin/test -w "$path"; then return 1; fi
+    [ "$path" = "/" ] && return 0
+    path="$(dirname "$path")"
+  done
+}
+usable() {  # $1 = interpreter: out of the login user's reach, and new enough
+  # Order matters: it is not run until its own file is known to be out of
+  # reach, and then only as the service account.
+  out_of_reach "$1" || return 1
+  local real; real="$(resolve "$1")"
+  as_service "$real" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null || return 1
+  local base; base="$(as_service "$real" -I -c 'import sys; print(sys.base_prefix)')"
+  [ -z "$(writable_by_login "$base" "$real")" ]
+}
+finish() {  # hand what the service account built to root, with nothing special left on it
+  chown -hR root "$1"
+  chmod -R a-s,go-w "$1"
 }
 
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX"
+chown root "$PREFIX"; chmod 755 "$PREFIX"
 PYTHON=""
 REJECTED=""
 if [ -n "$PYTHON_OVERRIDE" ] && ! usable "$PYTHON_OVERRIDE"; then
@@ -147,42 +203,57 @@ for candidate in ${PYTHON_OVERRIDE:+"$PYTHON_OVERRIDE"} \
     /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
     /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 \
     /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 \
-    "$(command -v python3.13 || true)" "$(command -v python3.12 || true)" "$(command -v python3.11 || true)" "$(command -v python3 || true)"; do
+    "$(in_caller_path python3.13)" "$(in_caller_path python3.12)" "$(in_caller_path python3.11)" "$(in_caller_path python3)"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
-  if usable "$candidate"; then PYTHON="$candidate"; break; fi
+  if usable "$candidate"; then PYTHON="$(resolve "$candidate")"; break; fi
   REJECTED="$REJECTED $candidate"
 done
-if [ -z "$PYTHON" ] && command -v uv >/dev/null 2>&1; then
-  # No suitable Python on the machine: fetch a standalone one into the
-  # root-owned prefix, so nothing of it belongs to the login user.
-  echo "    no root-owned Python 3.11+ found; installing one into $PREFIX/python with uv"
-  UV_PYTHON_INSTALL_DIR="$PREFIX/python" UV_CACHE_DIR="$PREFIX/.uv-cache" uv python install 3.13 >/dev/null
-  rm -rf "$PREFIX/.uv-cache"
-  chown -R root "$PREFIX"; chmod -R go-w "$PREFIX"
-  candidate="$(find "$PREFIX/python" -path '*/bin/python3.13' \( -type f -o -type l \) | head -1)"
-  if [ -n "$candidate" ] && usable "$candidate"; then PYTHON="$candidate"; fi
+UV="$(in_caller_path uv)"
+if [ -z "$PYTHON" ] && [ -n "$UV" ]; then
+  if out_of_reach "$UV"; then
+    # No suitable Python on the machine: fetch a standalone one into the
+    # prefix. uv runs as the service account, then root takes ownership.
+    echo "    no root-owned Python 3.11+ found; installing one into $PREFIX/python with uv"
+    mkdir "$PREFIX/python"; chown "$SERVICE_USER" "$PREFIX/python"
+    as_service "$(resolve "$UV")" python install 3.13 --install-dir "$PREFIX/python" --cache-dir "$BUILD/uv-cache" >/dev/null
+    finish "$PREFIX/python"
+    candidate="$(find "$PREFIX/python" -path '*/bin/python3.13' \( -type f -o -type l \) | head -1)"
+    if [ -n "$candidate" ] && usable "$candidate"; then PYTHON="$(resolve "$candidate")"; fi
+  else
+    REJECTED="$REJECTED $UV"
+    echo "    not using $UV to fetch a Python: $LOGIN_USER can modify it, so it will not be run." >&2
+  fi
 fi
 if [ -z "$PYTHON" ]; then
   echo "No Python 3.11+ was found that $LOGIN_USER cannot modify." >&2
   [ -n "$REJECTED" ] && echo "Looked at, and rejected as too old or writable by $LOGIN_USER:$REJECTED" >&2
-  echo "Install Python from python.org (it installs root-owned under /Library/Frameworks), or install uv," >&2
-  echo "or name one with --python PATH. Homebrew, pyenv and conda Pythons belong to you, so an agent" >&2
-  echo "running as you could change the broker's standard library." >&2
-  rmdir "$PREFIX" 2>/dev/null || true
+  echo "Install Python from python.org (it installs root-owned under /Library/Frameworks), or name one" >&2
+  echo "with --python PATH. Homebrew, pyenv and conda Pythons, and a uv installed by you, belong to you:" >&2
+  echo "an agent running as you could change them, so they are neither used nor run here." >&2
+  rm -rf "$PREFIX"
   exit 1
 fi
 echo "    using $PYTHON"
+# The source tree belongs to the login user. Building a package runs code
+# from it (setup hooks, the build backend), so the service account gets its
+# own copy and does the build. The login user reads; the service account writes.
+mkdir "$BUILD/src"; chown "$SERVICE_USER" "$BUILD/src"
+sudo -n -u "$LOGIN_USER" /usr/bin/env -i PATH=/usr/bin:/bin tar -C "$SOURCE" \
+    --exclude ./.git --exclude ./.venv --exclude ./apps --exclude node_modules -cf - . \
+  | as_service tar -C "$BUILD/src" -xf -
+mkdir "$PREFIX/venv"; chown "$SERVICE_USER" "$PREFIX/venv"
 # --copies: the environment's own python is a file here, not a link back out.
-"$PYTHON" -m venv --copies "$PREFIX/venv"
+as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # A copy, not an editable install: the running code must not live in a
 # directory the login user can write to.
-"$PREFIX/venv/bin/pip" install --quiet --disable-pip-version-check "$SOURCE"
+as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir "$BUILD/src"
+finish "$PREFIX/venv"
 mkdir -p "$PREFIX/bin"
 ln -sf "$PREFIX/venv/bin/agent-auth" "$BINARY"
-chown -R root "$PREFIX"
-chmod -R go-w "$PREFIX"
+finish "$PREFIX"
 [ -x "$BINARY" ] || { echo "Install failed: $BINARY is missing." >&2; exit 1; }
-FOUND="$(writable_by_login "$PREFIX" "$("$PREFIX/venv/bin/python" -c 'import sys; print(sys.base_prefix)')")"
+# From here the environment is root-owned, so asking it a question as root is safe.
+FOUND="$(writable_by_login "$PREFIX" "$("$PREFIX/venv/bin/python" -I -c 'import sys; print(sys.base_prefix)')")"
 if [ -n "$FOUND" ]; then
   echo "Refusing to continue: $LOGIN_USER can modify $FOUND, which the broker would run." >&2
   rm -rf "$PREFIX"

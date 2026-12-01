@@ -59,13 +59,32 @@ code run as the service account. The installer therefore accepts an
 interpreter only if you can change nothing in it or above it, and `doctor`
 checks the same thing afterwards. In order, it tries the system Python, a
 python.org install (root-owned under `/Library/Frameworks` on macOS), and
-then, if `uv` is present, downloads a standalone Python into the root-owned
-`/opt/agent-auth/python`. On a Mac with only Homebrew's Python, install
-Python from python.org first, or let it use `uv`.
+then, if there is a `uv` that you cannot modify, downloads a standalone Python
+into `/opt/agent-auth/python`. On a Mac with only Homebrew's Python and
+Homebrew's `uv`, both belong to you, so neither is used: install Python from
+python.org first.
 
-Run the installer from a copy of this repository you trust. It runs as root,
-so installing from a checkout an agent has already been able to edit gives
-the agent root for the length of the install.
+### What runs as root during the install
+
+The installer is root, so anything it runs is root. The rule it follows is
+that only the system's own tools run as root, and everything that came from
+somewhere else runs as the service account, which is the most that code would
+ever get once the broker is running:
+
+- Bare commands (`chown`, `tar` and so on) are looked up only in the system
+  directories. `sudo` on macOS keeps your `PATH`, and a tool planted in a
+  directory you own would otherwise be run as root.
+- A candidate Python, or `uv`, is not run by anyone until its file and every
+  directory above it are known to be out of your reach. A Python you could
+  modify is rejected without being started.
+- Creating the environment, `pip`, and the package's build code run as the
+  service account, on a copy of the source it made for itself. Root then
+  takes ownership of the result and strips set-uid bits.
+
+The script itself is the exception, and cannot be otherwise. Run it from a
+copy of this repository you trust: installing from a checkout an agent has
+already been able to edit lets the agent choose what the broker is, and gives
+it root through the script.
 
 `--migrate` copies files that were writable by you until now. If an agent with
 a shell has already run as you, look at `devices` afterwards for approvers you
