@@ -8,8 +8,9 @@ import { OpenError, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from ".
 import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
-import { canonicalString, sha256B64u } from "../protocol/canonical";
-import type { SignedRequest, SignedTransferRequest } from "../protocol/types";
+import { canonicalBytes, canonicalString, sha256B64u } from "../protocol/canonical";
+import { PhoneStream, buildHandoffDecision, checkHandoff, streamKeys } from "../handoff/handoff";
+import type { SignedHandoffRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
 import {
   TransferMismatch,
   buildTransferDecision,
@@ -62,6 +63,7 @@ describe("interop with the Python broker", () => {
       note: "Signed with a fixed test key.",
       device_public_key: publicKeyOf(DEVICE_SK),
       ...out,
+      handoff: handoffAnswer(),
       transfer: { decision: built.decision, sig: signObject(DEVICE_SK, built.decision) },
     };
     const file = new URL("device-v1.json", VECTORS);
@@ -258,5 +260,46 @@ describe("helpers", () => {
   it("finds the code in an SMS", () => {
     expect(extractCode("Your GitHub code is 482913. Don't share it.")).toBe("482913");
     expect(extractCode("Call 18005551234 now")).toBeNull();
+  });
+});
+
+
+// -- hand-off: signing in by hand on this phone ------------------------------------
+
+const handoff: SignedHandoffRequest = { request: broker.handoff.request, sig: broker.handoff.sig };
+const PHONE_STREAM_SK = b64uDecode(broker.handoff.phone_stream_secret);
+
+function handoffAnswer() {
+  const decision = buildHandoffDecision(handoff.request, "dev_test", "approve", LIVE, publicKeyOf(PHONE_STREAM_SK));
+  const stream = new PhoneStream(handoff.request.id, streamKeys(PHONE_STREAM_SK, handoff.request.stream_key, broker.handoff.request_hash));
+  stream.open(broker.handoff.frame);
+  return { decision, sig: signObject(DEVICE_SK, decision), up: stream.seal({ t: "text", s: "gabriel" }).data };
+}
+
+describe("hand-off", () => {
+  it("accepts a hand-off the computer signed, and nothing edited", () => {
+    expect(checkHandoff(handoff, brokerKey, LIVE)).toBeNull();
+    expect(checkHandoff(handoff, brokerKey, handoff.request.expires_at)).toBe("expired");
+    const swapped = { ...handoff, request: { ...handoff.request, stream_key: publicKeyOf(REPLY_SK) } };
+    expect(checkHandoff(swapped, brokerKey, LIVE)).toBe("bad_signature");
+    expect(classify(handoff, brokerKey, "dev_test", LIVE).kind).toBe("handoff");
+    // A hand-off is never shown as a sign-in approval or a key transfer.
+    expect(checkRequest(handoff as unknown as SignedRequest, brokerKey, LIVE)).toBe("bad_version");
+    expect(checkTransfer(handoff as unknown as SignedTransferRequest, brokerKey, "dev_test", LIVE)).toBe("bad_version");
+  });
+
+  it("derives the computer's keys and opens its pictures, once", () => {
+    expect(sha256B64u(canonicalBytes(handoff.request))).toBe(broker.handoff.request_hash);
+    const keys = streamKeys(PHONE_STREAM_SK, handoff.request.stream_key, broker.handoff.request_hash);
+    expect(keys.map(b64uEncode)).toEqual(broker.handoff.keys);
+    const stream = new PhoneStream(handoff.request.id, keys);
+    expect(stream.open(broker.handoff.frame)).toMatchObject({ t: "frame", url: "https://github.com/login" });
+    expect(() => stream.open(broker.handoff.frame)).toThrow(); // replay
+    const other = new PhoneStream("hnd_other", keys);
+    expect(() => other.open(broker.handoff.frame)).toThrow(); // another hand-off's stream
+  });
+
+  it("puts no key in a decline", () => {
+    expect(buildHandoffDecision(handoff.request, "dev_test", "deny", LIVE, "x").stream_key).toBe("");
   });
 });

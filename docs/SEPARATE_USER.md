@@ -147,11 +147,26 @@ account creation (`dscl`) has not been run yet.
 
 In this mode the broker's browser belongs to another account and is outside
 your desktop session, so a window it opened would never appear on your
-screen. Until the hand-off is streamed to the approver app, logins that need
-you (a CAPTCHA, an unfamiliar login page, a site with nothing stored) end
-with a message saying so instead of waiting, and `sign_in` and `agent-auth
-passkey add` are unavailable. Logins the broker completes itself (password,
-TOTP, passkey) are unaffected.
+screen. Instead, when the agent calls `sign_in` (or a login needs you: a
+CAPTCHA, an unfamiliar login page, a site with nothing stored), the page opens
+on your phone:
+
+1. The phone shows a request: the site, the session, and the agent's reason.
+   Approve with Face ID or a fingerprint, or decline.
+2. The phone then shows the page, with the origin it is at above it, updated
+   with every picture. Tap a field, type in the box below the picture, use the
+   Tab, Enter and Backspace buttons, scroll, or go back.
+3. Tap **I'm signed in**, then tell the agent, which calls `complete_sign_in`.
+
+Pictures and keystrokes are encrypted between the computer and that phone
+only. The relay carries ciphertext; another phone on the same mailbox cannot
+read or inject anything; and the agent's `browse` refuses the session until
+the hand-off ends. The page cannot be sent to an address you type: the only
+navigation is by tapping links on the page, and Back.
+
+Not yet: the Mac approver app does not show hand-offs (use a phone), and
+`agent-auth passkey add` still needs a window, so it is unavailable in this
+mode.
 
 ### The daemon's log
 

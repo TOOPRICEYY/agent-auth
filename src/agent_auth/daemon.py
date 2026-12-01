@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -249,6 +250,8 @@ async def _startup():
 @app.on_event("shutdown")
 async def _shutdown():
     global system_ctx, cdp_browser
+    for task in handoffs.values():
+        task.cancel()
     if ISOLATED:
         for name in list(live):
             await _close(name)
@@ -277,6 +280,93 @@ async def health():
 
 class SignInIn(BaseModel):
     url: str
+    reason: str = ""
+    client: str = "unknown"
+
+
+# Hand-offs streamed to the approver app, by session name (agent_auth/handoff.py).
+handoffs: dict[str, asyncio.Task] = {}
+# After a decline or no answer, the same site cannot ask again for this long:
+# an agent must not be able to ring the phone until someone taps Approve.
+HANDOFF_COOLDOWN_S = 600
+_handoff_quiet: dict[str, float] = {}
+
+
+def _relay_channel():
+    from agent_auth import state
+    from agent_auth.approvals.channels.relay import RelayChannel
+
+    relay = state.load_relay_config(HOME)
+    return RelayChannel(relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
+
+
+async def _start_handoff(name: str, body: SignInIn) -> dict:
+    """Sign in by hand through the approver app: the browser has no window here."""
+    from agent_auth import handoff
+    from agent_auth.approvals.models import AgentInfo
+    from agent_auth.policy.engine import origin_of
+
+    channel = _relay_channel()
+    if channel is None:
+        return {"ok": False, "message": f"{_windows_unavailable()} No approver app is paired either. Tell the user."}
+    if name in handoffs and not handoffs[name].done():
+        return {"ok": True, "message": f"A hand-off for '{name}' is already on the user's approver app."}
+    if any(not t.done() for t in handoffs.values()):
+        return {"ok": False, "message": "The user is already signing in to something else on their phone. Try again after."}
+    try:
+        origin = origin_of(body.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if _handoff_quiet.get(origin, 0) > time.time():
+        return {"ok": False, "message": f"The user declined or did not answer a sign-in to {origin} just now. Do not ask again yet."}
+    broker = _broker()
+    ctx = await _ctx_for(name, headless=True)
+    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+    try:
+        await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+    except Exception as e:  # nothing to show, so do not ring the phone
+        return {"ok": False, "message": f"Could not open {body.url}: {str(e).splitlines()[0]}"}
+    _touch(name, body.url)
+    signed, stream_private = handoff.build_request(
+        broker_id=broker.broker_id,
+        key=broker.key,
+        origin=origin,
+        session=name,
+        reason=body.reason or "The agent needs you to sign in.",
+        agent=AgentInfo(client=body.client, session=name),
+    )
+
+    async def go() -> str:
+        try:
+            outcome = await handoff.run(
+                signed=signed,
+                stream_private=stream_private,
+                channel=channel,
+                devices=broker.devices,
+                screen=handoff.PageScreen(page),
+                may_approve=broker.policy.may_approve,
+                audit=broker.audit,
+            )
+            if outcome in ("denied", "timeout", "rejected"):
+                _handoff_quiet[origin] = time.time() + HANDOFF_COOLDOWN_S
+            return outcome
+        except Exception as e:  # the relay went away, the page closed: end quietly
+            broker.audit.append("handoff.failed", request_id=signed.request.id, error=type(e).__name__)
+            return "failed"
+
+    handoffs[name] = asyncio.create_task(go())
+    return {
+        "ok": True,
+        "message": (
+            f"Sent '{name}' at {body.url} to the user's approver app. They approve there, then sign in by "
+            "hand on their phone. When they say they are done, call complete_sign_in. Never ask for their password."
+        ),
+    }
+
+
+def _handoff_live(name: str) -> bool:
+    task = handoffs.get(name)
+    return task is not None and not task.done()
 
 
 class BrowseIn(BaseModel):
@@ -334,8 +424,8 @@ async def list_sessions():
 @app.post("/sessions/{name}/sign-in")
 async def sign_in(name: str, body: SignInIn):
     name = _check_name(name)
-    if why := _windows_unavailable():
-        return {"ok": False, "message": f"{why} Tell the user; do not retry."}
+    if _windows_unavailable():
+        return await _start_handoff(name, body)
     ctx = await _ctx_for(name, headless=False)
     page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
     await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
@@ -354,6 +444,8 @@ async def sign_in(name: str, body: SignInIn):
 @app.post("/sessions/{name}/complete")
 async def complete(name: str):
     name = _check_name(name)
+    if _handoff_live(name):
+        handoffs.pop(name).cancel()  # whatever was signed in so far is what counts
     if name not in live and system_ctx is None:
         raise HTTPException(400, "no browser is open for this session; call sign_in first")
     ctx = live.get(name) or system_ctx
@@ -379,6 +471,9 @@ async def complete(name: str):
 @app.post("/sessions/{name}/browse")
 async def browse(name: str, body: BrowseIn):
     name = _check_name(name)
+    if _handoff_live(name):
+        # The user is typing into this page on their phone. The agent reads it afterwards, not during.
+        return {"ok": False, "message": f"The user is signing in to '{name}' on their approver app. Wait, then call complete_sign_in."}
     meta = _meta()
     url = body.url or (meta.get(name) or {}).get("url")
     if not url:
@@ -410,6 +505,8 @@ async def browse(name: str, body: BrowseIn):
 @app.delete("/sessions/{name}")
 async def revoke(name: str):
     name = _check_name(name)
+    if _handoff_live(name):
+        handoffs.pop(name).cancel()
     await _close(name)
     data = _meta()
     data.pop(name, None)
@@ -460,6 +557,8 @@ async def login(name: str, body: LoginIn):
     from agent_auth.vault.base import Account
 
     name = _check_name(name)
+    if _handoff_live(name):
+        return {"status": "needs_human", "detail": f"The user is signing in to '{name}' on their approver app. Wait for them."}
     try:
         origin = origin_of(body.url)
     except ValueError as e:
@@ -494,9 +593,12 @@ async def login(name: str, body: LoginIn):
         # so the next `browse` without a URL does not walk back into the wall.
         _touch(name, page.url)
     result = outcome.as_dict()
-    if outcome.status == "needs_human" and (why := _windows_unavailable()):
-        # The usual next step, sign_in, would open a window nobody can see.
-        result["detail"] = f"{result.get('detail') or ''} {why} Tell the user; do not call sign_in.".strip()
+    if outcome.status == "needs_human" and _windows_unavailable():
+        # sign_in will not open a window here; it sends the page to the approver app.
+        result["detail"] = (
+            f"{result.get('detail') or ''} Call sign_in: the page will open on the user's approver app, "
+            "where they can sign in by hand."
+        ).strip()
     return result
 
 

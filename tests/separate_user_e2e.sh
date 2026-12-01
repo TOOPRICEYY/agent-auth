@@ -47,7 +47,9 @@ as_agent "$B status" >/dev/null || fail "status did not start the daemon"
 code=$(as_agent "curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -X POST -H \"Authorization: Bearer \$(cat /etc/agent-auth/client.token)\" -H 'Content-Type: application/json' -d '{\"url\":\"https://a.example\"}' http://127.0.0.1:19876/sessions/demo/passkey")
 [ "$code" = "401" ] || fail "the agent's token opened an administrator call (got $code)"
 
-# A hand-off window would be invisible in this mode: say so at once, never wait for nobody.
+# A hand-off window would be invisible in this mode. With no approver app to
+# send the page to, say so at once; never wait for nobody.
+rm -f /var/lib/agent-auth/.agent-auth/relay.json
 said=$(as_agent "curl -s --noproxy '*' -m 20 -X POST -H \"Authorization: Bearer \$(cat /etc/agent-auth/client.token)\" -H 'Content-Type: application/json' -d '{\"url\":\"https://a.example\"}' http://127.0.0.1:19876/sessions/demo/sign-in")
 echo "$said" | grep -q '"ok":false' && echo "$said" | grep -q "cannot be shown" || fail "sign-in in separate-user mode did not refuse plainly: $said"
 
