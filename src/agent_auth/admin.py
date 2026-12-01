@@ -56,7 +56,7 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
         uri = offer.to_uri()
         print("Scan this with the agent-auth app (Pair a computer):\n")
         _print_qr(uri)
-        print(f"\n{uri}\n\nWaiting for the phone...")
+        print(f"\n{uri}\n\nWaiting for the phone...", flush=True)  # a pipe would otherwise hold the link back until exit
 
         deadline = time.time() + timeout_s
         auth = {"Authorization": f"Bearer {config['broker_token']}"}

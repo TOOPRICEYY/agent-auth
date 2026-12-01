@@ -28,7 +28,7 @@ as_agent "sudo -n -H -u agentauth $B serve --anything" 2>/dev/null && fail "agen
 
 # The agent's tools start the daemon, and it runs as the service user with
 # its own state directory even if the agent tries to point it elsewhere.
-as_agent "AGENT_AUTH_HOME=/tmp/aa-evil AGENT_AUTH_LOGIN_HEADLESS=0 /opt/agent-auth/bin/python -c 'from agent_auth.ensure import ensure_daemon; ensure_daemon()'"
+as_agent "AGENT_AUTH_HOME=/tmp/aa-evil AGENT_AUTH_LOGIN_HEADLESS=0 /opt/agent-auth/venv/bin/python -c 'from agent_auth.ensure import ensure_daemon; ensure_daemon()'"
 [ "$(ps -o user= -p "$(pgrep -u agentauth -f 'agent-auth serve' | head -1)" | tr -d ' ')" = "agentauth" ] || fail "daemon is not running as the service user"
 # The client, running as the agent, may create that directory for its own log.
 # What matters is that the broker put nothing of its own there.
@@ -44,5 +44,20 @@ mkdir -p /tmp/aa-fake && printf '{"service_user":"root","binary":"/bin/sh","port
 chown -R "$AGENT" /tmp/aa-fake
 as_agent "AGENT_AUTH_SYSTEM_CONFIG=/tmp/aa-fake $B status" 2>/dev/null && fail "an agent-written config was accepted"
 rm -rf /tmp/aa-fake /tmp/aa-evil
+
+# An interpreter the agent can modify must be refused: the broker would run
+# it, and import its standard library, as the service account.
+cleanup
+OWNED=/tmp/aa-owned-python
+rm -rf "$OWNED" && mkdir -p "$OWNED/bin"
+printf '#!/bin/sh\nexec /usr/bin/python3 "$@"\n' > "$OWNED/bin/python3" && chmod +x "$OWNED/bin/python3"
+chown -R "$AGENT" "$OWNED"
+if scripts/install-separate-user.sh --user "$AGENT" --python "$OWNED/bin/python3" >/tmp/aa-install.log 2>&1; then
+  fail "the installer accepted a Python the agent can modify"
+fi
+grep -q "Refusing" /tmp/aa-install.log || fail "the installer failed for another reason: $(tail -1 /tmp/aa-install.log)"
+rm -rf "$OWNED"
+scripts/install-separate-user.sh --user "$AGENT" >/dev/null
+as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after reinstall"
 
 echo "separate-user mode: all checks passed"

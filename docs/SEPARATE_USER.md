@@ -49,6 +49,24 @@ sudo scripts/install-separate-user.sh --migrate    # also copy your existing ~/.
 
 Point the agent's MCP configuration at `/opt/agent-auth/bin/agent-auth`.
 
+### The Python it runs on
+
+A virtual environment does not contain Python. It points at an interpreter
+and standard library somewhere else, and the broker imports from there. A
+Python from Homebrew, pyenv, conda or uv's default location belongs to *you*,
+so an agent running as you could edit a standard-library file and have its
+code run as the service account. The installer therefore accepts an
+interpreter only if you can change nothing in it or above it, and `doctor`
+checks the same thing afterwards. In order, it tries the system Python, a
+python.org install (root-owned under `/Library/Frameworks` on macOS), and
+then, if `uv` is present, downloads a standalone Python into the root-owned
+`/opt/agent-auth/python`. On a Mac with only Homebrew's Python, install
+Python from python.org first, or let it use `uv`.
+
+Run the installer from a copy of this repository you trust. It runs as root,
+so installing from a checkout an agent has already been able to edit gives
+the agent root for the length of the install.
+
 `--migrate` copies files that were writable by you until now. If an agent with
 a shell has already run as you, look at `devices` afterwards for approvers you
 do not recognise, or start clean and pair again.

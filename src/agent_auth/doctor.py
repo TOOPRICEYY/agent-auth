@@ -24,14 +24,18 @@ def _can_read(path: Path) -> bool:
         return False
 
 
-def _writable_part(path: Path) -> Path | None:
-    """The first of `path` or its parents that the current user could change."""
-    for p in (path, *path.parents):
-        try:
-            if os.access(p, os.W_OK):
-                return p
-        except OSError:
-            continue
+def _first_writable(root: Path) -> Path | None:
+    """The first thing at, above or inside `root` that the current user could change."""
+    root = Path(os.path.realpath(root))
+    for p in (root, *root.parents):
+        if os.access(p, os.W_OK):
+            return p
+    if root.is_dir():
+        for base, _dirs, files in os.walk(root):
+            for name in ("", *files):
+                path = os.path.join(base, name) if name else base
+                if not os.path.islink(path) and os.access(path, os.W_OK):
+                    return Path(path)
     return None
 
 
@@ -78,14 +82,25 @@ def run() -> int:
     if not binary.exists():
         problems.append(f"{binary} is missing")
     else:
-        # The code that runs as the broker: the launcher, and the environment it lives in.
-        for target in {binary, binary.resolve(), binary.resolve().parent.parent}:
-            where = _writable_part(target)
-            if where is not None:
-                problems.append(f"you can change {where}, which is part of the broker's program; an agent could replace it")
-                break
+        # Everything the broker executes: its launcher, its environment, and
+        # the interpreter and standard library that environment points at.
+        # The last is the easy one to miss: a Homebrew or pyenv Python belongs
+        # to you, so the agent could edit a standard-library module in it.
+        roots = [binary, binary.resolve(), binary.resolve().parent.parent]
+        try:
+            base = subprocess.run(
+                [str(binary.resolve().parent / "python"), "-c", "import sys; print(sys.base_prefix)"],
+                capture_output=True, text=True, timeout=15, env={},
+            ).stdout.strip()
+            if base:
+                roots.append(Path(base))
+        except (OSError, subprocess.SubprocessError):
+            problems.append("could not ask the broker's Python where its standard library is")
+        where = next((w for w in (_first_writable(r) for r in roots) if w), None)
+        if where is not None:
+            problems.append(f"you can change {where}, which the broker runs; an agent could replace it")
         else:
-            notes.append(f"{binary} and its directories cannot be changed by you")
+            notes.append("the broker's program, its Python and its libraries cannot be changed by you")
 
     try:
         if _sudo("true").returncode == 0:
