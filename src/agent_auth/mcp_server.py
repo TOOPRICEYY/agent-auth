@@ -54,6 +54,78 @@ def complete_sign_in(name: str) -> str:
 
 
 @mcp.tool()
+def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -> str:
+    """Sign the user's own Chrome in to a site open in one of its tabs. Try this first.
+
+    For when you are driving the user's everyday Chrome and reach a sign-in
+    page. The user approves on their phone (it shows that you asked, and
+    `reason`: one plain sentence saying why). agent-auth then signs in inside
+    its own browser and hands the signed-in session to Chrome, and the tab
+    moves on, signed in. No password is put into the page. You get back how
+    it ended, nothing else. It can take a minute or two.
+
+    `url` is the sign-in page's address. You do not choose a tab: a tab on
+    that site is used (the one in front if it is, else the one used last); it
+    need not be in front. If no tab is open on the site, the answer is
+    wrong_tab: open it first.
+    `account` is needed only when several are stored for the site.
+
+    If the answer is not_accepted or failed (some sites tie a session to the
+    browser that made it), use fill_in_my_browser instead.
+    If the answer is denied, off or refused, do not retry: tell the user.
+    """
+    try:
+        r = http.post("/browser/agent-session", json={"url": url, "account": account, "reason": reason}, timeout=380.0)
+        r.raise_for_status()
+        d = r.json()
+        return f"{d['status']}: {d.get('detail', '')}".strip()
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+    except httpx.HTTPError:
+        return "Error: the agent-auth daemon did not answer"
+
+
+@mcp.tool()
+def fill_in_my_browser(url: str, fill: str = "password", account: str | None = None, reason: str = "") -> str:
+    """Ask for a login to be filled into the user's own Chrome, in a tab on that site.
+
+    Prefer sign_in_my_browser, which puts no password into the page; use this
+    when that answers not_accepted or failed, or for a code on a later page.
+
+    For when you are driving the user's everyday Chrome and reach a sign-in
+    page. The user approves on their phone, which shows that you (the agent)
+    asked, and `reason`: one plain sentence saying why. Nothing is returned to
+    you but how it ended.
+
+    `url` is the page's address; only its site (scheme, host, port) is used.
+    You do not choose a tab: a tab on that site is filled (the one in front
+    if it is, else the one used last); it need not be in front.
+    `fill` is "password" (username and password, and the form is submitted),
+    "code" (authenticator code), "phone_code" (a code the user types on
+    their phone) or "passkey" (the agent's own passkey for the site: the
+    extension presses the page's passkey button and answers the page's
+    passkey question; no secret enters the page). Ask for the code only once
+    the page asks for it.
+    `account` is needed only when several are stored for the site.
+
+    If the answer is denied, off or refused, do not retry: tell the user.
+    """
+    try:
+        r = http.post(
+            "/browser/agent-fill",
+            json={"url": url, "fill": fill, "account": account, "reason": reason},
+            timeout=200.0,
+        )
+        r.raise_for_status()
+        d = r.json()
+        return f"{d['status']}: {d.get('detail', '')}".strip()
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+    except httpx.HTTPError:
+        return "Error: the agent-auth daemon did not answer"
+
+
+@mcp.tool()
 def browse(name: str, url: str | None = None) -> str:
     """Read a page using a named session. Omit url to reuse the sign_in url.
 

@@ -9,7 +9,7 @@ import { useTheme } from "@/ui/theme";
 export default function InboxScreen() {
   const theme = useTheme();
   const [pairings, setPairings] = useState<Pairing[] | undefined>(undefined);
-  const [inbox, setInbox] = useState<Inbox>({ requests: [], transfers: [], handoffs: [], dropped: 0, unreachable: 0 });
+  const [inbox, setInbox] = useState<Inbox>({ requests: [], transfers: [], fills: [], sessions: [], handoffs: [], dropped: 0, unreachable: 0 });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -80,6 +80,26 @@ export default function InboxScreen() {
           </Pressable>
         </Link>
       ))}
+      {inbox.fills.map(({ signed }) => (
+        <Link key={signed.request.id} href={{ pathname: "/fill/[id]", params: { id: signed.request.id } }} asChild>
+          <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.card, borderColor: theme.accent }])}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>Fill in Chrome: {signed.request.origin}</Text>
+            <Text style={{ color: theme.muted }}>
+              {signed.request.account} · Chrome shows {signed.request.browser.code}
+            </Text>
+          </Pressable>
+        </Link>
+      ))}
+      {inbox.sessions.map(({ signed }) => (
+        <Link key={signed.request.id} href={{ pathname: "/session/[id]", params: { id: signed.request.id } }} asChild>
+          <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.card, borderColor: theme.accent }])}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>Sign in your Chrome: {signed.request.origin}</Text>
+            <Text style={{ color: theme.muted }}>
+              {signed.request.account} · session hand-over · Chrome shows {signed.request.browser.code}
+            </Text>
+          </Pressable>
+        </Link>
+      ))}
       <FlatList
         data={inbox.requests}
         keyExtractor={(item) => item.signed.request.id}
@@ -97,8 +117,18 @@ export default function InboxScreen() {
           </Link>
         )}
       />
+      <View style={styles.computers}>
+        {pairings.map((p) => (
+          <Link key={p.brokerId} href={{ pathname: "/computer/[brokerId]", params: { brokerId: p.brokerId } }} asChild>
+            <Pressable style={StyleSheet.flatten([styles.computer, { backgroundColor: theme.card, borderColor: theme.border }])}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>{p.computerName || p.brokerId}</Text>
+              <Text style={{ color: theme.muted }}>Status, history, accounts, sites, devices, lock ›</Text>
+            </Pressable>
+          </Link>
+        ))}
+      </View>
       <Link href="/settings" style={[styles.footerLink, { color: theme.accent }]}>
-        Paired with {pairings.length} computer{pairings.length === 1 ? "" : "s"} · Settings
+        Settings
       </Link>
     </View>
   );
@@ -116,5 +146,7 @@ const styles = StyleSheet.create({
   cardTitle: { fontSize: 17, fontWeight: "600" },
   transfer: { marginHorizontal: 16, marginTop: 16 },
   banner: { padding: 12, fontSize: 14 },
+  computers: { paddingHorizontal: 16, gap: 8 },
+  computer: { padding: 14, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 2 },
   footerLink: { textAlign: "center", padding: 16, fontSize: 14 },
 });

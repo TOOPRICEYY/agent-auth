@@ -106,3 +106,42 @@ def otp_info(request_id: str) -> bytes:
 def item_info(origin: str, account: str, item: str) -> bytes:
     """AAD for the item ciphertext itself, so items cannot be swapped between accounts."""
     return canonical_bytes({"purpose": "agent-auth/vault-item/v1", "origin": origin, "account": account, "item": item})
+
+
+def fill_key_info(request_id: str, item: str) -> bytes:
+    """Context for an item key the phone seals to the Chrome extension."""
+    return canonical_bytes({"purpose": "agent-auth/fill-key/v1", "request_id": request_id, "item": item})
+
+
+def fill_otp_info(request_id: str) -> bytes:
+    return canonical_bytes({"purpose": "agent-auth/fill-otp/v1", "request_id": request_id})
+
+
+def session_info(request_id: str, origin: str) -> bytes:
+    """Context for a signed-in session on its way from the broker to the Chrome extension."""
+    return canonical_bytes({"purpose": "agent-auth/session/v1", "request_id": request_id, "origin": origin})
+
+
+def seal_from(sender: ec.EllipticCurvePrivateKey, recipient_pub: str, plaintext: bytes, info: bytes) -> SealedBox:
+    """Seal with a sender key the recipient already knows of, instead of a throwaway one.
+
+    An ordinary box says nothing about who made it: anyone can seal to a
+    public key. Here the recipient was told the sender's public key through a
+    channel it trusts, and accepts only a box whose `epk` is that key. Only
+    the holder of the matching private key could have made one that opens.
+    The sender key must be used for one box and then discarded.
+    """
+    return _seal(recipient_pub, plaintext, info, sender, os.urandom(12))
+def admin_call_info(call_id: str) -> bytes:
+    """Context for an admin call's {op, args}, sealed to the broker's transport key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-call/v1", "call_id": call_id})
+
+
+def admin_result_info(call_id: str) -> bytes:
+    """Context for an admin result, sealed to the call's reply key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-result/v1", "call_id": call_id})
+
+
+def admin_secret_info(call_id: str, field: str) -> bytes:
+    """Context for a secret an admin call carries in (vault.put, vault.import), sealed to the transport key."""
+    return canonical_bytes({"purpose": "agent-auth/admin-secret/v1", "call_id": call_id, "field": field})

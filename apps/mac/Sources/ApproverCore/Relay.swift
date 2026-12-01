@@ -34,12 +34,19 @@ public struct RelayClient: Sendable {
         session = URLSession(configuration: config)
     }
 
-    private func call(_ method: String, _ path: String, body: JSON? = nil) async throws -> Data {
+    private func call(_ method: String, _ path: String, body: JSON? = nil, query: [URLQueryItem] = [], timeout: TimeInterval? = nil)
+        async throws -> Data
+    {
         var url = base
         for part in ["v1", "mailboxes", mailbox] + path.split(separator: "/").map(String.init) {
             url.appendPathComponent(part)
         }
+        if !query.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            parts.queryItems = query
+            url = parts.url ?? url
+        }
         var request = URLRequest(url: url)
+        if let timeout { request.timeoutInterval = timeout }
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
@@ -75,5 +82,25 @@ public struct RelayClient: Sendable {
             throw Failure(status: 0)
         }
         _ = try await call("POST", "requests/\(requestID)/decision", body: .object(["envelope": signed]))
+    }
+
+    /// One admin call through the mailbox (protocol/ADMIN.md, "Relay transport"):
+    /// leave it for the broker, then wait for its answer, which is handed out once.
+    public func adminCall(_ envelope: JSON, callID: String, waitSeconds: Int) async throws -> JSON {
+        guard callID.range(of: "^[A-Za-z0-9_-]{16,64}$", options: .regularExpression) != nil else {
+            throw Failure(status: 0)
+        }
+        _ = try await call("POST", "admin", body: .object(["envelope": envelope]))
+        let deadline = Date().addingTimeInterval(TimeInterval(waitSeconds))
+        while Date() < deadline {
+            let data = try await call(
+                "GET", "admin/\(callID)/result", query: [URLQueryItem(name: "wait", value: "25")], timeout: 35)
+            if data.isEmpty { continue }  // 204: not answered yet
+            guard data.count <= 8 * 1024 * 1024, let body = try? JSON.parse(data), let answer = body["envelope"] else {
+                throw Failure(status: 502)
+            }
+            return answer
+        }
+        throw Failure(status: 0)
     }
 }

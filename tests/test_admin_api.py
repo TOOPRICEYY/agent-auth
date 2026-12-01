@@ -1,0 +1,302 @@
+"""The admin API: who may see and change the broker from an approver app."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import time
+
+import httpx
+import pytest
+
+from agent_auth import sealed
+from agent_auth.admin_api import AdminError, admin_for
+from agent_auth.admin_api.core import MAX_SKEW_S
+from agent_auth.admin_api.models import AdminCall, SignedAdminCall, SignedAdminResult, signable
+from agent_auth.approvals import signing
+from agent_auth.approvals.canonical import canonical_bytes
+from agent_auth.approvals.models import AgentInfo, Method, SealedText, SignedDecision
+from agent_auth.approvals.service import ApprovalDenied
+from agent_auth.state import load_broker
+from conftest import Phone, add_approver
+
+
+class App:
+    """Stands in for an approver app's admin client."""
+
+    def __init__(self, phone: Phone, broker_id: str):
+        self.phone = phone
+        self.broker_id = broker_id
+        self.transport_key: str | None = None
+        self.session: str | None = None
+        self.read_key = signing.generate_private_key()
+
+    def call(self, op: str, args: dict | None = None, *, session: bool = False, clear: bool = False, **over) -> SignedAdminCall:
+        now = int(time.time())
+        cid = secrets.token_urlsafe(16)
+        reply = self.read_key if session else signing.generate_private_key()
+        fields = dict(
+            id=cid,
+            broker_id=self.broker_id,
+            device_id=self.phone.device_id,
+            issued_at=now,
+            expires_at=now + 60,
+            reply_key=signing.public_key_b64u(reply),
+            session=self.session if session else None,
+        )
+        if clear:
+            fields.update(op=op, args=args or {})
+        else:
+            box = sealed.seal(self.transport_key, canonical_bytes({"op": op, "args": args or {}}), sealed.admin_call_info(cid))
+            fields["payload"] = SealedText(epk=box.epk, ct=box.ct)
+        fields.update(over)
+        call = AdminCall(**fields)
+        signer = self.read_key if session else self.phone.key
+        self._reply = reply
+        return SignedAdminCall(call=call, sig=signing.sign(signer, signable(call)))
+
+    def read(self, result: dict, broker_pub: str) -> dict:
+        signed = SignedAdminResult.model_validate(result)
+        assert signing.verify(broker_pub, signable(signed.result), signed.sig)
+        plain = sealed.open_box(self._reply, sealed.SealedBox(epk=signed.result.box.epk, ct=signed.result.box.ct), sealed.admin_result_info(signed.result.call_id))
+        return json.loads(plain)
+
+    def open_session(self, api) -> dict:
+        out = self.read(api.dispatch(self.call("session.open", {"read_key": signing.public_key_b64u(self.read_key)}, clear=True).model_dump(mode="json"), "relay"), signing.public_key_b64u(api.broker.key))
+        assert out["ok"], out
+        self.transport_key = out["data"]["transport_key"]
+        self.session = out["data"]["session"]
+        return out
+
+
+@pytest.fixture
+def rig(tmp_path, phone):
+    broker = load_broker(tmp_path)
+    broker.devices.add(phone.device_id, phone.name, phone.public_key, phone.enc_public_key)
+    api = admin_for(broker)
+    app = App(phone, broker.broker_id)
+    return broker, api, app
+
+
+def run(api, app, signed) -> dict:
+    return app.read(api.dispatch(signed.model_dump(mode="json"), "relay"), signing.public_key_b64u(api.broker.key))
+
+
+def test_session_then_reads(rig):
+    broker, api, app = rig
+    opened = app.open_session(api)
+    assert opened["data"]["broker_id"] == broker.broker_id
+    out = run(api, app, app.call("devices.list", session=True))
+    assert out["ok"] and out["data"]["devices"][0]["is_you"]
+    status = run(api, app, app.call("status.get", session=True))
+    assert status["data"]["lockout"]["locked"] is False
+    assert "security.lockout" in status["data"]["ops"]
+
+
+def test_session_cannot_write(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    out = run(api, app, app.call("security.lockout", {"hours": 1}, session=True))
+    assert out == {"ok": False, "error": {"code": "needs_presence", "message": out["error"]["message"]}}
+    assert not broker.lockout.locked()
+
+
+def test_only_session_open_may_be_clear(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    out = run(api, app, app.call("devices.list", clear=True))
+    assert out["error"]["code"] == "must_seal"
+
+
+def test_replay_refused(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    signed = app.call("devices.list", session=True)
+    assert run(api, app, signed)["ok"]
+    assert run(api, app, signed)["error"]["code"] == "replay"
+
+
+def test_the_same_call_arriving_twice_at_once_runs_once(rig):
+    """The loopback route and the relay consumer run calls in worker threads; a copy racing the original is still a replay."""
+    import threading
+
+    broker, api, app = rig
+    ids = [secrets.token_urlsafe(8) for _ in range(25)]
+    for _ in range(5):
+        start, admitted = threading.Barrier(8), []
+
+        def admit(call_id):
+            start.wait()
+            try:
+                api._use_nonce(call_id, int(time.time()) + 60)
+                admitted.append(call_id)
+            except AdminError:
+                pass
+
+        same = ids.pop()
+        threads = [threading.Thread(target=admit, args=(same,)) for _ in range(4)]
+        threads += [threading.Thread(target=admit, args=(ids.pop(),)) for _ in range(4)]  # distinct calls at the same moment
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert admitted.count(same) == 1 and len(admitted) == 5
+    # Every admitted call is still remembered: no write lost another's record.
+    for call_id in json.loads((broker.home / "admin_seen.json").read_text()):
+        with pytest.raises(AdminError):
+            api._use_nonce(call_id, int(time.time()) + 60)
+
+
+def test_stale_and_wrong_broker(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    old = int(time.time()) - MAX_SKEW_S - 10
+    assert run(api, app, app.call("devices.list", session=True, issued_at=old, expires_at=old + 60))["error"]["code"] == "expired"
+    assert run(api, app, app.call("devices.list", session=True, broker_id="brk_other"))["error"]["code"] == "wrong_broker"
+
+
+def test_forged_signature_and_unknown_device(rig, tmp_path):
+    broker, api, app = rig
+    app.open_session(api)
+    signed = app.call("security.lockout", {"hours": 1})
+    forged = SignedAdminCall(call=signed.call, sig=signing.sign(signing.generate_private_key(), signable(signed.call)))
+    assert run(api, app, forged)["error"]["code"] == "bad_signature"
+    stranger = App(Phone("dev_stranger"), broker.broker_id)
+    stranger.transport_key = app.transport_key
+    assert run(api, stranger, stranger.call("devices.list"))["error"]["code"] == "unknown_device"
+    assert not broker.lockout.locked()
+
+
+def test_session_ends_when_device_unpaired(rig):
+    broker, api, app = rig
+    other = Phone("dev_other", "Other")
+    add_approver(broker.devices, app.phone, other)
+    app.open_session(api)
+    oapp = App(other, broker.broker_id)
+    oapp.open_session(api)
+    assert run(api, app, app.call("devices.unpair", {"device_id": "dev_other"}))["ok"]
+    assert run(api, oapp, oapp.call("devices.list", session=True))["error"]["code"] == "unknown_device"
+
+
+def test_cannot_unpair_last_key_holder(rig):
+    """A device paired after an item was saved has an encryption key but not that item's key."""
+    from agent_auth.vault.base import PasswordLogin, Secret
+
+    broker, api, app = rig
+    broker.vault.set_password("https://github.com", "work", PasswordLogin("me", Secret("pw")))
+    late = Phone("dev_late", "Late phone")
+    add_approver(broker.devices, app.phone, late)
+    app.open_session(api)
+    out = run(api, app, app.call("devices.unpair", {"device_id": app.phone.device_id}))
+    assert out["error"]["code"] == "last_key_holder"
+    assert "github.com" in out["error"]["message"]
+    assert broker.devices.get(app.phone.device_id) is not None
+    # The late phone holds nothing only it can open, so it may go.
+    assert run(api, app, app.call("devices.unpair", {"device_id": "dev_late"}))["ok"]
+
+
+def test_lockout_wins_over_a_waiting_approval(rig, phone):
+    broker, api, app = rig
+    signed = broker.approvals.build_request(
+        origin="https://github.com", account="me", methods=[Method.PASSWORD], agent=AgentInfo(client="t", session="s")
+    )
+    app.open_session(api)
+    assert run(api, app, app.call("security.lockout", {"hours": 1}))["ok"]
+    with pytest.raises(ApprovalDenied):
+        broker.approvals.accept(signed, phone.decide(signed))
+
+
+def test_rename(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    assert run(api, app, app.call("devices.rename", {"device_id": app.phone.device_id, "name": "Gabriel's iPhone"}))["ok"]
+    renamed = broker.devices.get(app.phone.device_id)
+    assert renamed.label == "Gabriel's iPhone" and renamed.name == app.phone.name  # the signed name is untouched
+
+
+def test_renaming_an_endorsed_device_keeps_it_trusted(rig):
+    broker, api, app = rig
+    other = Phone("dev_other", "Other")
+    add_approver(broker.devices, app.phone, other)
+    app.open_session(api)
+    assert run(api, app, app.call("devices.rename", {"device_id": "dev_other", "name": "Spare phone"}))["ok"]
+    assert broker.devices.get("dev_other") is not None
+
+
+def test_pending_device_is_listed_but_cannot_call(rig):
+    broker, api, app = rig
+    waiting = Phone("dev_waiting", "Unconfirmed")
+    broker.devices.add(waiting.device_id, waiting.name, waiting.public_key, waiting.enc_public_key)
+    app.open_session(api)
+    rows = run(api, app, app.call("devices.list", session=True))["data"]["devices"]
+    assert {r["device_id"]: r["pending"] for r in rows} == {app.phone.device_id: False, "dev_waiting": True}
+    wapp = App(waiting, broker.broker_id)
+    wapp.transport_key = app.transport_key
+    assert run(api, wapp, wapp.call("devices.list"))["error"]["code"] == "unknown_device"
+
+
+async def test_lockout_refuses_sign_ins(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    out = run(api, app, app.call("security.lockout", {"hours": 2}))
+    assert out["ok"] and out["data"]["lockout"]["locked"]
+    with pytest.raises(ApprovalDenied):
+        await broker.approvals.request(
+            origin="https://github.com", account="me", methods=[Method.PASSWORD], agent=AgentInfo(client="t", session="s")
+        )
+    assert broker.approvals.find_grant("https://github.com", "me", Method.PASSWORD) is None
+    assert run(api, app, app.call("security.unlock"))["ok"]
+    assert not broker.lockout.locked()
+
+
+def test_audit_page_and_verify(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    run(api, app, app.call("devices.rename", {"device_id": app.phone.device_id, "name": "x"}))
+    page = run(api, app, app.call("audit.page", {"limit": 2}, session=True))["data"]
+    assert page["entries"][0]["event"] == "admin.devices.rename"
+    assert all("prev" not in e for e in page["entries"])
+    v = run(api, app, app.call("audit.verify", session=True))["data"]
+    assert v["intact"] and v["head"] == page["entries"][0]["hash"]
+
+
+def test_admin_call_is_not_a_decision(rig):
+    """Same device key signs both; neither parses as the other."""
+    broker, api, app = rig
+    app.open_session(api)
+    signed = app.call("devices.list", session=True).model_dump(mode="json")
+    with pytest.raises(Exception):
+        SignedDecision.model_validate({"decision": signed["call"], "sig": signed["sig"]})
+    with pytest.raises(AdminError):
+        api.dispatch({"decision": {"v": 1}, "sig": "x"}, "relay")
+
+
+relay_app = pytest.importorskip("agent_auth_relay.app")
+
+
+async def test_over_relay(rig):
+    from agent_auth.admin_api.relay_transport import serve
+
+    broker, api, app = rig
+    transport = httpx.ASGITransport(app=relay_app.create_app(providers={}))
+    base = "http://relay.test"
+    async with httpx.AsyncClient(transport=transport, base_url=base) as anon:
+        box = (await anon.post("/v1/mailboxes")).json()
+    mb = box["mailbox_id"]
+    dev = httpx.AsyncClient(transport=transport, base_url=base, headers={"Authorization": f"Bearer {box['device_token']}"})
+    brk = httpx.AsyncClient(transport=transport, base_url=base, headers={"Authorization": f"Bearer {box['broker_token']}"})
+
+    signed = app.call("session.open", {"read_key": signing.public_key_b64u(app.read_key)}, clear=True)
+    r = await dev.post(f"/v1/mailboxes/{mb}/admin", json={"envelope": signed.model_dump(mode="json")})
+    assert r.status_code == 202
+    # The same call id cannot be queued twice.
+    assert (await dev.post(f"/v1/mailboxes/{mb}/admin", json={"envelope": signed.model_dump(mode="json")})).status_code == 409
+    # The device token cannot take calls; the broker token cannot post them.
+    assert (await dev.get(f"/v1/mailboxes/{mb}/admin")).status_code == 403
+    await serve(api, base, mb, box["broker_token"], client=brk, once=True)
+    r = await dev.get(f"/v1/mailboxes/{mb}/admin/{signed.call.id}/result")
+    assert r.status_code == 200
+    out = app.read(r.json()["envelope"], signing.public_key_b64u(broker.key))
+    assert out["ok"] and out["data"]["session"]
+    # Delivered once.
+    assert (await dev.get(f"/v1/mailboxes/{mb}/admin/{signed.call.id}/result")).status_code == 204

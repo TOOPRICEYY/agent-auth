@@ -60,6 +60,12 @@ export default function ApprovalScreen() {
       if (inbox.transfers.some((t) => t.signed.request.id === id)) {
         return router.replace({ pathname: "/transfer/[id]", params: { id } });
       }
+      if (inbox.fills.some((f) => f.signed.request.id === id)) {
+        return router.replace({ pathname: "/fill/[id]", params: { id } });
+      }
+      if (inbox.sessions.some((f) => f.signed.request.id === id)) {
+        return router.replace({ pathname: "/session/[id]", params: { id } });
+      }
       if (inbox.handoffs.some((h) => h.signed.request.id === id)) {
         return router.replace({ pathname: "/handoff/[id]", params: { id } });
       }

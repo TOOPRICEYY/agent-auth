@@ -98,7 +98,7 @@ final class AppModel: ObservableObject {
 
     /// Runs `work` with the keys unlocked, off the main thread (the system
     /// prompt blocks while it waits for a finger), then drops the authentication.
-    private func withKeys<T: Sendable>(reason: String, _ work: @escaping @Sendable (EnclaveKeys.Unlocked) async throws -> T)
+    func withKeys<T: Sendable>(reason: String, _ work: @escaping @Sendable (EnclaveKeys.Unlocked) async throws -> T)
         async throws -> T
     {
         guard let keys else { throw EnclaveKeys.Problem.missing }

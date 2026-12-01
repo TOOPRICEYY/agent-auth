@@ -168,6 +168,10 @@ is level 2, or level 0.
   origin on its screen and the site id belongs to it, and it builds the
   authenticator data (which names the site) itself. A look-alike page cannot
   get a signature that its target would accept.
+- In your own Chrome (the extension, `fill="passkey"`), a vault-mode passkey's
+  assertion is built by the broker, naming the origin Chrome reports for the
+  tab, and a relying-party id that is not that host or a parent domain of it
+  is refused.
 - A site can still put hostile text in front of the agent through `browse`.
   See prompt injection above.
 
@@ -237,6 +241,24 @@ the passwords and reset the TOTP seeds stored in the vault.
   computer's (see level 1, item 2). Moving the broker key into the OS keystore
   is planned.
 
+### A password manager export
+
+`agent-auth vault import` reads a file that holds your passwords in plain
+text. agent-auth keeps that exposure as short as it can: the file is parsed in
+memory, nothing from it is logged or cached, output and the audit log name
+origins only, password-protected Bitwarden exports are decrypted in memory,
+and in separate-user mode the file is fed on stdin so the broker's account
+never gets read access to it. What it cannot do is protect the file before and
+after: anything that can read your Downloads folder, your cloud folders or
+your backups while it exists can read every password in it. Export, import and
+delete in one sitting, and keep it out of synced folders.
+
+An import never widens what the agent can reach on its own: a bare run is a
+preview, each site must be named (or picked at a prompt), and the import is
+confirmed by typing at the terminal. Imported passkeys are copies of your own,
+so revoking the agent's copy means revoking yours, and the agent's signature
+counter can diverge from your own device's (see the guide).
+
 ### A linked sync peer
 
 Sync moves only ciphertext, over Tailscale, between computers you linked with
@@ -258,6 +280,61 @@ decides what your broker runs, and a tampered broker gets every secret you
 later approve. Pin a reviewed commit with `uvx --from
 git+https://github.com/TOOPRICEYY/agent-auth@<commit-sha>`, and install uv
 yourself.
+
+### Filling into your own Chrome
+
+The companion extension ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)) puts a
+stored login into the browser you use yourself, for sites where you set
+`fill_in_browser = true`. What that changes:
+
+- **For an agent with MCP tools only (level 0): it can ask, and nothing
+  more.** `fill_in_my_browser` names a site; the extension acts only on a
+  tab Chrome says is on that site (in front or not), and only after
+  the phone approves a request that says the agent asked. The answer goes to
+  the extension, and the agent hears how it ended. On by default where
+  `fill_in_browser` is on; `agent_fill = false` per site, the phone's "never
+  for this site", or withholding the extension's site access turns it off.
+- **Session hand-over (`sign_in_my_browser`): a session, never a secret.**
+  The broker signs in inside its own browser after the phone approves and
+  passes that site's cookies to the extension, sealed to its key from a
+  one-time sender key that is inside the approved request (so the extension
+  can tell the session came from the request the phone saw, and nothing else
+  on the computer can substitute a session for an account of its own). The
+  agent driving Chrome gets the signed-in session the approval was for. It
+  never gets the password, the seed or the passkey. Cookies are checked
+  against the approved host again in the extension before they are set.
+  What this trusts beyond a fill: the broker sees the session, as it does for
+  every login in its own browser.
+- **Passkeys in your Chrome (`fill="passkey"`): a signature, never the key.**
+  The broker signs the page's challenge after the phone approves an ordinary
+  passkey request marked as the agent's. Each is its own approval, never
+  covered by an earlier timed grant. The assertion names the origin from
+  Chrome's record of the tab and the site's own relying-party id, so it is
+  good for that site and that challenge only. Anything that can talk to the
+  daemon (the agent included) could take that one assertion instead of the
+  extension; what it gets is the sign-in to the site the phone approved, which
+  is what the approval was for.
+- **For an agent that also drives that Chrome: the password, once you approve a fill.**
+  This is the one place an approval can put a secret where the agent can read
+  it. The agent can read the page it is on, so a password filled at its
+  request is readable to it until the form is sent, which the extension does
+  in the same step. This was chosen knowingly, for machines where nobody is
+  at the keyboard. Where it is not acceptable, set `agent_fill = false`.
+- **For a web page: nothing new to ask with.** Pages cannot message the
+  extension. A secret is filled only into frames of the origin Chrome itself
+  reports for the tab, which is the origin the phone showed and the stored
+  item is bound to. What a page can do is read a field once it is filled on
+  that page, as with any password manager.
+- **For the broker, relay and network: nothing readable.** The phone seals the
+  item keys to a key generated inside the extension and pinned by the phone's
+  camera, and the extension accepts only an answer carrying the phone's MAC.
+- **For an agent with a shell as your OS user (level 1): a new place to look.**
+  The extension's key and the secret it shares with the phone are in your
+  Chrome profile, and the native messaging launcher is a file you own. Such an
+  agent can copy the one and replace the other, and then read what you next
+  approve a fill for. It still cannot obtain anything without an approval.
+  This is point 2 above, applied to your browser. Level 2 does not close it,
+  because Chrome runs as you.
 
 ## What approval does not cover
 

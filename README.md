@@ -152,6 +152,11 @@ uv tool install --with 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/age
    agent-auth vault add https://github.com/login --label work --totp
    ```
 
+   Already have them in a password manager? `agent-auth vault import <export>`
+   previews a Chrome, Firefox, Apple Passwords, 1Password or Bitwarden export
+   and imports only the sites you name; Bitwarden JSON also brings passkeys.
+   See [Import from a password manager](docs/GUIDE.md#import-from-a-password-manager).
+
 5. Ask the agent to `login`. Your phone rings. (The daemon notices the
    pairing by itself; no restart.)
 
@@ -253,6 +258,7 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
 | [docs/SEPARATE_USER.md](docs/SEPARATE_USER.md) | Running the broker as its own OS account, so an agent with a shell cannot tamper with it |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design choices and why, and the real-versus-stub table |
+| [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md) | Filling a stored login into your own Chrome, approved on your phone, whether you click or the agent asks: setup, design, limits |
 | [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md); pairing and approval not yet tried on a device |
 | [protocol/README.md](protocol/README.md) | The signed wire messages and test vectors |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developing, testing, and the rules for security-sensitive changes |
@@ -265,6 +271,7 @@ src/agent_auth/      broker daemon, MCP server and CLI (Python)
   auth/              one module per login method
   approvals/         signed request / decision protocol, devices, key transfer
   vault/ policy/ audit/ sync/
+  chrome_extension/  companion extension for your own Chrome (JavaScript)
 services/relay/      mailbox + push doorbell between broker and phone (Python)
 apps/mobile/         approval app (Expo / React Native)
 apps/mac/            Mac menu-bar approver (Swift, Secure Enclave)

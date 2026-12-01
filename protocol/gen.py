@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from agent_auth import pairing, sealed
 from agent_auth.approvals import signing
@@ -23,10 +24,17 @@ from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_b
 from agent_auth.approvals.models import (
     AgentInfo,
     ApprovalRequest,
+    FillBrowser,
+    FillRequest,
     Method,
     SignedDecision,
+    SignedFillDecision,
+    SignedFillRequest,
     NewDevice,
+    SessionRequest,
     SignedRequest,
+    SignedSessionDecision,
+    SignedSessionRequest,
     SignedTransferDecision,
     SignedTransferRequest,
     TransferItem,
@@ -55,6 +63,9 @@ NEW_DEVICE_RAW, NEW_DEVICE = _fixed(61)  # a second phone's encryption key
 HANDOFF_BROKER_RAW, HANDOFF_BROKER = _fixed(11)  # the computer's one-time hand-off key
 HANDOFF_PHONE_RAW, HANDOFF_PHONE = _fixed(171)  # the phone's one-time hand-off key
 _, EPHEMERAL = _fixed(201)
+BROWSER_RAW, BROWSER = _fixed(31)  # the Chrome extension's encryption key
+BROWSER_PIN = bytes(range(90, 122))
+_, SENDER = _fixed(11)  # the one-time key a session is sealed from
 ITEM_KEY = bytes(range(32, 64))
 ORIGIN = "https://github.com"
 ACCOUNT = "work – “Gabriel”"  # non-ASCII on purpose
@@ -64,8 +75,16 @@ def main() -> None:
     from agent_auth import handoff
 
     for model in (
-        SignedRequest, SignedDecision, SignedTransferRequest, SignedTransferDecision,  # the last includes the endorsement
-        handoff.SignedHandoffRequest, handoff.SignedHandoffDecision,
+        SignedRequest,
+        SignedDecision,
+        SignedTransferRequest,
+        SignedTransferDecision,  # includes the endorsement
+        SignedFillRequest,
+        SignedFillDecision,
+        SignedSessionRequest,
+        SignedSessionDecision,
+        handoff.SignedHandoffRequest,
+        handoff.SignedHandoffDecision,
     ):
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n")
@@ -126,6 +145,76 @@ def main() -> None:
         "kind": "phone",
         "machine_id": "",
     }
+    fill = FillRequest(
+        kind="browser_fill",
+        id="fill_test_0001",
+        broker_id="brk_test",
+        created_at=1_800_000_000,
+        expires_at=1_800_000_120,
+        origin=ORIGIN,
+        account=ACCOUNT,
+        methods=[Method.PASSWORD],
+        browser=FillBrowser(
+            enc_public_key=signing.public_key_b64u(BROWSER), nonce=b64u_encode(bytes(range(16))), code="4831"
+        ),
+        keys=[
+            WrappedKey(item="itm_test", device_id="dev_test", epk=wrapped.epk, ct=wrapped.ct),
+            WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
+        ],
+    )
+    agent_fill = fill.model_copy(
+        update={
+            "id": "fill_test_0002",
+            "asked_by": "agent",
+            "reason": "Signing in to read your invoices.",
+            "tab_title": "Sign in – Example",
+        }
+    ).model_dump(mode="json")
+    fill = fill.model_dump(mode="json")
+    session = SessionRequest(
+        kind="browser_session",
+        id="sess_test_0001",
+        broker_id="brk_test",
+        created_at=1_800_000_000,
+        expires_at=1_800_000_120,
+        origin=ORIGIN,
+        account=ACCOUNT,
+        methods=[Method.PASSWORD, Method.TOTP],
+        browser=FillBrowser(**fill["browser"]),
+        reply_key=signing.public_key_b64u(REPLY),
+        sender_key=signing.public_key_b64u(SENDER),
+        keys=[
+            WrappedKey(item="itm_test", device_id="dev_test", epk=wrapped.epk, ct=wrapped.ct),
+            WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
+        ],
+        asked_by="agent",
+        reason="Signing in to read your invoices.",
+        tab_title="Sign in – Example",
+    ).model_dump(mode="json")
+    session_body = {
+        "v": 1,
+        "origin": ORIGIN,
+        "landed": ORIGIN + "/home",
+        "cookies": [
+            {"name": "sid", "value": "s3ss10n – é", "domain": "github.com", "path": "/", "expires": -1,
+             "httpOnly": True, "secure": True, "sameSite": "Lax"},
+            {"name": "org", "value": "1", "domain": ".github.com", "path": "/", "expires": 1900000000,
+             "httpOnly": False, "secure": True, "sameSite": "None"},
+        ],
+    }
+    session_box = sealed._seal(
+        session["browser"]["enc_public_key"],
+        json.dumps(session_body, separators=(",", ":"), ensure_ascii=False).encode(),
+        sealed.session_info(session["id"], ORIGIN),
+        SENDER,
+        bytes(range(40, 52)),
+    )
+    login = {"username": "gabriel", "password": "hunter2 – “quoted” 日本"}
+    item_nonce = bytes(range(100, 112))
+    item_ct = item_nonce + AESGCM(ITEM_KEY).encrypt(
+        item_nonce, json.dumps(login).encode(), sealed.item_info(ORIGIN, ACCOUNT, "itm_test")
+    )
+    browser_card = {"v": 1, "name": "Chrome", "enc_public_key": fill["browser"]["enc_public_key"], "pin": b64u_encode(BROWSER_PIN)}
     vector = {
         "note": "Every key in this file is a fixed, public test value. Never use them for anything.",
         "broker_public_key": signing.public_key_b64u(TEST_KEY),
@@ -141,6 +230,23 @@ def main() -> None:
             "sig": signing.sign(TEST_KEY, transfer),
             "new_device_secret": b64u_encode(NEW_DEVICE_RAW),
             "new_device_card": "agentauth://device#" + b64u_encode(json.dumps(card, separators=(",", ":")).encode()),
+        },
+        "fill": {
+            "request": fill,
+            "sig": signing.sign(TEST_KEY, fill),
+            "browser_secret": b64u_encode(BROWSER_RAW),
+            "browser_card": "agentauth://browser#"
+            + b64u_encode(json.dumps(browser_card, separators=(",", ":"), ensure_ascii=False).encode()),
+            "items": [{"item": "itm_test", "kind": "password", "ct": b64u_encode(item_ct)}],
+            "login": login,
+            "agent_request": agent_fill,
+            "agent_sig": signing.sign(TEST_KEY, agent_fill),
+        },
+        "session": {
+            "request": session,
+            "sig": signing.sign(TEST_KEY, session),
+            "box": session_box.model_dump(),
+            "body": session_body,
         },
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
         "handoff": _handoff_vector(),
@@ -252,5 +358,42 @@ def _webauthn_vectors() -> dict:
     }
 
 
+def admin_vectors() -> None:
+    """broker-admin-v1.json: an admin result the app must open, and ones it must refuse (protocol/ADMIN.md)."""
+    from agent_auth.admin_api.models import AdminResult, SignedAdminResult, signable
+    from agent_auth.approvals.models import SealedText
+
+    transport_raw, transport = _fixed(11)
+    reply_raw, _ = _fixed(171)
+    reply_pub = signing.public_key_b64u(_fixed(171)[1])
+    call_id = "AAAAAAAAAAAAAAAAAAAAAAAA"
+    body = {"ok": True, "data": {"devices": [{"device_id": "dev_test", "name": ACCOUNT, "kind": "phone"}]}}
+
+    def result(cid: str, *, key=TEST_KEY, broker_id: str = "brk_test") -> dict:
+        _, esk = _fixed(211)
+        box = sealed._seal(reply_pub, canonical_bytes(body), sealed.admin_result_info(cid), esk, bytes(range(12)))
+        r = AdminResult(call_id=cid, broker_id=broker_id, issued_at=1_800_000_000, box=SealedText(epk=box.epk, ct=box.ct))
+        return SignedAdminResult(result=r, sig=signing.sign(key, signable(r))).model_dump(mode="json")
+
+    vector = {
+        "note": "Fixed, public test keys. Never use them for anything else.",
+        "broker_id": "brk_test",
+        "broker_public_key": signing.public_key_b64u(TEST_KEY),
+        "transport_secret": b64u_encode(transport_raw),
+        "transport_public_key": signing.public_key_b64u(transport),
+        "reply_secret": b64u_encode(reply_raw),
+        "call_id": call_id,
+        "body": body,
+        "result": result(call_id),
+        "refuse": {
+            "other_call": result("BBBBBBBBBBBBBBBBBBBBBBBB"),
+            "other_broker": result(call_id, broker_id="brk_other"),
+            "not_broker_signed": result(call_id, key=_fixed(221)[1]),
+        },
+    }
+    (HERE / "testvectors" / "broker-admin-v1.json").write_text(json.dumps(vector, indent=2, ensure_ascii=False) + "\n")
+
+
 if __name__ == "__main__":
     main()
+    admin_vectors()

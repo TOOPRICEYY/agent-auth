@@ -2,6 +2,8 @@ import { Link, router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import { type PinnedBrowser, forgetBrowser, loadBrowsers } from "@/storage/browserStore";
+import { AdminClient } from "@/admin/client";
 import type { StoredPasskey } from "@/passkeys/ceremony";
 import { forgetPasskey, listPasskeys } from "@/passkeys/enclave";
 import { deviceCard, destroyIdentity, loadIdentity } from "@/storage/identity";
@@ -13,12 +15,14 @@ import { useTheme } from "@/ui/theme";
 export default function SettingsScreen() {
   const theme = useTheme();
   const [pairings, setPairings] = useState<Pairing[]>([]);
+  const [browsers, setBrowsers] = useState<PinnedBrowser[]>([]);
   const [me, setMe] = useState<{ name: string; deviceId: string; code: string } | null>(null);
   const [showCode, setShowCode] = useState(false);
   const [passkeys, setPasskeys] = useState<StoredPasskey[]>([]);
 
   const load = useCallback(async () => {
     setPairings(await loadPairings());
+    setBrowsers(await loadBrowsers());
     setPasskeys(await listPasskeys());
     const identity = await loadIdentity();
     setMe(
@@ -44,7 +48,26 @@ export default function SettingsScreen() {
           text: "Unpair",
           style: "destructive",
           onPress: async () => {
+            AdminClient.forget(pairing.brokerId);
             await removePairing(pairing.brokerId);
+            await load();
+          },
+        },
+      ],
+    );
+  }
+
+  function unlink(browser: PinnedBrowser) {
+    Alert.alert(
+      `Unlink “${browser.name}”?`,
+      "This phone will stop releasing logins to it. To link it again, scan its code.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Unlink",
+          style: "destructive",
+          onPress: async () => {
+            await forgetBrowser(browser.enc_public_key);
             await load();
           },
         },
@@ -97,9 +120,9 @@ export default function SettingsScreen() {
       {pairings.map((p) => (
         <View key={p.brokerId} style={[styles.row, { borderColor: theme.border }]}>
           <View style={styles.grow}>
-            <Text style={[styles.value, { color: theme.text }]} selectable>
-              {p.brokerId}
-            </Text>
+            <Link href={{ pathname: "/computer/[brokerId]", params: { brokerId: p.brokerId } }}>
+              <Text style={[styles.value, { color: theme.accent }]}>{p.computerName || p.brokerId} ›</Text>
+            </Link>
             <Text style={{ color: theme.muted }}>
               {p.relay} · since {new Date(p.pairedAt * 1000).toLocaleDateString()}
             </Text>
@@ -112,6 +135,25 @@ export default function SettingsScreen() {
       <Link href="/pair" asChild>
         <Pressable style={StyleSheet.flatten([styles.button, { borderColor: theme.accent }])}>
           <Text style={[styles.buttonText, { color: theme.accent }]}>Pair another computer</Text>
+        </Pressable>
+      </Link>
+
+      <Text style={[styles.heading, { color: theme.muted }]}>Browsers</Text>
+      {browsers.length === 0 ? <Text style={{ color: theme.muted }}>None linked.</Text> : null}
+      {browsers.map((b) => (
+        <View key={b.enc_public_key} style={[styles.row, { borderColor: theme.border }]}>
+          <View style={styles.grow}>
+            <Text style={[styles.value, { color: theme.text }]}>{b.name}</Text>
+            <Text style={{ color: theme.muted }}>since {new Date(b.pinnedAt * 1000).toLocaleDateString()}</Text>
+          </View>
+          <Pressable onPress={() => unlink(b)} hitSlop={12}>
+            <Text style={{ color: theme.deny }}>Unlink</Text>
+          </Pressable>
+        </View>
+      ))}
+      <Link href={{ pathname: "/pair", params: { mode: "browser" } }} asChild>
+        <Pressable style={StyleSheet.flatten([styles.button, { borderColor: theme.accent }])}>
+          <Text style={[styles.buttonText, { color: theme.accent }]}>Link a browser</Text>
         </Pressable>
       </Link>
 

@@ -1,0 +1,76 @@
+// This browser's keys, kept in the extension's own IndexedDB.
+//
+//   privateKey  ECDH P-256, generated here as non-extractable: scripts, this
+//               extension's included, can use it to open boxes but can never
+//               read it out.
+//   pin         32 random bytes shared with the phone through the code on the
+//               options page. The phone MACs every answer with it.
+//
+// What this does not protect against: Chrome writes both to your profile
+// folder, so a program running as you that reads that folder can copy them.
+// That gets it nothing by itself (a fill still needs your approval on the
+// phone, and the phone shows a code you compare), but it is why approvals
+// stay on a separate device.
+
+import { b64uEncode } from "./lib.js";
+
+const DB = "agent-auth";
+const STORE = "keys";
+const ID = "browser";
+
+function open() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function run(mode, fn) {
+  return open().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, mode);
+        const request = fn(tx.objectStore(STORE));
+        tx.oncomplete = () => {
+          db.close();
+          resolve(request.result);
+        };
+        tx.onerror = tx.onabort = () => {
+          db.close();
+          reject(tx.error);
+        };
+      }),
+  );
+}
+
+async function hydrate(row) {
+  const macKey = await crypto.subtle.importKey("raw", row.pin, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  return { privateKey: row.privateKey, publicPoint: row.publicPoint, macKey, pin: row.pin, name: row.name };
+}
+
+export async function loadKeys() {
+  const row = await run("readonly", (store) => store.get(ID));
+  return row ? hydrate(row) : null;
+}
+
+/** Make this browser's keys if it has none. Returns them either way. */
+export async function ensureKeys() {
+  return (await loadKeys()) ?? createKeys();
+}
+
+/** New keys. Any phone that scanned the old code no longer recognises this browser. */
+export async function createKeys(name = "Chrome") {
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  const publicPoint = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+  const row = {
+    privateKey: pair.privateKey,
+    publicPoint,
+    pin: crypto.getRandomValues(new Uint8Array(32)),
+    name: `${name} ${b64uEncode(publicPoint.slice(1, 4))}`,
+    created: Date.now(),
+  };
+  await run("readwrite", (store) => store.put(row, ID));
+  return hydrate(row);
+}

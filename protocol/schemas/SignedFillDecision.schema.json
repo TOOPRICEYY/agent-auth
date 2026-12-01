@@ -1,0 +1,158 @@
+{
+  "$defs": {
+    "FillDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "asked_by": {
+          "default": "person",
+          "description": "Echo of request.asked_by: the phone's signed word that its screen said who asked. An approval of an agent's request without it is refused, which is what stops an app too old to show the difference from approving one as if the person had asked.",
+          "enum": [
+            "person",
+            "agent"
+          ],
+          "title": "Asked By",
+          "type": "string"
+        },
+        "browser_mac": {
+          "default": "",
+          "description": "HMAC-SHA256 under the secret the phone scanned from the extension. Proves to the extension that its own phone wrote these keys, since anyone can seal to a public key.",
+          "title": "Browser Mac",
+          "type": "string"
+        },
+        "decided_at": {
+          "title": "Decided At",
+          "type": "integer"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "keys": {
+          "description": "Item keys, sealed to browser.enc_public_key.",
+          "items": {
+            "$ref": "#/$defs/ReleasedKey"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "kind": {
+          "const": "browser_fill",
+          "title": "Kind",
+          "type": "string"
+        },
+        "never_for_agent": {
+          "default": false,
+          "description": "With a deny: stop the agent asking for fills on this site at all, until the owner allows it again.",
+          "title": "Never For Agent",
+          "type": "boolean"
+        },
+        "otp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SealedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "request_hash": {
+          "title": "Request Hash",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "kind",
+        "request_id",
+        "request_hash",
+        "verdict",
+        "device_id",
+        "decided_at"
+      ],
+      "title": "FillDecision",
+      "type": "object"
+    },
+    "ReleasedKey": {
+      "additionalProperties": false,
+      "description": "The same key on its way back, re-sealed by the phone to the request's reply key.",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "epk",
+        "ct"
+      ],
+      "title": "ReleasedKey",
+      "type": "object"
+    },
+    "SealedText": {
+      "additionalProperties": false,
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        }
+      },
+      "required": [
+        "epk",
+        "ct"
+      ],
+      "title": "SealedText",
+      "type": "object"
+    },
+    "Verdict": {
+      "enum": [
+        "approve",
+        "deny"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/FillDecision"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "sig"
+  ],
+  "title": "SignedFillDecision",
+  "type": "object"
+}

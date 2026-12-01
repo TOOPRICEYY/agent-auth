@@ -24,10 +24,14 @@ from agent_auth.approvals import signing
 from agent_auth.approvals.channels.base import ApprovalChannel
 from agent_auth.approvals.channels.relay import RelayChannel
 from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.agent_fill import AgentFills
+from agent_auth.approvals.fill import BrowserFills
+from agent_auth.approvals.handover import Handovers
 from agent_auth.approvals.service import ApprovalService
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.orchestrator import Orchestrator
 from agent_auth.policy.engine import PolicyEngine
+from agent_auth.policy.lockout import Lockout
 from agent_auth.vault.base import Vault
 from agent_auth.vault.local import LocalVault
 
@@ -42,6 +46,11 @@ class Broker:
     vault: Vault
     approvals: ApprovalService
     orchestrator: Orchestrator
+    fills: BrowserFills
+    agent_fills: AgentFills
+    handovers: Handovers
+    home: Path | None = None
+    lockout: Lockout | None = None
 
 
 def _private(path: Path, data: bytes) -> None:
@@ -58,6 +67,20 @@ def load_identity(home: Path) -> tuple[str, ec.EllipticCurvePrivateKey]:
     _private(id_path, json.dumps({"broker_id": broker_id}).encode())
     _private(key_path, signing.private_key_to_pem(key))
     return broker_id, key
+
+
+def load_transport_key(home: Path) -> ec.EllipticCurvePrivateKey:
+    """The broker's encryption key: admin calls and secrets sent to the broker are sealed to it.
+
+    Separate from the signing key in broker_key.pem, for the same reason the
+    phone has two keys: one key, one job.
+    """
+    path = home / "broker_transport_key.pem"
+    if path.exists():
+        return signing.private_key_from_pem(path.read_bytes())
+    key = signing.generate_private_key()
+    _private(path, signing.private_key_to_pem(key))
+    return key
 
 
 def load_relay_config(home: Path) -> dict | None:
@@ -107,6 +130,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
 
     channels = _CurrentRelay(home)
 
+    lockout = Lockout(home / "lockout.json")
     approvals = ApprovalService(
         broker_id=broker_id,
         key=key,
@@ -114,9 +138,31 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         channels=channels,
         audit=audit,
         may_approve=policy.may_approve,
+        locked=lockout.locked,
     )
     orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit)
-    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator)
+    agent_fills = AgentFills(home / "agent-fill-blocked.json", audit)
+    fills = BrowserFills(
+        broker_id=broker_id,
+        key=key,
+        devices=devices,
+        channels=channels,
+        audit=audit,
+        may_approve=policy.may_approve,
+        on_never=agent_fills.block,
+        locked=lockout.locked,
+    )
+    handovers = Handovers(
+        broker_id=broker_id,
+        key=key,
+        devices=devices,
+        channels=channels,
+        audit=audit,
+        may_approve=policy.may_approve,
+        on_never=agent_fills.block,
+        locked=lockout.locked,
+    )
+    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout)
 
 
-__all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_relay_config", "save_relay_config"]
+__all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_transport_key", "load_relay_config", "save_relay_config"]

@@ -67,6 +67,17 @@ declares when pairing. It is a declaration, not proof; the stronger guarantee
 is that the keys are never sealed to it. Details:
 [ARCHITECTURE.md](ARCHITECTURE.md#approvers-phones-macs-and-the-separate-device-rule).
 
+**Filling into your own Chrome.** `fill_in_browser = true` lets the companion
+extension ask to fill that site's stored login into your own browser, after an
+approval on your phone. It is off unless set, for a site or under `[default]`.
+Only a password, an authenticator code or a typed code can be filled, and only
+the methods the site's `methods` allow. Where it is on, the agent may also ask
+for a fill of the tab in front (you approve each on the phone, which says the
+agent asked); `agent_fill = false` keeps a site to fills you start yourself.
+The agent may also ask for your Chrome to be signed in by session hand-over,
+where no password enters that browser; `agent_session = false` turns that off.
+See [CHROME_EXTENSION.md](CHROME_EXTENSION.md).
+
 **What policy cannot protect against.** An agent with a shell as your OS user
 can edit this file. See [THREAT_MODEL.md](THREAT_MODEL.md).
 
@@ -106,4 +117,5 @@ That keeps out other OS users. It does not keep out programs running as you.
 | `meta.json` | Session names, last URL, timestamps | Low |
 | `audit.jsonl` | Hash-chained event log, no secrets | Reveals activity |
 | `sync.json`, `sync_key.pem`, `peers.json`, `sync_invite.json` | This machine's sync identity and key, linked computers, a pending invite | Yes: integrity of the synced vault |
+| `chrome.json`, `chrome-native-host` | Which extension ID may connect, and the launcher Chrome starts for it (written by `agent-auth chrome install`) | Integrity matters: see [CHROME_EXTENSION.md](CHROME_EXTENSION.md#what-it-does-not-protect-against) |
 | `daemon.log`, `sync.log` | Logs | Low |

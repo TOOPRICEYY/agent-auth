@@ -6,7 +6,9 @@ assert that nothing was typed when it should not have been.
 
 from __future__ import annotations
 
+import secrets
 import threading
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -95,6 +97,9 @@ REVEAL = """<h1>Sign in</h1><form method="post" action="/login" onsubmit="return
 class Site:
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
+        self.sessions: set[str] = set()  # session ids this site issued
+        self.require_session = False  # True: /home is behind the login too
+        self.reject_sessions = False  # True: a session works for one page only, as if tied to the browser that made it
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -109,9 +114,26 @@ class Site:
                 self.end_headers()
                 self.wfile.write(f"<!doctype html><title>t</title>{body}".encode())
 
+            def _signed_in(self) -> bool:
+                jar = SimpleCookie(self.headers.get("Cookie", ""))
+                sid = jar["sid"].value if "sid" in jar else None
+                if sid not in site.sessions:
+                    return False
+                if site.reject_sessions:
+                    # Good for the first page after sign-in only, in the browser that signed in:
+                    # a stand-in for a site that ties a session to that browser.
+                    site.sessions.discard(sid)
+                return True
+
             def do_GET(self):
                 pages = {"/login": LOGIN, "/login/totp": TOTP, "/home": HOME, "/passkey": PASSKEY, "/signin": PASSKEY_LOGIN, "/app": LATE, "/reveal": REVEAL, "/blank": ""}
-                self._send(pages.get(self.path.split("?")[0], "not found"))
+                path = self.path.split("?")[0]
+                if path == "/account":
+                    # A page behind the login: its content with a session, the sign-in form without one.
+                    return self._send(HOME if self._signed_in() else LOGIN)
+                if path == "/home" and site.require_session and not self._signed_in():
+                    return self._send(LOGIN)
+                self._send(pages.get(path, "not found"))
 
             def do_POST(self):
                 form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
@@ -120,7 +142,15 @@ class Site:
                     ok = form.get("username") == USERNAME and form.get("password") == PASSWORD
                     self._send("", 303, "/login/totp" if ok else "/login")
                 elif self.path == "/login/totp":
-                    self._send("", 303, "/home" if form.get("otp") == totp(SEED) else "/login/totp")
+                    if form.get("otp") != totp(SEED):
+                        return self._send("", 303, "/login/totp")
+                    sid = secrets.token_urlsafe(12)
+                    site.sessions.add(sid)
+                    self.send_response(303)
+                    self.send_header("Location", "/home")
+                    self.send_header("Set-Cookie", f"sid={sid}; Path=/; HttpOnly; SameSite=Lax")
+                    self.send_header("Set-Cookie", "theme=dark; Path=/")
+                    self.end_headers()
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self._server.server_address[1]

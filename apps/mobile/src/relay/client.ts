@@ -1,8 +1,14 @@
 import type { PairingDevice } from "@/pairing/offer";
-import type { PendingEnvelope, SignedDecision, SignedHandoffDecision, SignedTransferDecision } from "@/protocol/types";
+import type { PendingEnvelope, SignedDecision, SignedFillDecision, SignedHandoffDecision, SignedSessionDecision, SignedTransferDecision } from "@/protocol/types";
 
 /** The relay answered, and the answer was no. Unlike a dropped connection, this means it did not take the message. */
 export class RelayRefused extends Error {
+  constructor(readonly status: number) {
+    super(`relay answered ${status}`);
+  }
+}
+
+export class RelayStatusError extends Error {
   constructor(readonly status: number) {
     super(`relay answered ${status}`);
   }
@@ -39,7 +45,19 @@ export class RelayClient {
     return ((await response.json()) as { requests: PendingEnvelope[] }).requests;
   }
 
-  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedHandoffDecision): Promise<void> {
+  /** Queue a signed admin call (protocol/ADMIN.md). Throws RelayStatusError(404) on a relay without the admin channel. */
+  async postAdmin(envelope: unknown): Promise<void> {
+    await this.call("POST", "/admin", { envelope });
+  }
+
+  /** Long-poll for an admin result. Null when none came within `waitS`. */
+  async adminResult(callId: string, waitS: number): Promise<unknown | null> {
+    const response = await this.call("GET", `/admin/${encodeURIComponent(callId)}/result?wait=${waitS}`);
+    if (response.status === 204) return null;
+    return ((await response.json()) as { envelope: unknown }).envelope;
+  }
+
+  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedFillDecision | SignedSessionDecision | SignedHandoffDecision): Promise<void> {
     await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
   }
 

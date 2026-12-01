@@ -152,6 +152,11 @@ def test_the_installer_keeps_the_key_for_the_relay_alone_and_the_service_names_o
     assert settings == {"key_file": str(kept), "key_id": KEY_ID, "team_id": TEAM, "topic": TOPIC}
     assert kept.read_bytes() == pem and (kept.stat().st_mode & 0o777) == 0o600
     assert relay_service.saved_apns(state) == settings  # a later install without the options keeps push on
+    # A new topic given without the key again is remembered, not lost on the next plain reinstall.
+    moved = relay_service.update_apns(state, settings, topic="com.example.other")
+    assert relay_service.saved_apns(state) == moved == {**settings, "topic": "com.example.other"}
+    assert relay_service.update_apns(state, moved) == moved
+    (state / relay_service.APNS_CONFIG).write_text(json.dumps(settings))
     env = relay_service.relay_env(port=8787, state=state / "m.json", token_file=state / "t", push="apns", apns=settings)
     assert env["APNS_KEY_FILE"] == str(kept) and env["APNS_TEAM_ID"] == TEAM and env["APNS_TOPIC"] == TOPIC
     unit = relay_service.systemd_unit(["x"], env, state_dir=state, user="agentauthrelay")

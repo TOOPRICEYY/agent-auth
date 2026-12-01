@@ -1,0 +1,193 @@
+{
+  "$defs": {
+    "FillBrowser": {
+      "additionalProperties": false,
+      "description": "The extension that asked, as it described itself to the broker.",
+      "properties": {
+        "code": {
+          "description": "Four digits the extension shows. The phone shows them too, to be compared.",
+          "title": "Code",
+          "type": "string"
+        },
+        "enc_public_key": {
+          "description": "The extension's P-256 key. The phone seals only to a key it has pinned.",
+          "title": "Enc Public Key",
+          "type": "string"
+        },
+        "nonce": {
+          "description": "base64url, 16 random bytes from the extension. Ties the answer to its question.",
+          "title": "Nonce",
+          "type": "string"
+        }
+      },
+      "required": [
+        "enc_public_key",
+        "nonce",
+        "code"
+      ],
+      "title": "FillBrowser",
+      "type": "object"
+    },
+    "FillRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "title": "Account",
+          "type": "string"
+        },
+        "asked_by": {
+          "default": "person",
+          "description": "person: someone clicked in the extension. agent: the agent asked, and nobody at the browser did.",
+          "enum": [
+            "person",
+            "agent"
+          ],
+          "title": "Asked By",
+          "type": "string"
+        },
+        "broker_id": {
+          "title": "Broker Id",
+          "type": "string"
+        },
+        "browser": {
+          "$ref": "#/$defs/FillBrowser"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "integer"
+        },
+        "expires_at": {
+          "title": "Expires At",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/WrappedKey"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "kind": {
+          "const": "browser_fill",
+          "title": "Kind",
+          "type": "string"
+        },
+        "methods": {
+          "description": "password, totp or otp; nothing else is filled.",
+          "items": {
+            "$ref": "#/$defs/Method"
+          },
+          "title": "Methods",
+          "type": "array"
+        },
+        "origin": {
+          "description": "The tab's origin, read by the extension from Chrome, not from the page.",
+          "title": "Origin",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "description": "The agent's own words. Unverified.",
+          "maxLength": 200,
+          "title": "Reason",
+          "type": "string"
+        },
+        "tab_title": {
+          "default": "",
+          "description": "The tab's title as Chrome reports it. Set by the page.",
+          "maxLength": 120,
+          "title": "Tab Title",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "wants_otp": {
+          "default": false,
+          "title": "Wants Otp",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "broker_id",
+        "created_at",
+        "expires_at",
+        "origin",
+        "account",
+        "methods",
+        "browser"
+      ],
+      "title": "FillRequest",
+      "type": "object"
+    },
+    "Method": {
+      "description": "What the broker wants to do on the human's behalf.",
+      "enum": [
+        "password",
+        "totp",
+        "otp",
+        "passkey",
+        "push_2fa",
+        "human",
+        "session"
+      ],
+      "title": "Method",
+      "type": "string"
+    },
+    "WrappedKey": {
+      "additionalProperties": false,
+      "description": "A vault item's key, sealed to one phone (see agent_auth/sealed.py).",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "device_id",
+        "epk",
+        "ct"
+      ],
+      "title": "WrappedKey",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/FillRequest"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request",
+    "sig"
+  ],
+  "title": "SignedFillRequest",
+  "type": "object"
+}

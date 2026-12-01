@@ -17,6 +17,18 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python -m pytest -q
 
+  extension:
+    # The Chrome extension's protocol checks, against the same vectors the
+    # broker and the phone app are tested with. Plain Node, no dependencies.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/extension/*.test.mjs
+      - run: for f in src/agent_auth/chrome_extension/*.js; do node --check "$f"; done
+
   mobile:
     runs-on: ubuntu-latest
     defaults:

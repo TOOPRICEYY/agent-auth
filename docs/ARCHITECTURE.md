@@ -224,6 +224,13 @@ because it holds copies of credentials you can enter again. The file is not
 signed, so someone who can write to it can delete entries or plant their own
 (they cannot read yours).
 
+Imports (`agent-auth vault import`) go through the same path: each login
+from a browser or password-manager export becomes ordinary items, each with
+its own key sealed to the approvers its site accepts. Deduplication happens
+without reading the vault, which the computer cannot do: by origin, account
+and kind for passwords and seeds, and by credential id (kept in clear item
+metadata) for passkeys. Parsers live in `src/agent_auth/vault/importers.py`.
+
 The file keeps items immutable and remembers deletions, so two copies merge
 without conflicts. Sync between machines is built on that.
 
@@ -501,6 +508,7 @@ sites you sign in to is itself sensitive.
 | Vault sync over Tailscale: link, signed exchange, merge | Implemented; tested in-process and run between two real processes on loopback. **Not yet run across a real tailnet** |
 | Hand-off streamed to the phone app (separate-user mode) | Broker, relay and phone app written; broker side tested against a real page, crypto tested across both languages. **Phone screen not yet run on a device**; Mac app does not show hand-offs |
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
+| Chrome companion extension: fill a login into your own browser | Implemented for passwords, authenticator codes and typed codes ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)). Tested in all three languages against shared vectors, and end to end in real Chromium with the extension, native messaging, daemon and relay running. **Not yet tried in a person's everyday Chrome, and the phone's fill screen not yet tried on a device**. Passkeys not yet |
 | Mac approver app | Written in `apps/mac` (Swift, CryptoKit Secure Enclave keys, signed settings). On a real Mac mini: builds clean, 19 tests pass, the Secure Enclave self-test passes (password prompt; that Mac has no Touch ID), and a Developer ID, hardened-runtime, sandboxed build works. **Pairing and approving on a device not yet tried** |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
 | Approvers signed for by an existing phone | Implemented on the broker and in the phone app with shared vectors; the phone screen is untested on a device |

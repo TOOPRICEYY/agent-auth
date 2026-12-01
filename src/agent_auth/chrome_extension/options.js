@@ -1,0 +1,92 @@
+import { createKeys, ensureKeys } from "./keys.js";
+import { b64uEncode, browserCardUri } from "./lib.js";
+import { encode } from "./vendor/uqr.js";
+
+const canvas = document.getElementById("qr");
+
+function draw(keys) {
+  const uri = browserCardUri({ name: keys.name, encPublicKey: b64uEncode(keys.publicPoint), pin: keys.pin });
+  const { data } = encode(uri, { ecc: "M", border: 3 });
+  const cell = Math.max(3, Math.floor(360 / data.length));
+  canvas.width = canvas.height = data.length * cell;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#000000";
+  data.forEach((row, y) => row.forEach((dark, x) => dark && ctx.fillRect(x * cell, y * cell, cell, cell)));
+  document.getElementById("name").textContent = `Your phone will call this browser “${keys.name}”.`;
+}
+
+draw(await ensureKeys());
+
+const reset = document.getElementById("reset");
+let armed = false;
+reset.addEventListener("click", async () => {
+  if (!armed) {
+    armed = true;
+    reset.textContent = "Really make a new key? Click again";
+    return;
+  }
+  armed = false;
+  reset.textContent = "Make a new key";
+  draw(await createKeys());
+});
+
+// -- where the agent may ask ------------------------------------------------------
+//
+// The switch is Chrome's own site access. Granting it is what lets the
+// background script look at, and fill, a page nobody clicked the toolbar
+// button on; taking it away ends the listening. Nothing is stored here.
+
+const EVERYWHERE = ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"];
+const granted = document.getElementById("granted");
+const note = document.getElementById("grant-note");
+
+async function showGranted() {
+  const origins = (await chrome.permissions.getAll()).origins ?? [];
+  granted.replaceChildren(
+    ...origins.map((pattern) => {
+      const item = document.createElement("li");
+      const remove = Object.assign(document.createElement("button"), { textContent: "Stop", className: "quiet" });
+      remove.addEventListener("click", async () => {
+        await chrome.permissions.remove({ origins: [pattern] });
+        showGranted();
+      });
+      item.append(pattern === "https://*/*" ? "Every https site " : `${pattern.replace(/\/\*$/, "")} `, remove);
+      return item;
+    }),
+  );
+  if (origins.length === 0) granted.append(Object.assign(document.createElement("li"), { className: "muted", textContent: "Nowhere yet: the agent cannot ask." }));
+}
+
+async function grant(origins) {
+  note.textContent = "";
+  try {
+    // Must be called straight from the click: Chrome shows its own prompt.
+    // "cookies" is how a signed-in session is put into this browser without a password coming here.
+    if (!(await chrome.permissions.request({ origins, permissions: ["cookies"] }))) note.textContent = "Chrome did not grant that.";
+  } catch (e) {
+    note.textContent = String(e?.message ?? e);
+  }
+  showGranted();
+}
+
+document.getElementById("grant").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const typed = document.getElementById("site").value.trim();
+  let url;
+  try {
+    url = new URL(/^[a-z]+:\/\//i.test(typed) ? typed : `https://${typed}`);
+  } catch {
+    note.textContent = "That is not a site address.";
+    return;
+  }
+  const local = url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname);
+  if (url.protocol !== "https:" && !local) {
+    note.textContent = "Only https sites.";
+    return;
+  }
+  grant([`${url.protocol}//${url.hostname}/*`]);
+});
+document.getElementById("everywhere").addEventListener("click", () => grant(EVERYWHERE));
+showGranted();

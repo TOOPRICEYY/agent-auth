@@ -37,7 +37,16 @@ export default function RootLayout() {
         <Stack.Screen name="pair" options={{ title: "Pair a computer", presentation: "modal" }} />
         <Stack.Screen name="approval/[id]" options={{ title: "Sign-in request" }} />
         <Stack.Screen name="transfer/[id]" options={{ title: "Add a phone" }} />
+        <Stack.Screen name="fill/[id]" options={{ title: "Fill in Chrome" }} />
+        <Stack.Screen name="session/[id]" options={{ title: "Sign in Chrome" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
+        <Stack.Screen name="computer/[brokerId]/index" options={{ title: "Computer" }} />
+        <Stack.Screen name="computer/[brokerId]/history" options={{ title: "History" }} />
+        <Stack.Screen name="computer/[brokerId]/accounts" options={{ title: "Accounts" }} />
+        <Stack.Screen name="computer/[brokerId]/sites" options={{ title: "Sites" }} />
+        <Stack.Screen name="computer/[brokerId]/sessions" options={{ title: "Agent sessions" }} />
+        <Stack.Screen name="computer/[brokerId]/devices" options={{ title: "Devices" }} />
+        <Stack.Screen name="computer/[brokerId]/security" options={{ title: "Security" }} />
       </Stack>
     </>
   );

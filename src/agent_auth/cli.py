@@ -13,6 +13,13 @@ _SERVICE_COMMANDS = {"serve", "pair", "devices", "audit", "vault", "passkey", "s
 
 
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["native-host"]:
+        # Started by Chrome for the extension, never by a person, and Chrome
+        # chooses the arguments: handled before the parser sees them.
+        from agent_auth import native_host
+
+        sys.exit(native_host.main(argv[1:]))
     p = argparse.ArgumentParser(
         prog="agent-auth",
         description="Named website sessions for agents. Password never enters the agent.",
@@ -58,6 +65,25 @@ def main(argv: list[str] | None = None) -> None:
     vrm.add_argument("--label", default="default")
     vrm.add_argument("--kind", choices=["password", "totp", "passkey"], default=None)
 
+    vimp = vsub.add_parser(
+        "import",
+        help="import logins from a password manager export, only for sites you name (preview by default)",
+    )
+    vimp.add_argument("file", help="the export file, or - to read it from stdin (use - in separate-user mode)")
+    vimp.add_argument("--format", default="auto", choices=["auto", "csv", "bitwarden", "1pux", "cxf"])
+    vimp.add_argument("--site", action="append", default=[], help="import this site (repeatable)")
+    vimp.add_argument("--sites-from", metavar="FILE", default=None, help="import the sites listed in FILE, one per line")
+    vimp.add_argument("--choose", action="store_true", help="ask site by site")
+    vimp.add_argument("--replace", action="store_true", help="replace a password or seed already stored for the same account")
+    vimp.add_argument(
+        "--kind", action="append", choices=["password", "totp", "passkey"], default=None, help="import only these kinds"
+    )
+    vimp.add_argument("--dry-run", action="store_true", help="only show what the file contains (origins only)")
+    vimp.add_argument("--json", action="store_true", help="print one JSON object instead of text (for the Mac app)")
+    vimp.add_argument("--parse-only", action="store_true", help="preview without reading the vault (for the Mac app)")
+    vimp.add_argument("--password-stdin", action="store_true", help="first line of stdin is the export's password")
+    vimp.add_argument("--yes", action="store_true", help="skip the typed confirmation (the Mac app confirms instead)")
+
     pk = sub.add_parser("passkey", help="give the agent its own passkey for a site")
     pksub = pk.add_subparsers(dest="passkey_cmd", required=True)
     pkadd = pksub.add_parser("add", help="open the site's passkey settings and capture the passkey you register there")
@@ -84,6 +110,19 @@ def main(argv: list[str] | None = None) -> None:
     srm.add_argument("node_id")
     ssub.add_parser("serve", help="run the sync listener in the foreground")
 
+    chrome = sub.add_parser("chrome", help="set up the Chrome extension that fills logins into your own browser")
+    csub = chrome.add_subparsers(dest="chrome_cmd", required=True)
+    cinst = csub.add_parser("install", help="let the extension reach agent-auth, and say where to load it from")
+    cinst.add_argument("--browser", choices=["chrome", "chromium", "brave", "edge"], default="chrome")
+    cinst.add_argument(
+        "--extension-id",
+        action="append",
+        default=None,
+        help="only if you load the extension under an ID other than its built-in one",
+    )
+    csub.add_parser("path", help="print the folder to choose under chrome://extensions, Load unpacked")
+    cagent = csub.add_parser("agent", help="sites where you told the agent, from your phone, never to ask for a fill")
+    cagent.add_argument("--allow", metavar="SITE", help="let the agent ask on this site again, e.g. https://example.com")
     relay = sub.add_parser("relay", help="the relay on this computer: install it as a service, or check it")
     relay_sub = relay.add_subparsers(dest="relay_cmd", required=True)
     relay_install = relay_sub.add_parser("install", help="run the relay at login, with HTTPS through Tailscale")
@@ -104,6 +143,49 @@ def main(argv: list[str] | None = None) -> None:
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
 
+    if cmd == "chrome":
+        from agent_auth import HOME, native_host
+
+        folder = native_host.extension_dir()
+        if args.chrome_cmd == "path":
+            print(folder)
+            return
+        if args.chrome_cmd == "agent":
+            from agent_auth import ensure_home
+            from agent_auth.approvals.agent_fill import AgentFills
+            from agent_auth.audit.log import AuditLog
+
+            home = ensure_home()
+            desk = AgentFills(home / "agent-fill-blocked.json", AuditLog(home / "audit.jsonl"))
+            if args.allow:
+                site = args.allow.rstrip("/")
+                print(f"The agent may ask on {site} again." if desk.unblock(site) else f"{site} was not on the list.")
+                return
+            sites = desk.blocked_sites()
+            print("The agent may not ask for fills on:" if sites else "No site is closed to the agent from your phone.")
+            for site in sites:
+                print(f"  {site}    (reopen with: agent-auth chrome agent --allow {site})")
+            return
+        ids = args.extension_id or [native_host.EXTENSION_ID]
+        if any(not (len(i) == 32 and set(i) <= set("abcdefghijklmnop")) for i in ids):
+            print("An extension ID is 32 letters from a to p, as shown on chrome://extensions.")
+            sys.exit(2)
+        manifest = native_host.install(args.browser, ids, HOME / "chrome-native-host")
+        print(f"Wrote {manifest}")
+        print()
+        print("Now, in the browser:")
+        print("  1. Open chrome://extensions and switch on Developer mode.")
+        print(f"  2. Load unpacked, and choose: {folder}")
+        print("  3. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
+        print()
+        print("Filling is off for every site until you allow it. In the policy file, for each site:")
+        print('  [site."https://example.com"]')
+        print("  fill_in_browser = true")
+        print()
+        print("On those sites the agent may also ask for a fill (you approve each on your phone, which says")
+        print("the agent asked). To stop that for a site, add agent_fill = false beside it. For it to work at")
+        print("all, switch on 'Let the agent ask' on the extension's options page.")
+        return
     if cmd == "relay":
         from agent_auth import ensure_home, relay_service, separate
 
@@ -214,6 +296,23 @@ def main(argv: list[str] | None = None) -> None:
                     sys.exit(
                         admin.vault_add(
                             args.url, args.label, args.username, not args.totp_only, args.totp or args.totp_only
+                        )
+                    )
+                if args.vault_cmd == "import":
+                    sys.exit(
+                        admin.vault_import(
+                            args.file,
+                            fmt=args.format,
+                            sites=args.site,
+                            sites_file=args.sites_from,
+                            choose=args.choose,
+                            replace=args.replace,
+                            kinds=args.kind,
+                            dry_run=args.dry_run,
+                            as_json=args.json,
+                            parse_only=args.parse_only,
+                            yes=args.yes,
+                            password_stdin=args.password_stdin,
                         )
                     )
                 if args.vault_cmd == "list":

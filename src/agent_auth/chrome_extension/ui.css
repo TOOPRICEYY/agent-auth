@@ -1,0 +1,110 @@
+:root {
+  color-scheme: light dark;
+  --text: #1a1a1a;
+  --muted: #5f6368;
+  --bg: #ffffff;
+  --card: #f4f5f7;
+  --border: #d5d8dc;
+  --accent: #1a56db;
+  --warn: #9a3412;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #ececec;
+    --muted: #a0a4ab;
+    --bg: #1f2023;
+    --card: #2a2b2f;
+    --border: #44474d;
+    --accent: #8ab4f8;
+    --warn: #fdba74;
+  }
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, sans-serif;
+}
+body.popup {
+  width: 320px;
+  padding: 14px;
+}
+body.page {
+  max-width: 560px;
+  margin: 40px auto;
+  padding: 0 20px;
+}
+.site {
+  margin: 0 0 10px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.muted {
+  color: var(--muted);
+}
+.warn {
+  color: var(--warn);
+}
+.account {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.account .label {
+  font-weight: 600;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+button {
+  font: inherit;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  cursor: pointer;
+}
+button.quiet {
+  background: transparent;
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.code {
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: 8px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  margin: 6px 0;
+}
+footer {
+  margin-top: 10px;
+  font-size: 12px;
+}
+a {
+  color: var(--accent);
+}
+canvas {
+  display: block;
+  margin: 16px auto;
+  background: #ffffff;
+  image-rendering: pixelated;
+}
+h1 {
+  font-size: 20px;
+}
+code {
+  background: var(--card);
+  padding: 1px 5px;
+  border-radius: 4px;
+}

@@ -38,7 +38,7 @@
   },
   "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"keys\":[{\"ct\":\"AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo\",\"device_id\":\"dev_test\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"},{\"ct\":\"AAAA\",\"device_id\":\"dev_other\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"}],\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"reply_key\":\"BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE\",\"v\":1,\"wants_otp\":false}",
   "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
-  "sig": "8xVTXpPq_MB4LXCBgKLefj2Fp9DOpwzTbXFNf_8lo3nnI_oEtak9qg7jmZGx2TRMDm1RACyRH5RwjTNaVUxSDQ",
+  "sig": "hjifkoJNfLBvuaJQ8QQ0cuRWe6M6GF8Cvh6erAn0vttgVaHxdsH2hUkLGvVto9gg-8Q3s0v3VlufXKp-VXiIrQ",
   "device_enc_secret": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
   "reply_secret": "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tbY",
   "item_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
@@ -66,9 +66,170 @@
         }
       ]
     },
-    "sig": "yooujIG37sh-ABy6hmd1Md5S0XPW2nJRXzv6ZKT1RUYG_lyBvngIBDk3UoThTIi_zCCbe3TpWZQLUJTRQX02oA",
+    "sig": "6uoXmNKyJ16T0piezr5oaYSMpOHAE7j77apdm-23hYtelcaLZSq7_KKk7-5dm8KyDdwpFyVG2teffVV76GwG_Q",
     "new_device_secret": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
     "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMiLCJraW5kIjoicGhvbmUiLCJtYWNoaW5lX2lkIjoiIn0"
+  },
+  "fill": {
+    "request": {
+      "v": 1,
+      "kind": "browser_fill",
+      "id": "fill_test_0001",
+      "broker_id": "brk_test",
+      "created_at": 1800000000,
+      "expires_at": 1800000120,
+      "origin": "https://github.com",
+      "account": "work – “Gabriel”",
+      "methods": [
+        "password"
+      ],
+      "browser": {
+        "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "code": "4831"
+      },
+      "wants_otp": false,
+      "keys": [
+        {
+          "item": "itm_test",
+          "device_id": "dev_test",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo"
+        },
+        {
+          "item": "itm_test",
+          "device_id": "dev_other",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAAA"
+        }
+      ],
+      "asked_by": "person",
+      "reason": "",
+      "tab_title": ""
+    },
+    "sig": "UjzOx5zD8_M8ZciZno-V-s8n2q7JxhHo_ke7vwWuR_ts_oCioslWdYg4fmgD1uuUIDWQEWbpW4BwOR_Qyh1E5A",
+    "browser_secret": "HyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4",
+    "browser_card": "agentauth://browser#eyJ2IjoxLCJuYW1lIjoiQ2hyb21lIiwiZW5jX3B1YmxpY19rZXkiOiJCRDFhUzVkcVBzT1lvOG1JTHNyVi1LcldINVhaRHpvZlhXaXJ4Z1NGMXJYZTU3aWJoVnFPeDh1WnNhZk5kdFFyNjJldTVjcWx1dkhhbDIzVmo2dUhRSkUiLCJwaW4iOiJXbHRjWFY1ZllHRmlZMlJsWm1kb2FXcHJiRzF1YjNCeGNuTjBkWFozZUhrIn0",
+    "items": [
+      {
+        "item": "itm_test",
+        "kind": "password",
+        "ct": "ZGVmZ2hpamtsbW5vzk_7oLrDmqyxMf3iqjX5DKvwjBtS6EJt4TAPDAQ-SFEKNC9TfBzZI33rz4d9I3LtAzz-OE0oiHVMqlmii7pbxDVX0cFCWpWVpt-FoAd3Dm7TldQNtTQdJSPi5Z9ALQNx14YUcb4"
+      }
+    ],
+    "login": {
+      "username": "gabriel",
+      "password": "hunter2 – “quoted” 日本"
+    },
+    "agent_request": {
+      "v": 1,
+      "kind": "browser_fill",
+      "id": "fill_test_0002",
+      "broker_id": "brk_test",
+      "created_at": 1800000000,
+      "expires_at": 1800000120,
+      "origin": "https://github.com",
+      "account": "work – “Gabriel”",
+      "methods": [
+        "password"
+      ],
+      "browser": {
+        "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "code": "4831"
+      },
+      "wants_otp": false,
+      "keys": [
+        {
+          "item": "itm_test",
+          "device_id": "dev_test",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo"
+        },
+        {
+          "item": "itm_test",
+          "device_id": "dev_other",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAAA"
+        }
+      ],
+      "asked_by": "agent",
+      "reason": "Signing in to read your invoices.",
+      "tab_title": "Sign in – Example"
+    },
+    "agent_sig": "S1v6fOgQ6V0YyZuI9C1e5ChrGeXhARjyAPCDbYpy4DZiFXJQD60Q6hCy2ki_28yLX-qfwOQvSYHJN7myFjzZTA"
+  },
+  "session": {
+    "request": {
+      "v": 1,
+      "kind": "browser_session",
+      "id": "sess_test_0001",
+      "broker_id": "brk_test",
+      "created_at": 1800000000,
+      "expires_at": 1800000120,
+      "origin": "https://github.com",
+      "account": "work – “Gabriel”",
+      "methods": [
+        "password",
+        "totp"
+      ],
+      "browser": {
+        "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "code": "4831"
+      },
+      "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+      "sender_key": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
+      "keys": [
+        {
+          "item": "itm_test",
+          "device_id": "dev_test",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo"
+        },
+        {
+          "item": "itm_test",
+          "device_id": "dev_other",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAAA"
+        }
+      ],
+      "asked_by": "agent",
+      "reason": "Signing in to read your invoices.",
+      "tab_title": "Sign in – Example"
+    },
+    "sig": "5eNYJoRhgyuRolT_PSRYQIEPPmQCs5o5YOGXTxfYmSHJnETLxNkc069JKK4Rfc7VZVZWAjfhyYVSl-nqbmt-zQ",
+    "box": {
+      "epk": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
+      "ct": "KCkqKywtLi8wMTIzNhadUsguWG6j7HyJZ7RqeyPy2E4g6-kZ6p9LhiUaY6iUJSTW9BOk0HtNzaULbdjjDGmVIk4gyeTtO0ltpXEAjDl4AgzKNKABYz1MRvA8DZzjGOQzH2YZdtmYS3Jh6-nGCotMSiK_4kaiA8A7kFTldxC_HPaUHeOHqU25AuFJbgVoTxOUoOyty3I3VJjIOLF5-sLlIoo2T2FIFymYB7EaBzmbIxQq4zhTmWwZ1vSmBglGyT6BWVk6VHD_ZcMgb56vonW5KZTL-V6BFZPI6C6XvCgP15IUFL9ZMX6KavDCe1HR_6cGCF5rhNZe9eAU6YSyxpKGk6Q0P4zIedd5mal6zdDk7efqUN0cYR8zj8hHxewiF4ArVOPoKmnSyzrrS1aQlmXIPnm1IW9YNlBBCWh-XrMMonMyiJJSRXOuSEqV58uG7BWz4X1uY7BBW9QWhhgI8D_R1wdZm5Wxz76yF_mvA0GwyUpOkyHuIsVpzg"
+    },
+    "body": {
+      "v": 1,
+      "origin": "https://github.com",
+      "landed": "https://github.com/home",
+      "cookies": [
+        {
+          "name": "sid",
+          "value": "s3ss10n – é",
+          "domain": "github.com",
+          "path": "/",
+          "expires": -1,
+          "httpOnly": true,
+          "secure": true,
+          "sameSite": "Lax"
+        },
+        {
+          "name": "org",
+          "value": "1",
+          "domain": ".github.com",
+          "path": "/",
+          "expires": 1900000000,
+          "httpOnly": false,
+          "secure": true,
+          "sameSite": "None"
+        }
+      ]
+    }
   },
   "pairing": {
     "secret": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0",
@@ -99,7 +260,7 @@
       },
       "stream_key": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4"
     },
-    "sig": "BaOc9L0A4oWq6zVNKRHrqyBHa1EB3ZK78ly9pp-ZLd5cMpN1qF7fO8Zj_VMXtYTtNtcJK4X9CyUKUdL6o5qxMg",
+    "sig": "f1G8IGM4pAZ6-gw2LXVWl0oyvvVfXZt7q6p73A76mTmPLcD3BH5DqWiU4ZFSEmx50j8uAsyPhgxJuEt2cc589A",
     "request_hash": "LMB9DxcrHGX51bPALTG8hIHp_UEd3OMfDhpKaLQf8Lo",
     "phone_stream_secret": "q6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIyco",
     "keys": [
@@ -150,7 +311,7 @@
           "user_name": ""
         }
       },
-      "sig": "u3NJvwYr6ceCkEX32yO_91HQBzWn5rIaKsm3btv_6cLXdIVxED3W4qUcYvUxtnW6go-Uo9LSUeJJeybh2oOKVg",
+      "sig": "cgWuAw2vTTAXnYyrbinw07TDpNVw4U-OhDkcE_YMjJnWrsID4IkKiiHMyo5DngV8zKu5C1bczoItfEJs4ddguQ",
       "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAA",
       "message": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAG12dZSC0alA1wVAFLEEKztE_LAtNhp149Z0XKnJmlf1"
     },
@@ -184,7 +345,7 @@
           "user_name": "gabriel"
         }
       },
-      "sig": "cZFroTn6aWjSfuV-AagGsshqrp_EgB3M522E98wWV2rrdTTWS1UmuMz571nVIUCqNPveIb5uLsKoQP0bLF1KEw",
+      "sig": "xbrscaYP-Zctg5gWHW05ur6xVE-Mq3tMRBIViR3GArPLwK6m6JNhPiSOBCASKyP6TneVQ6h-st33U7l8Za0YvA",
       "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIMjJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebnpQECAyYgASFYIDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDIlggAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4"
     },
     "refuse": {
@@ -220,7 +381,7 @@
             "user_name": ""
           }
         },
-        "sig": "xceeHiPfnqr9qq52JiD-t4ZckyZVAlH59zcXLYEEAA80UqDTbs3_Zh1CjoUfxwOZ72I5458O_aXaeVGz2lwhbQ"
+        "sig": "ZUCG5Lciqi-h5irRjUhLUVpYa_gWHJ2YEGter-TorBwx5OlWESS32Lqc4aF30Q_bPhas7qOGOV2gC2-4XRDBUQ"
       },
       "wrong_type": {
         "request": {
@@ -254,7 +415,7 @@
             "user_name": ""
           }
         },
-        "sig": "PldEN6q9GnUYhDA8sOffZh8oH1cVsY8cffg5Y_lDpAZ2Px3V38rCsJ0ovnqxImM7SEZOjcavYLfyNm0ytzJdsA"
+        "sig": "nDosW7FNU5iRAkJegP2cURsKJCx-qYWQ6z5HQwjNNMT4M0FeBy2xK3Znx0Dj-EUsXC76FZ7Ie51Oj3kQENpF9g"
       },
       "cross_origin": {
         "request": {
@@ -288,7 +449,7 @@
             "user_name": ""
           }
         },
-        "sig": "dgfUuQCjZeFRLS3rFGEOCRkdzzTJmRCA9D2dokxyMYhBbXB_KmmS9Dl_CZU4pL62J9zvwAp2f9YDvlcLPYxdXg"
+        "sig": "p8bFEV408us0UEsWn7_K5rBP2XbehgeCwgqd1VDfE19nmXGk_AaeCp5INyXsP-fdr5uA4Ju-vr7o7dtELxd9Fw"
       },
       "rp_id_foreign": {
         "request": {
@@ -322,7 +483,7 @@
             "user_name": ""
           }
         },
-        "sig": "2O7_mN3i-YLslPyE5d0iNuDFmrC7cL4mh1brZ2xrs5jaZFpP0nZpg5GxFoL5T6k-uhDc2wAbN-D8GYYNRiTQOw"
+        "sig": "ftGcRK34mHSbeurrkrIiwfKbQV7gGoMDtPG1P7xdgRM8QUms9BlShj0empRELdqQ-7CNxsfrFIJ50-1W9_8WmQ"
       },
       "rp_id_suffix_trick": {
         "request": {
@@ -356,7 +517,7 @@
             "user_name": ""
           }
         },
-        "sig": "6zElBLVoVI1173tMRzubkDtsqVzaj3qO9NZ3LaeOSxPzB-YeqUL559LcXhsTMknsY0UxxMhHqJOlYq0XaLA3rg"
+        "sig": "lHROTUcMIY1xrWHBD60KtH0r48XZCtTr5_NQoXgc7JVeNAbtp9ns5b2TqODwGReKg7HcUVohP4j35EFhkOajMw"
       },
       "other_device": {
         "request": {
@@ -390,7 +551,7 @@
             "user_name": ""
           }
         },
-        "sig": "W8oZu_2QHNpRWpI6p2XrwUVokSRvoBQmyC4BjyEKwD_yJF1n0AIBZWfTYJ8znTbVMX4Yd6GvPVfxJTEvqYYZDQ"
+        "sig": "O4gmD-ol35IroowATVipSt58m6lx5X0BNCiRhi6oW66HmLFNk6AlRudIJya8SpAua-ueYSthRxjtHfxy9YiVPw"
       },
       "not_held": {
         "request": {
@@ -424,7 +585,7 @@
             "user_name": ""
           }
         },
-        "sig": "RI7ObensdqGVgQYvgkWR1H-x6UsQozjpdJxBgXGzqkdpXlg5tmzSgyHvBULlwBuXDjXymH-cj8_a4-wRVSZnkQ"
+        "sig": "uD78wFKG8S_lHKE1fhNqvLvjtGtjZUkyR5pPxmHtph7KJ6ygC9gvxYI_X11EuH_oiqhaUhNpxjERHbPU39Zfbg"
       },
       "insecure_origin": {
         "request": {
@@ -458,7 +619,7 @@
             "user_name": ""
           }
         },
-        "sig": "Ro0EfF7MNeyYxmjvzr2YAqd8Nd1PaoWHRTLYiQdxsOVTu4fAxCrbcrlwHBePB2FSb5KfA0OLdD1U1wVSiJ67WA"
+        "sig": "DdiejbH4O9QX6XEOYuhMM3qQCUPRth5mMh0OJfCKWntKE9gE7hQ_oYUcbPer7Zol52Kam13FP-xGSp2UYK8LdA"
       },
       "short_challenge": {
         "request": {
@@ -492,7 +653,7 @@
             "user_name": ""
           }
         },
-        "sig": "nGYWNlUsE-JnQtPmOrNB_aFdWYC1YUDyEqup25E6eWpW8xdqYzWYH-scwdW79CTVj-ihR-UYnUMgZtz13zVjVQ"
+        "sig": "dXS-cu1TmDG3a-62fDIXBFW-Ksa2u-35YB6Q-jReaLzNuXo7jdeFr6Ar1hU8thVLukNDTrVulcJyAaIMtTmb2w"
       }
     }
   }

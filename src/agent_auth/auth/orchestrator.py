@@ -137,13 +137,23 @@ class Orchestrator:
             keys=self.vault.key_requests(ctx.origin, ctx.account.label, methods),
         )
 
-    async def login(self, *, session: str, page: Any, account: Account, agent: AgentInfo, reason: str = "") -> LoginOutcome:
+    async def login(
+        self,
+        *,
+        session: str,
+        page: Any,
+        account: Account,
+        agent: AgentInfo,
+        reason: str = "",
+        grants: list[Grant] | None = None,
+    ) -> LoginOutcome:
+        """`grants` are approvals already given for this very login (a session hand-over's), used before asking."""
         ctx = AuthContext(
             session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
         )
         site = self.policy.for_origin(ctx.origin)
         steps: list[str] = []
-        mine: list[Grant] = []  # grants obtained by this login; they die with it
+        mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
         started = time.time()
 
         def done(status: str, detail: str) -> LoginOutcome:

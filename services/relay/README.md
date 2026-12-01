@@ -96,3 +96,7 @@ Stream `data` is ciphertext the relay cannot read: both ends derive the keys
 from one-time keys exchanged in a signed hand-off request and decision (see
 `src/agent_auth/handoff.py`). The relay keeps only the newest picture, so a
 slow phone skips frames instead of falling behind.
+| `POST /v1/mailboxes/{id}/admin` | device | Queue a signed admin call (protocol/ADMIN.md). |
+| `GET /v1/mailboxes/{id}/admin?wait=25` | broker | Long-poll for queued admin calls. 204 if none. |
+| `POST /v1/mailboxes/{id}/admin/{cid}/result` | broker | Post the sealed, signed result. |
+| `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device | Long-poll for it; delivered once. |
