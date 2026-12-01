@@ -103,13 +103,44 @@ class ApprovalService:
         grant no longer opens it and is passed over, so the caller asks again.
         """
         now = int(self._clock())
-        self._grants = [g for g in self._grants if now < g.expires_at]
-        for grant in self._grants:
+        for grant in self._live():
             if grant.covers(origin, account, method, now) and (items or set()) <= set(grant.keys):
                 return grant
         return None
 
+    def _live(self) -> list[Grant]:
+        """Standing grants that still count.
+
+        A grant ends when its time is up, and also when the approver that gave
+        it is no longer paired or no longer accepted for that site: removing a
+        phone, or tightening policy, must take effect now and not whenever the
+        grants it left behind happen to run out.
+        """
+        now = int(self._clock())
+        kept = []
+        for grant in self._grants:
+            device = self._devices.get(grant.device_id)
+            if now < grant.expires_at and device is not None and self._may_approve(device, grant.origin):
+                kept.append(grant)
+        self._grants = kept
+        return kept
+
+    def standing(self) -> list[dict]:
+        """What is currently approved ahead of time, without any key material."""
+        now = int(self._clock())
+        return [
+            {
+                "origin": g.origin,
+                "account": g.account,
+                "methods": [m.value for m in g.methods],
+                "device_id": g.device_id,
+                "seconds_left": g.expires_at - now,
+            }
+            for g in self._live()
+        ]
+
     def revoke_all(self) -> int:
+        """End every standing grant now. The released keys go with them."""
         n = len(self._grants)
         self._grants.clear()
         self._audit.append("grants.revoked", count=n)
