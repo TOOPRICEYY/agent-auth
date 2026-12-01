@@ -25,11 +25,13 @@ storage with biometrics and push. Before push works, set an EAS project id
 | `app/pair.tsx` | QR scanner for `agent-auth pair` |
 | `app/approval/[id].tsx` | The request, and Approve / Deny |
 | `app/transfer/[id].tsx` | Add another phone as an approver: scan it, then share the vault keys |
-| `app/settings.tsx` | Paired computers, this phone's code, erase keys |
+| `app/settings.tsx` | Paired computers, this phone's code, agent passkeys held here, erase keys |
 | `src/protocol/` | Wire types and canonical JSON (twin of the Python side) |
 | `src/crypto/` | P-256 signing and sealed boxes (twin of `agent_auth/sealed.py`); `DeviceKey` is the seam for hardware-backed keys |
 | `src/approvals/` | Verify requests, release vault keys, build and sign decisions |
 | `src/transfer/` | Key transfer to a second phone, and the device card it scans |
+| `src/passkeys/` | Enclave-mode passkeys: the checks and byte formats (`ceremony.ts`, pure and tested) and the list of keys held here (`enclave.ts`) |
+| `modules/enclave-passkeys/` | Local Expo native module (iOS, Swift): makes passkey keys in the Secure Enclave and signs with them after Face ID. Autolinked from `modules/`; built into the app, so it needs a development or TestFlight build. Absent on Android, where enclave mode is not offered |
 | `src/storage/` | Pairings (one per computer) and this phone's single identity |
 | `src/pairing/`, `src/relay/`, `src/notifications/`, `src/otp/` | As named |
 

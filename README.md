@@ -152,7 +152,7 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
 5. Ask the agent to `login`. Your phone rings. (The daemon notices the
    pairing by itself; no restart.)
 
-Passkeys, policy, syncing the vault between computers and adding a second
+Passkeys (including enclave mode, where the key never leaves your phone or Mac), policy, syncing the vault between computers and adding a second
 phone are covered in **[docs/GUIDE.md](docs/GUIDE.md)**.
 
 ## MCP tools

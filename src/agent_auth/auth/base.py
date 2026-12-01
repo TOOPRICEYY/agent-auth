@@ -63,6 +63,11 @@ class AuthContext:
     # "totp" (value: the time step of the last code). A secret the site did
     # not accept is not sent again; wrong answers in a row lock accounts.
     sent: dict[str, int] = field(default_factory=dict)
+    # For a method that asks for its own approval mid-step (an enclave-mode
+    # passkey, whose approval must carry the page's challenge).
+    approvals: Any = None  # ApprovalService
+    agent: Any = None  # AgentInfo
+    reason: str = ""
 
 
 class AuthMethod(Protocol):
@@ -74,3 +79,9 @@ class AuthMethod(Protocol):
         ...
 
     async def perform(self, ctx: AuthContext, challenge: Challenge) -> StepResult: ...
+
+
+def asks_own_approval(method: AuthMethod, ctx: AuthContext) -> bool:
+    """True if `method` gets its approval inside perform() rather than before it."""
+    check = getattr(method, "asks_own_approval", None)
+    return bool(check and check(ctx))

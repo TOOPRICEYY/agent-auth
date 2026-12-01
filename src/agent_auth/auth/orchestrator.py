@@ -23,7 +23,7 @@ from typing import Any
 from agent_auth.approvals.models import AgentInfo, Grant, Method
 from agent_auth.approvals.service import ApprovalError, ApprovalService
 from agent_auth.audit.log import AuditLog
-from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus
+from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus, asks_own_approval
 from agent_auth.auth.detect import detect_settled
 from agent_auth.auth.human import HumanMethod
 from agent_auth.auth.otp import OtpMethod
@@ -99,6 +99,9 @@ class Orchestrator:
             if m.method not in (Method.HUMAN, Method.PUSH_2FA, Method.OTP)
             and site.allows(m.method)
             and m.available(ctx)
+            # An enclave-mode passkey is approved on its own, together with
+            # the challenge it signs; it releases nothing from the vault.
+            and not asks_own_approval(m, ctx)
         ]
 
     async def _grant(
@@ -180,7 +183,11 @@ class Orchestrator:
                     "passkey on the site and enrol it again with `agent-auth passkey add`",
                 )
 
-            if site.needs_approval(method.method):
+            if asks_own_approval(method, ctx):
+                # Asked inside perform(), always, whatever the site's policy
+                # says: the approver must sign, so the approver must be asked.
+                ctx.approvals, ctx.agent, ctx.reason = self.approvals, agent, reason
+            elif site.needs_approval(method.method):
                 try:
                     ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP, mine)
                 except ApprovalError as e:
@@ -196,6 +203,8 @@ class Orchestrator:
                 result = await method.perform(ctx, challenge)
             except PermissionError as e:
                 return done("failed", str(e))
+            except ApprovalError as e:
+                return done("denied", str(e))
             except NotImplementedError as e:
                 return done("needs_human", str(e))
             steps.append(f"{method.method.value}:{result.status.value}")
