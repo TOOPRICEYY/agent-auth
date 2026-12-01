@@ -1,0 +1,10 @@
+{
+  "name": "enclave-passkeys",
+  "version": "0.1.0",
+  "description": "Agent passkeys held in the iPhone's Secure Enclave (agent-auth enclave mode)",
+  "main": "index.ts",
+  "license": "MIT",
+  "author": "agent-auth",
+  "homepage": "https://github.com/TOOPRICEYY/agent-auth",
+  "private": true
+}

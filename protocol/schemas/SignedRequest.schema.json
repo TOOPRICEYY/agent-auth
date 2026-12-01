@@ -100,6 +100,18 @@
           "description": "True if the phone should relay a one-time code.",
           "title": "Wants Otp",
           "type": "boolean"
+        },
+        "webauthn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebAuthnRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Enclave mode only: a passkey ceremony the approver performs. Absent otherwise."
         }
       },
       "required": [
@@ -128,6 +140,60 @@
       ],
       "title": "Method",
       "type": "string"
+    },
+    "WebAuthnOp": {
+      "enum": [
+        "create",
+        "get"
+      ],
+      "title": "WebAuthnOp",
+      "type": "string"
+    },
+    "WebAuthnRequest": {
+      "additionalProperties": false,
+      "description": "A passkey ceremony for an approver to perform itself (enclave mode).\n\nThe approver holds the private key, so it must be told exactly what to\nsign. It does not take the broker's word for any of it: it checks that\n`client_data_json` names the origin shown on its screen and that `rp_id`\nbelongs to that origin, and it builds the authenticator data (which names\nthe site the signature is for) itself.",
+      "properties": {
+        "client_data_json": {
+          "description": "base64url of the exact clientDataJSON bytes the page will receive.",
+          "title": "Client Data Json",
+          "type": "string"
+        },
+        "credential_ids": {
+          "description": "get: which of that approver's keys may answer (base64url).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Credential Ids",
+          "type": "array"
+        },
+        "device_id": {
+          "description": "The approver that holds (get) or will create (create) the key.",
+          "title": "Device Id",
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/WebAuthnOp"
+        },
+        "rp_id": {
+          "description": "The site's relying-party id: the origin's host or a parent domain of it.",
+          "title": "Rp Id",
+          "type": "string"
+        },
+        "user_name": {
+          "default": "",
+          "description": "create: the account name the site gave, for the approver's list.",
+          "title": "User Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "device_id",
+        "rp_id",
+        "client_data_json"
+      ],
+      "title": "WebAuthnRequest",
+      "type": "object"
     },
     "WrappedKey": {
       "additionalProperties": false,

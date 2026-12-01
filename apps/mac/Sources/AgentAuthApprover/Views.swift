@@ -135,6 +135,32 @@ struct RequestCard: View {
                 row("Agent says", "“" + plain(request.reason) + "” (not verified)")
             }
 
+            let ceremony = model.ceremony(of: item)
+            switch ceremony {
+            case .none:
+                EmptyView()
+            case .some(.failure(let problem)):
+                Text(problem.text).font(.callout).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            case .some(.success(.create(let rpID, let userName))):
+                Text(
+                    "Create the agent's passkey for \(plain(rpID, limit: 80))"
+                        + (userName.isEmpty ? "" : " (account \(plain(userName, limit: 80)))")
+                        + " in this Mac's Secure Enclave. It can never be copied off this Mac, and every sign-in "
+                        + "with it will ask you here."
+                )
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            case .some(.success(.get(let rpID, _, _, _))):
+                Text(
+                    "Sign in to \(plain(rpID, limit: 80)) with the agent's passkey from this Mac's Secure Enclave. "
+                        + "The signature works for this one sign-in only."
+                )
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            let ceremonyBlocked: Bool = {
+                if case .some(.failure) = ceremony { return true }
+                return false
+            }()
+
             switch standing {
             case .separate:
                 EmptyView()
@@ -173,7 +199,7 @@ struct RequestCard: View {
                     Button("Approve with \(model.strengthLabel)…") {
                         Task { await model.answer(item, Choice(verdict: .approve, ttl: ttl, otp: code)) }
                     }
-                    .disabled(request.wantsOTP && code.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(ceremonyBlocked || (request.wantsOTP && code.trimmingCharacters(in: .whitespaces).isEmpty))
                 }
             }
             .disabled(model.busy)

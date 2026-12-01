@@ -352,7 +352,7 @@ the challenge on screen, answer it or say a human is needed.
 | `password` | Type username and password into the pinned origin | password | Handles identifier-first flows |
 | `totp` | Compute the authenticator code (RFC 6238) and type it | TOTP seed | Holding the seed *is* holding the factor; approval is what keeps it a second factor |
 | `otp` | Site sends an SMS/email code; you enter it in the app; it returns encrypted inside the signed decision | none | A relay, since the code does not exist until the site sends it |
-| `passkey` | The agent's own passkey, presented through Chrome's virtual authenticator | passkey private key | See below |
+| `passkey` | The agent's own passkey, presented through Chrome's virtual authenticator (default), or signed on an approver's Secure Enclave (enclave mode, opt-in) | passkey private key (default); none (enclave mode) | See below |
 | `push_2fa` | The site pushes to *its* app (Duo, Google); we tell you why your phone is buzzing and wait | none | Stub |
 | `human` | Hand over the visible window | none | CAPTCHA, unknown challenges, human-only sites |
 
@@ -369,6 +369,46 @@ a software key can be copied by whoever can decrypt the vault, which is the
 same exposure as the password next to it: it needs your phone's approval. `pando85/passless` does this at the
 OS level (a virtual USB security key) and is a candidate second backend, on
 Linux only.
+
+**Enclave-mode passkeys (opt-in, per passkey).** `agent-auth passkey add
+--enclave <approver>` makes the agent's passkey inside that approver's Secure
+Enclave instead (the iPhone app or the Mac approver), so the private key never
+exists anywhere else. The broker keeps only the public key and which approver
+holds it. Because the key cannot come to the browser, the browser's request
+goes to the key:
+
+1. For the length of one ceremony, the broker attaches a bridge to the page
+   over the DevTools Protocol (`auth/webauthn_bridge.py`): a binding the page
+   can call, and a script that routes `navigator.credentials.get`/`create`
+   for public-key requests through it. Chrome reports which JavaScript context
+   made each call, so the origin comes from Chrome, not from the page. Calls
+   from embedded frames and from any other origin are refused.
+2. The broker writes the clientDataJSON (type, the site's challenge, the
+   origin) and sends an approval request whose signed `webauthn` field carries
+   it, with the site id (rp_id) and which keys may answer. Only the approver
+   holding the key can approve; no standing grant is offered.
+3. The approver checks, from that request alone, that the clientDataJSON
+   names the origin on its screen and that the rp_id belongs to it. It builds
+   the authenticator data itself (site hash, user-present and user-verified
+   flags, counter 0, not backup-eligible), and the Enclave signs
+   `authenticatorData || SHA-256(clientDataJSON)` after Face ID or Touch ID.
+4. The broker verifies the signature against the stored public key and the
+   site hash before handing the page a PublicKeyCredential built from it.
+   Registration works the same way with a new key and "none" attestation.
+
+Why the DevTools Protocol and not Chrome's `webAuthenticationProxy` extension
+API, which exists for exactly this (remote desktop sign-in): that API needs an
+extension loaded in the browser, and branded Chrome no longer loads unpacked
+extensions from the command line the broker starts it with. Chromium's source
+confirms the API hands the extension the caller's real origin, so it is the
+right route for your own everyday Chrome through the companion extension; that
+is listed under "Next". The CDP route has one cost: the page receives a
+credential object built by script rather than by Chrome's authenticator, which
+a site inspecting its own JavaScript closely could detect.
+
+The trade, which is why it is opt-in: the approver must be online for every
+sign-in, each sign-in needs a biometric there (no timed grants), and the key
+cannot be backed up or transferred, so each approver enrols its own.
 
 ### Technology
 
@@ -421,6 +461,7 @@ sites you sign in to is itself sensitive.
 | Orchestrator, origin pinning, policy file, audit log | Implemented, tested |
 | Password and TOTP methods | Implemented, tested against a fake site in real Chromium |
 | Passkey virtual authenticator, enrol and sign in | Implemented; tested against a local WebAuthn page and, by hand, against webauthn.io in real Chrome. `agent-auth passkey add` enrols one. Unusual sign-in buttons need a `passkey_button` entry in policy |
+| Enclave-mode passkeys (`passkey add --enclave`) | Broker side implemented and tested in real Chromium against a local WebAuthn page, with a Python stand-in for the approver; protocol pinned by shared vectors (Python, TypeScript, Swift). iPhone: native Secure Enclave module and screens written, **not yet built or run on a device**. Mac: written, compiled and unit-tested in CI only, **not yet run on a Mac**. Not yet tried against a real site |
 | Challenge detection | Heuristic; expect per-site recipes |
 | OTP method | Broker side written; phone capture is manual entry; the code is encrypted end to end |
 | Vault with phone-held keys, `agent-auth vault add/list/remove` | Implemented; tested in both languages and by a real login from the encrypted file |
@@ -453,3 +494,6 @@ sites you sign in to is itself sensitive.
 3. Hardware-backed phone keys (Secure Enclave / StrongBox), then metadata encryption.
 4. Level 2 isolation packaging.
 5. Per-site recipes for detection, starting with the sites you use.
+6. Enclave-mode passkeys in your own Chrome through the companion extension,
+   using `chrome.webAuthenticationProxy`; a passkey list with delete in the
+   Mac approver (the iPhone app has one).

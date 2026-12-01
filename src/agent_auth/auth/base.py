@@ -59,6 +59,11 @@ class AuthContext:
     # What that approval unlocked. Methods read secrets from here and nowhere
     # else: `vault` itself has no way to hand one out.
     secrets: Unlocked = field(default_factory=Unlocked)
+    # For a method that asks for its own approval mid-step (an enclave-mode
+    # passkey, whose approval must carry the page's challenge).
+    approvals: Any = None  # ApprovalService
+    agent: Any = None  # AgentInfo
+    reason: str = ""
 
 
 class AuthMethod(Protocol):
@@ -70,3 +75,9 @@ class AuthMethod(Protocol):
         ...
 
     async def perform(self, ctx: AuthContext, challenge: Challenge) -> StepResult: ...
+
+
+def asks_own_approval(method: AuthMethod, ctx: AuthContext) -> bool:
+    """True if `method` gets its approval inside perform() rather than before it."""
+    check = getattr(method, "asks_own_approval", None)
+    return bool(check and check(ctx))

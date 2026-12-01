@@ -1,0 +1,23 @@
+{
+  "note": "Signed with fixed test keys.",
+  "device_public_key": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+  "decision": {
+    "v": 1,
+    "request_id": "req_wa_get",
+    "request_hash": "on07EXZtp6UHZkk28OSIgajq0ENqdw7um0xr-7VZtlM",
+    "verdict": "approve",
+    "scope": "once",
+    "ttl_s": 0,
+    "device_id": "dev_test",
+    "decided_at": 1800000010,
+    "keys": [],
+    "otp": null,
+    "webauthn": {
+      "credential_id": "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc",
+      "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAA",
+      "signature": "MEQCIAn1JxyRjvlU_PC--gytq4Dskr2zB5xTwXjpPWHHHEEgAiBLzZYpoHGLQXJ1AUBsLlYr1hyfpjNlUbo-axPjN-vlFg",
+      "public_key": ""
+    }
+  },
+  "sig": "GYRBLTFC8SZ0yWZECh5NPxpAohDGd6_e7v0jwXUBoDwR9q-V8SsYRVBd9wba-M4DIoTEgjuxfN-ktk7y-VjyVA"
+}

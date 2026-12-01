@@ -67,3 +67,37 @@ def test_broker_accepts_the_phone_decision(tmp_path, audit):
     assert grant.expires_at == broker["request"]["created_at"] + 20 + 900
     assert grant.keys == {"itm_test": b64u_decode(broker["item_key"])}
     assert broker["item_key"] not in repr(grant) and "itm_test" not in repr(grant)
+
+
+def test_phone_passkey_signature_verifies_and_is_accepted(tmp_path, audit):
+    """Enclave mode: the phone's sign-in result passes the broker's checks and a site's."""
+    from agent_auth import webauthn as wa
+
+    vectors = broker["webauthn"]
+    answer = json.loads((VECTORS / "device-webauthn-v1.json").read_text())
+    devices = DeviceRegistry(tmp_path / "devices.json")
+    devices.add("dev_test", "Test phone", answer["device_public_key"], broker["pairing"]["device"]["enc_public_key"])
+    svc = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, channels=[], audit=audit,
+        clock=lambda: vectors["get"]["request"]["created_at"] + 20,
+    )
+    grant = svc.accept(
+        SignedRequest(request=vectors["get"]["request"], sig=vectors["get"]["sig"]),
+        SignedDecision(decision=answer["decision"], sig=answer["sig"]),
+    )
+    result = grant.webauthn
+    assert result.authenticator_data == vectors["get"]["authenticator_data"]
+    auth = wa.unb64u(result.authenticator_data)
+    wa.check_auth_data(wa.parse_auth_data(auth), "github.com", creating=False)
+    client_data = wa.unb64u(vectors["get"]["request"]["webauthn"]["client_data_json"])
+    wa.verify_assertion(wa.unb64u(vectors["passkey_public_key"]), auth, client_data, wa.unb64u(result.signature))
+
+
+def test_created_passkey_vector_parses():
+    from agent_auth import webauthn as wa
+
+    vectors = broker["webauthn"]
+    parsed = wa.parse_auth_data(wa.unb64u(vectors["create"]["authenticator_data"]))
+    wa.check_auth_data(parsed, "github.com", creating=True)
+    assert wa.b64u(parsed.credential_id) == vectors["credential_id"]
+    assert wa.b64u(parsed.public_point) == vectors["passkey_public_key"]

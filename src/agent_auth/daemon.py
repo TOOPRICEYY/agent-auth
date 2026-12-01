@@ -622,6 +622,9 @@ class EnrolIn(BaseModel):
     url: str
     account: str = "default"
     wait_s: int = 120
+    # Enclave mode: the approver (device id or name) that makes and keeps the
+    # key. Empty means the default, vault mode.
+    enclave: str = ""
 
 
 @app.post("/sessions/{name}/passkey")
@@ -650,9 +653,23 @@ async def enrol_passkey(name: str, body: EnrolIn):
     if why := _windows_unavailable():
         return {"status": "failed", "detail": f"{why} Registering a passkey needs that window."}
 
+    holder = None
+    if body.enclave:
+        broker = _broker()
+        holder = next(
+            (d for d in broker.devices.list() if body.enclave in (d.device_id, d.name)),
+            None,
+        )
+        if holder is None:
+            raise HTTPException(400, f"no paired approver is called {body.enclave!r}; see `agent-auth devices`")
+        if not broker.policy.may_approve(holder, origin):
+            raise HTTPException(400, f"policy does not accept {holder.name} as an approver for {origin}")
+
     ctx = await _ctx_for(name, headless=False)
     page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
     await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+    if holder is not None:
+        return await _enrol_enclave(page, origin, body, holder)
     credential = await enroll(page, wait_ms=max(5, min(body.wait_s, 600)) * 1000)
     if credential is None:
         return {"status": "timeout", "detail": "no passkey was registered in the window before time ran out"}
@@ -667,3 +684,35 @@ async def enrol_passkey(name: str, body: EnrolIn):
         return {"status": "failed", "detail": str(e)}
     broker.audit.append("vault.added", origin=origin, account=body.account, kinds=["passkey"], rp_id=credential.rp_id)
     return {"status": "stored", "detail": f"passkey for {credential.rp_id} stored as {origin} [{body.account}]"}
+
+
+async def _enrol_enclave(page, origin: str, body: EnrolIn, holder) -> dict:
+    """Enclave mode: the approver makes the key and keeps it; the vault records only its public half."""
+    from agent_auth.approvals.service import ApprovalError
+    from agent_auth.auth.enclave_passkey import EnclaveRefused, enrol
+
+    broker = _broker()
+    try:
+        passkey = await enrol(
+            page,
+            origin=origin,
+            account=body.account,
+            holder=holder.device_id,
+            existing=broker.vault.enclave_passkeys(origin, body.account),
+            approvals=broker.approvals,
+            audit=broker.audit,
+            wait_s=max(5, min(body.wait_s, 600)),
+        )
+    except (EnclaveRefused, ApprovalError) as e:
+        return {"status": "failed", "detail": str(e)}
+    if passkey is None:
+        return {"status": "timeout", "detail": "no passkey was registered in the window before time ran out"}
+    broker.vault.save_enclave_passkey(origin, body.account, passkey)
+    broker.audit.append(
+        "vault.added", origin=origin, account=body.account, kinds=["passkey"], rp_id=passkey.rp_id, held_by=holder.device_id
+    )
+    return {
+        "status": "stored",
+        "detail": f"passkey for {passkey.rp_id} created on {holder.name} and recorded as {origin} [{body.account}]",
+        "enclave": holder.name,
+    }

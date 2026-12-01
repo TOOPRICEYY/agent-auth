@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth import sealed
 from agent_auth.approvals import signing
@@ -126,3 +128,69 @@ def _no_installed_separate_user_mode(tmp_path, monkeypatch):
     from agent_auth import separate
 
     monkeypatch.setattr(separate, "CONFIG_DIR", tmp_path / "no-system-config")
+
+
+class EnclavePhone(Phone):
+    """A phone in enclave mode: keeps passkey private keys itself and signs on request.
+
+    Mirrors the checks in apps/mobile/src/passkeys/ceremony.ts: the
+    clientDataJSON must name the origin on screen, the rp_id must belong to
+    it, and the authenticator data (which names the site) is built here, not
+    taken from the broker.
+    """
+
+    def __init__(self, device_id: str = "dev_test", name: str = "Test phone"):
+        super().__init__(device_id, name)
+        self.passkeys: dict[str, tuple[str, ec.EllipticCurvePrivateKey]] = {}  # credential id -> (rp_id, key)
+        self.refusals: list[str] = []
+
+    def perform(self, request):
+        import hashlib
+        import json as _json
+        import secrets as _secrets
+
+        from agent_auth import webauthn as wa
+        from agent_auth.approvals.models import WebAuthnResult
+        from agent_auth.auth.passkey import rp_id_matches
+
+        ceremony = request.webauthn
+        client_data = _json.loads(wa.unb64u(ceremony.client_data_json))
+        expected = "webauthn." + ceremony.op.value
+        if (
+            ceremony.device_id != self.device_id
+            or client_data.get("type") != expected
+            or client_data.get("origin") != request.origin
+            or client_data.get("crossOrigin") is True
+            or not rp_id_matches(ceremony.rp_id, request.origin)
+        ):
+            self.refusals.append("ceremony does not match the request on screen")
+            return None
+        if ceremony.op.value == "create":
+            key = ec.generate_private_key(ec.SECP256R1())
+            credential_id = _secrets.token_bytes(32)
+            point = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+            self.passkeys[wa.b64u(credential_id)] = (ceremony.rp_id, key)
+            data = wa.auth_data(ceremony.rp_id, wa.UP | wa.UV | wa.AT, 0, wa.attested_credential(credential_id, point))
+            return WebAuthnResult(
+                credential_id=wa.b64u(credential_id), authenticator_data=wa.b64u(data), public_key=wa.b64u(point)
+            )
+        held = [c for c in ceremony.credential_ids if c in self.passkeys and self.passkeys[c][0] == ceremony.rp_id]
+        if not held:
+            self.refusals.append("no such passkey here")
+            return None
+        _, key = self.passkeys[held[0]]
+        data = wa.auth_data(ceremony.rp_id, wa.UP | wa.UV, 0)
+        message = data + hashlib.sha256(wa.unb64u(ceremony.client_data_json)).digest()
+        signature = key.sign(message, ec.ECDSA(hashes.SHA256()))
+        return WebAuthnResult(credential_id=held[0], authenticator_data=wa.b64u(data), signature=wa.b64u(signature))
+
+    def decide(self, signed_request, verdict=Verdict.APPROVE, **kwargs):
+        signed = super().decide(signed_request, verdict, **kwargs)
+        request = signed_request.request
+        if verdict is not Verdict.APPROVE or request.webauthn is None:
+            return signed
+        result = self.perform(request)
+        if result is None:
+            return super().decide(signed_request, Verdict.DENY, **kwargs)
+        decision = signed.decision.model_copy(update={"webauthn": result})
+        return SignedDecision(decision=decision, sig=signing.sign(self.key, decision.model_dump(mode="json")))

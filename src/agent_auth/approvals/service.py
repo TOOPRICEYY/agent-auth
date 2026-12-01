@@ -29,6 +29,7 @@ from agent_auth.approvals.models import (
     SignedDecision,
     SignedRequest,
     Verdict,
+    WebAuthnRequest,
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
@@ -160,8 +161,14 @@ class ApprovalService:
         wants_otp: bool = False,
         keys: list[WrappedKey] | None = None,
         reply_private: ec.EllipticCurvePrivateKey | None = None,
+        webauthn: WebAuthnRequest | None = None,
     ) -> SignedRequest:
         now = int(self._clock())
+        if webauthn is not None:
+            # A passkey signature answers one challenge, so there is nothing a
+            # standing grant could reuse, and the key lives on the approver,
+            # so there are no vault keys to release.
+            max_ttl_s, keys = 0, []
         # A fresh key pair per request. Whatever the phone releases is sealed
         # to it, so the relay cannot read released keys or codes, and a reply
         # captured from one request is useless for any other.
@@ -180,6 +187,7 @@ class ApprovalService:
             wants_otp=wants_otp,
             reply_key=signing.public_key_b64u(reply_private),
             keys=keys or [],
+            webauthn=webauthn,
         )
         self._reply_keys[request.id] = reply_private
         return SignedRequest(request=request, sig=signing.sign(self._key, request.model_dump(mode="json")))
@@ -222,6 +230,16 @@ class ApprovalService:
             self._audit.append("approval.denied", request_id=request.id, origin=request.origin, device=device.device_id)
             raise ApprovalDenied("the human denied this login")
 
+        if request.webauthn is not None:
+            if decision.device_id != request.webauthn.device_id:
+                # Only the approver holding the key can sign. Another one saying
+                # yes would be a yes with no signature behind it.
+                raise ApprovalRejected("only the approver that holds this passkey can approve it")
+            if decision.webauthn is None:
+                raise ApprovalRejected("approval arrived without the passkey result; update the approver app")
+        elif decision.webauthn is not None:
+            raise ApprovalRejected("approval carries a passkey result nobody asked for")
+
         released, otp = self._open_reply(request, decision, reply_private)
 
         if decision.scope is GrantScope.TIMED:
@@ -244,6 +262,7 @@ class ApprovalService:
             device_id=device.device_id,
             otp=otp,
             keys=released,
+            webauthn=decision.webauthn,
         )
         if grant.scope is GrantScope.TIMED:
             self._grants.append(grant)

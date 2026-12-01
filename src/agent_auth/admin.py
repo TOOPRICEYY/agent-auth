@@ -416,8 +416,12 @@ def vault_add(url: str, label: str, username: str | None, want_password: bool, w
     return 0
 
 
-def passkey_add(url: str, label: str, session: str, wait_s: int) -> int:
-    """Have the daemon open the page and capture the passkey the person registers there."""
+def passkey_add(url: str, label: str, session: str, wait_s: int, enclave: str = "") -> int:
+    """Have the daemon open the page and capture the passkey the person registers there.
+
+    With `enclave`, that approver makes the key in its Secure Enclave and keeps
+    it; this computer records only the public half.
+    """
     from agent_auth import BASE, admin_headers
     from agent_auth.ensure import ensure_daemon
 
@@ -425,13 +429,18 @@ def passkey_add(url: str, label: str, session: str, wait_s: int) -> int:
     print(
         "A browser window is opening. Sign in if you are not already, then use the site's own\n"
         f"\"add a passkey\" button. Give it a name you will recognise, such as \"agent-auth\".\n"
-        f"Waiting up to {wait_s} seconds..."
+        + (
+            f"{enclave} will ask you to approve creating the key; it is made there and never leaves it.\n"
+            if enclave
+            else ""
+        )
+        + f"Waiting up to {wait_s} seconds..."
     )
     try:
         with httpx.Client(timeout=wait_s + 60, trust_env=False) as http:
             r = http.post(
                 f"{BASE}/sessions/{session}/passkey",
-                json={"url": url, "account": label, "wait_s": wait_s},
+                json={"url": url, "account": label, "wait_s": wait_s, "enclave": enclave},
                 headers=admin_headers(),
             )
     except httpx.HTTPError as e:
@@ -444,7 +453,13 @@ def passkey_add(url: str, label: str, session: str, wait_s: int) -> int:
     print(result["detail"])
     if result["status"] != "stored":
         return 1
-    print("Only your paired approvers can unlock it. To revoke the agent, delete that passkey on the site.")
+    if result.get("enclave"):
+        print(
+            f"Every sign-in with it needs {result['enclave']} online and your approval there. "
+            "To revoke the agent, delete that passkey on the site."
+        )
+    else:
+        print("Only your paired approvers can unlock it. To revoke the agent, delete that passkey on the site.")
     _sync(ensure_home())
     return 0
 
