@@ -98,7 +98,7 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
                 "device.paired", device=device.device_id, name=device.name, kind=device.kind, same_machine=local
             )
             if device.root:
-                print(f"Paired with {device.name} ({device.device_id}, {device.kind}). Restart the daemon to pick it up.")
+                print(f"Paired with {device.name} ({device.device_id}, {device.kind}). The running daemon picks it up by itself.")
             else:
                 print(
                     f"Paired with {device.name} ({device.device_id}, {device.kind}), but it does not count yet.\n"
