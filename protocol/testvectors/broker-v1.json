@@ -38,10 +38,38 @@
   },
   "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"keys\":[{\"ct\":\"AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo\",\"device_id\":\"dev_test\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"},{\"ct\":\"AAAA\",\"device_id\":\"dev_other\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"}],\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"reply_key\":\"BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE\",\"v\":1,\"wants_otp\":false}",
   "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
-  "sig": "t2s_VzrgybqAI145VtyEL7iYXsxFz75RBN1czO2OGjR3Tn5k0DXxCaa7yx5KRlA_nyZoSSmKYHELaj7hzxT16g",
+  "sig": "w0nCIH0WGyWy-jDkb_9pKdD94ULyyIGJiPNJOsQUpo7sSpmi85SOX2NTw8mQNDm8e3rx-NDCy6Jl3qZSjVfkEg",
   "device_enc_secret": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
   "reply_secret": "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tbY",
   "item_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "transfer": {
+    "request": {
+      "v": 1,
+      "kind": "key_transfer",
+      "id": "xfer_test_0001",
+      "broker_id": "brk_test",
+      "created_at": 1800000000,
+      "expires_at": 1800000300,
+      "device_id": "dev_test",
+      "new_device": {
+        "device_id": "dev_new",
+        "name": "New phone",
+        "enc_public_key": "BN9AZooNuBKMicY0_mnqNOq80J50s3V9VlN4gtHqadvGss7H6nY7jtTDPRydB9mtYNf5nbHCYgcf_4Flhf2G1Is"
+      },
+      "items": [
+        {
+          "item": "itm_test",
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo"
+        }
+      ]
+    },
+    "sig": "xooJGks884S6UzoadCmveKFHYi9UGEF5cepSWkV96vF4Bo-6-EgBsBXkWP0tPfmyNqP4OS6Sn5Zb6yGYFvyfrw",
+    "new_device_secret": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
+    "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMifQ"
+  },
   "pairing": {
     "secret": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0",
     "device": {

@@ -80,5 +80,58 @@ export interface SignedDecision {
 export interface PendingEnvelope {
   id: string;
   expires_at: number;
-  envelope: SignedRequest;
+  /** Unverified, and of either kind. See approvals/classify.ts. */
+  envelope: SignedRequest | SignedTransferRequest;
+}
+
+// -- key transfer: giving a second phone the vault keys --------------------------
+
+export interface NewDevice {
+  device_id: string;
+  name: string;
+  enc_public_key: string;
+}
+
+export interface TransferItem {
+  item: string;
+  origin: string;
+  account: string;
+  epk: string;
+  ct: string;
+}
+
+export interface TransferRequest {
+  v: 1;
+  /** Required and signed, so a transfer can never be read as a sign-in request or the reverse. */
+  kind: "key_transfer";
+  id: string;
+  broker_id: string;
+  created_at: number;
+  expires_at: number;
+  /** The phone being asked: one that already holds the keys. */
+  device_id: string;
+  /** Who the computer says should receive them. Never trusted; checked against a scan. */
+  new_device: NewDevice;
+  items: TransferItem[];
+}
+
+export interface SignedTransferRequest {
+  request: TransferRequest;
+  sig: string;
+}
+
+export interface TransferDecision {
+  v: 1;
+  kind: "key_transfer";
+  request_id: string;
+  request_hash: string;
+  verdict: Verdict;
+  device_id: string;
+  decided_at: number;
+  keys: ReleasedKey[];
+}
+
+export interface SignedTransferDecision {
+  decision: TransferDecision;
+  sig: string;
 }

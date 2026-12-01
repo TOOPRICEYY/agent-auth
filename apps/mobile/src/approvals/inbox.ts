@@ -1,29 +1,53 @@
 import { RelayClient } from "@/relay/client";
 import type { Pairing } from "@/storage/pairingStore";
-import type { SignedRequest } from "@/protocol/types";
+import type { SignedRequest, SignedTransferRequest } from "@/protocol/types";
 
-import { checkRequest } from "./decide";
+import { classify } from "./classify";
+
+/** A verified request together with the computer it came from. */
+export interface Entry<T> {
+  pairing: Pairing;
+  signed: T;
+}
 
 export interface Inbox {
-  requests: SignedRequest[];
-  /** Requests the relay offered that failed verification. Shown as a count, never as content. */
+  requests: Entry<SignedRequest>[];
+  transfers: Entry<SignedTransferRequest>[];
+  /** Requests a relay offered that failed verification. Shown as a count, never as content. */
   dropped: number;
+  /** Paired computers whose relay could not be reached. */
+  unreachable: number;
 }
 
 export const relayFor = (pairing: Pairing): RelayClient =>
   new RelayClient(pairing.relay, pairing.mailbox, pairing.deviceToken);
 
-/** Fetch pending requests and keep only those the paired computer really signed. */
-export async function fetchInbox(pairing: Pairing): Promise<Inbox> {
-  const pending = await relayFor(pairing).pending();
+/**
+ * Fetch what is pending for every paired computer and keep only what that
+ * computer really signed. Each envelope is checked against the key of the
+ * pairing whose mailbox it arrived in, so one computer (or its relay) cannot
+ * speak for another.
+ */
+export async function fetchInbox(pairings: Pairing[]): Promise<Inbox> {
+  const inbox: Inbox = { requests: [], transfers: [], dropped: 0, unreachable: 0 };
   const now = Math.floor(Date.now() / 1000);
-  const broker = { id: pairing.brokerId, publicKey: pairing.brokerPublicKey };
-  const requests: SignedRequest[] = [];
-  let dropped = 0;
-  for (const item of pending) {
-    const problem = checkRequest(item.envelope, broker, now);
-    if (problem === null) requests.push(item.envelope);
-    else if (problem !== "expired") dropped += 1;
-  }
-  return { requests, dropped };
+  await Promise.all(
+    pairings.map(async (pairing) => {
+      let pending;
+      try {
+        pending = await relayFor(pairing).pending();
+      } catch {
+        inbox.unreachable += 1;
+        return;
+      }
+      const broker = { id: pairing.brokerId, publicKey: pairing.brokerPublicKey };
+      for (const item of pending) {
+        const result = classify(item.envelope, broker, pairing.deviceId, now);
+        if (result.kind === "approval") inbox.requests.push({ pairing, signed: result.signed });
+        else if (result.kind === "transfer") inbox.transfers.push({ pairing, signed: result.signed });
+        else if (result.kind === "dropped") inbox.dropped += 1;
+      }
+    }),
+  );
+  return inbox;
 }

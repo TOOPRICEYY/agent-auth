@@ -62,6 +62,30 @@ encrypted under a key that only your paired phone can unlock, so pair first.
 The computer cannot read the vault on its own; see "The vault" in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## Sync the vault between your computers
+
+Both machines need Tailscale. Pair your phone with each one, then:
+
+```bash
+agent-auth sync invite      # on one machine: prints a one-time code
+agent-auth sync join        # on the other: paste the code at the prompt
+agent-auth sync now         # any time; it also runs after changes and every 5 minutes
+```
+
+Only ciphertext moves, only over the tailnet, and only between machines you
+linked.
+
+## Add a second phone
+
+```bash
+agent-auth pair --relay http://<relay-host>:8787    # scan with the new phone
+agent-auth devices                                  # note the new phone's id
+agent-auth devices --grant <new-phone-id>           # then follow the prompt on the old phone
+```
+
+The old phone scans a code on the new phone's screen and re-locks the vault
+keys for it. No private key leaves either phone.
+
 MCP tools: `login`, `list_accounts`, and from upstream `sign_in`,
 `complete_sign_in`, `browse`, `list_sessions`, `revoke`.
 

@@ -124,6 +124,74 @@ class SignedDecision(BaseModel):
     sig: str = Field(description="base64url ECDSA P-256/SHA-256 signature (raw r||s) by the device key.")
 
 
+# -- key transfer: giving a second phone the vault keys ---------------------------
+#
+# A separate pair of messages rather than a new Method on ApprovalRequest,
+# because the two must never be confused: approving a login releases a few keys
+# to the broker for a moment; approving a transfer hands every key to another
+# device for good. `kind` is required and signed, and the login messages forbid
+# unknown fields, so neither can be parsed as the other.
+
+TRANSFER_TTL_S = 300
+
+
+class NewDevice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device_id: str
+    name: str
+    enc_public_key: str
+
+
+class TransferItem(BaseModel):
+    """One vault key as the existing phone holds it, with the labels needed to open it."""
+
+    model_config = ConfigDict(extra="forbid")
+    item: str
+    origin: str
+    account: str
+    epk: str
+    ct: str
+
+
+class TransferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = PROTOCOL_VERSION
+    kind: Literal["key_transfer"]
+    id: str
+    broker_id: str
+    created_at: int
+    expires_at: int
+    device_id: str = Field(description="The phone being asked: one that already holds the keys.")
+    new_device: NewDevice = Field(description="Who the broker says should receive them. The phone checks this itself.")
+    items: list[TransferItem]
+
+
+class SignedTransferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: TransferRequest
+    sig: str
+
+
+class TransferDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = PROTOCOL_VERSION
+    kind: Literal["key_transfer"]
+    request_id: str
+    request_hash: str
+    verdict: Verdict
+    device_id: str
+    decided_at: int
+    keys: list[ReleasedKey] = Field(default_factory=list, description="Item keys re-sealed to the new device.")
+
+
+class SignedTransferDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: TransferDecision
+    sig: str
+
+
 class Grant(BaseModel):
     """What an approval turns into inside the broker. Never leaves the machine."""
 

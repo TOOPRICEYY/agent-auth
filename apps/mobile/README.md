@@ -23,10 +23,13 @@ storage with biometrics and push. Before push works, set an EAS project id
 | `app/index.tsx` | Inbox of pending requests |
 | `app/pair.tsx` | QR scanner for `agent-auth pair` |
 | `app/approval/[id].tsx` | The request, and Approve / Deny |
-| `app/settings.tsx` | Paired computer, unpair |
+| `app/transfer/[id].tsx` | Add another phone as an approver: scan it, then share the vault keys |
+| `app/settings.tsx` | Paired computers, this phone's code, erase keys |
 | `src/protocol/` | Wire types and canonical JSON (twin of the Python side) |
 | `src/crypto/` | P-256 signing and sealed boxes (twin of `agent_auth/sealed.py`); `DeviceKey` is the seam for hardware-backed keys |
 | `src/approvals/` | Verify requests, release vault keys, build and sign decisions |
+| `src/transfer/` | Key transfer to a second phone, and the device card it scans |
+| `src/storage/` | Pairings (one per computer) and this phone's single identity |
 | `src/pairing/`, `src/relay/`, `src/notifications/`, `src/otp/` | As named |
 
 Rules the screens follow: a request is verified against the paired computer's

@@ -1,0 +1,106 @@
+{
+  "$defs": {
+    "ReleasedKey": {
+      "additionalProperties": false,
+      "description": "The same key on its way back, re-sealed by the phone to the request's reply key.",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "epk": {
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "epk",
+        "ct"
+      ],
+      "title": "ReleasedKey",
+      "type": "object"
+    },
+    "TransferDecision": {
+      "additionalProperties": false,
+      "properties": {
+        "decided_at": {
+          "title": "Decided At",
+          "type": "integer"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "keys": {
+          "description": "Item keys re-sealed to the new device.",
+          "items": {
+            "$ref": "#/$defs/ReleasedKey"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "kind": {
+          "const": "key_transfer",
+          "title": "Kind",
+          "type": "string"
+        },
+        "request_hash": {
+          "title": "Request Hash",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "v": {
+          "const": 1,
+          "default": 1,
+          "title": "V",
+          "type": "integer"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "kind",
+        "request_id",
+        "request_hash",
+        "verdict",
+        "device_id",
+        "decided_at"
+      ],
+      "title": "TransferDecision",
+      "type": "object"
+    },
+    "Verdict": {
+      "enum": [
+        "approve",
+        "deny"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/TransferDecision"
+    },
+    "sig": {
+      "title": "Sig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "sig"
+  ],
+  "title": "SignedTransferDecision",
+  "type": "object"
+}

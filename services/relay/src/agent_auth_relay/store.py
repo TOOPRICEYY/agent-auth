@@ -10,7 +10,8 @@ import time
 from dataclasses import dataclass, field
 
 MAX_PENDING = 10
-MAX_ENVELOPE_BYTES = 16 * 1024
+# Large enough for a key transfer, which carries one sealed key per vault item.
+MAX_ENVELOPE_BYTES = 512 * 1024
 
 
 def _hash(token: str) -> str:

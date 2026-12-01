@@ -5,9 +5,9 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import { buildDecision, grantChoices, type Choice } from "@/approvals/decide";
 import { fetchInbox, relayFor } from "@/approvals/inbox";
-import { SoftwareDeviceKey } from "@/crypto/deviceKey";
 import type { ApprovalRequest, Method } from "@/protocol/types";
-import { type Pairing, loadPairing } from "@/storage/pairingStore";
+import { loadIdentity } from "@/storage/identity";
+import { type Pairing, loadPairings } from "@/storage/pairingStore";
 import { type Theme, useTheme } from "@/ui/theme";
 
 const METHOD_TEXT: Record<Method, string> = {
@@ -38,13 +38,16 @@ export default function ApprovalScreen() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const pairing = await loadPairing();
-      if (!pairing) return alive && setState({ kind: "gone" });
       // Re-fetched and re-verified here rather than passed in from the list,
       // so the screen can never show a request that skipped the signature check.
-      const inbox = await fetchInbox(pairing);
-      const match = inbox.requests.find((r) => r.request.id === id);
-      if (alive) setState(match ? { kind: "ready", pairing, request: match.request } : { kind: "gone" });
+      const inbox = await fetchInbox(await loadPairings());
+      if (!alive) return;
+      // A push carries only an id, so it may be for the other kind of request.
+      if (inbox.transfers.some((t) => t.signed.request.id === id)) {
+        return router.replace({ pathname: "/transfer/[id]", params: { id } });
+      }
+      const match = inbox.requests.find((r) => r.signed.request.id === id);
+      setState(match ? { kind: "ready", pairing: match.pairing, request: match.signed.request } : { kind: "gone" });
     })().catch(() => alive && setState({ kind: "gone" }));
     return () => {
       alive = false;
@@ -68,7 +71,7 @@ export default function ApprovalScreen() {
     setBusy(true);
     setError(null);
     try {
-      const key = await SoftwareDeviceKey.load();
+      const key = (await loadIdentity())?.key;
       if (!key) throw new Error("This phone is no longer paired.");
       const { request, pairing } = state;
       const prompt = choice.verdict === "approve" ? `Approve sign-in to ${request.origin}` : "Deny sign-in";
@@ -125,6 +128,7 @@ export default function ApprovalScreen() {
       <Text style={[styles.body, styles.left, { color: theme.text }]}>
         as <Text style={styles.bold}>{request.account}</Text>
       </Text>
+      <Text style={[styles.small, { color: theme.muted }]}>Asked by computer {state.pairing.brokerId}</Text>
 
       <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <Text style={[styles.label, { color: theme.muted }]}>If you approve, it will</Text>

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from contextlib import contextmanager
@@ -67,6 +68,54 @@ except ImportError:  # Windows
 _KIND = {Method.PASSWORD: "password", Method.TOTP: "totp", Method.PASSKEY: "passkey"}
 
 
+_ID = re.compile(r"^itm_[A-Za-z0-9_-]{8,64}$")
+_DEVICE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_B64U = re.compile(r"^[A-Za-z0-9_-]{1,4096}$")
+MAX_ITEMS = 20_000
+
+
+class InvalidVault(ValueError):
+    """Vault data from elsewhere does not have the expected shape."""
+
+
+def validate(data: object) -> dict:
+    """Check the shape of a vault received from another machine.
+
+    A peer is authenticated before this runs, so this is not the security
+    boundary. It is what keeps a buggy or older peer from writing something
+    into the local file that later code would choke on.
+    """
+
+    def need(ok: bool, what: str) -> None:
+        if not ok:
+            raise InvalidVault(f"vault data is malformed: {what}")
+
+    def is_int(x: object) -> bool:
+        return type(x) is int and 0 <= x < 2**53
+
+    need(isinstance(data, dict) and data.get("v") == 1, "version")
+    items, deleted = data.get("items"), data.get("deleted")  # type: ignore[union-attr]
+    need(isinstance(items, dict) and isinstance(deleted, dict), "sections")
+    need(len(items) <= MAX_ITEMS and len(deleted) <= 10 * MAX_ITEMS, "size")
+    for item_id, when in deleted.items():
+        need(isinstance(item_id, str) and bool(_ID.match(item_id)) and is_int(when), "deleted entry")
+    for item_id, item in items.items():
+        need(isinstance(item_id, str) and bool(_ID.match(item_id)) and isinstance(item, dict), "item id")
+        need(set(item) == {"origin", "label", "kind", "created", "meta", "ct", "keys"}, "item fields")
+        need(all(isinstance(item[k], str) and len(item[k]) <= 512 for k in ("origin", "label")), "item labels")
+        need(item["kind"] in _KIND.values() and is_int(item["created"]), "item kind")
+        need(isinstance(item["ct"], str) and bool(_B64U.match(item["ct"])), "item ciphertext")
+        meta, keys = item["meta"], item["keys"]
+        need(isinstance(meta, dict) and isinstance(keys, dict) and len(keys) <= 64, "item sections")
+        need(set(meta) <= {"rp_id", "credential_id", "sign_count"}, "item meta fields")
+        need(all(isinstance(meta[k], str) and len(meta[k]) <= 1024 for k in ("rp_id", "credential_id") if k in meta), "item meta")
+        need("sign_count" not in meta or is_int(meta["sign_count"]), "passkey counter")
+        for device_id, box in keys.items():
+            need(isinstance(device_id, str) and bool(_DEVICE.match(device_id)) and isinstance(box, dict), "key holder")
+            need(set(box) == {"epk", "ct"} and all(isinstance(v, str) and _B64U.match(v) for v in box.values()), "sealed key")
+    return data  # type: ignore[return-value]
+
+
 class NoDevice(Exception):
     """Nothing can be stored until a phone is paired, since there is no one to seal keys to."""
 
@@ -84,14 +133,24 @@ def merge(mine: dict, theirs: dict) -> dict:
     secret part cannot change after it is created.
     """
     out = empty()
-    out["deleted"] = {**theirs.get("deleted", {}), **mine.get("deleted", {})}
+    gone_a, gone_b = mine.get("deleted", {}), theirs.get("deleted", {})
+    out["deleted"] = {i: min(gone_a.get(i, gone_b.get(i)), gone_b.get(i, gone_a.get(i))) for i in {*gone_a, *gone_b}}
     for item_id in set(mine["items"]) | set(theirs["items"]):
         if item_id in out["deleted"]:
             continue
         a, b = mine["items"].get(item_id), theirs["items"].get(item_id)
         item = json.loads(json.dumps(a or b))
         if a and b:
-            item["keys"] = {**b["keys"], **a["keys"]}
+            # Two boxes for one phone can both be valid (a key transfer done
+            # twice). Either works; picking by content keeps the result the
+            # same whichever side merges.
+            item["keys"] = {
+                device: min(
+                    (side["keys"][device] for side in (a, b) if device in side["keys"]),
+                    key=lambda box: (box["epk"], box["ct"]),
+                )
+                for device in {*a["keys"], *b["keys"]}
+            }
             if "sign_count" in a["meta"] or "sign_count" in b["meta"]:
                 item["meta"]["sign_count"] = max(a["meta"].get("sign_count", 0), b["meta"].get("sign_count", 0))
         out["items"][item_id] = item
@@ -210,10 +269,31 @@ class LocalVault:
         return len(doomed)
 
     def merge_from(self, theirs: dict) -> None:
+        """Fold in a copy from another machine. Raises InvalidVault and changes nothing if it is malformed."""
+        validate(theirs)
         with self._edit() as data:
             merged = merge(data, theirs)
             data.clear()
             data.update(merged)
+
+    def missing_for(self, new_device: str, holder: str) -> list[tuple[str, dict]]:
+        """Items `holder` can unlock and `new_device` cannot yet: what a key transfer has to cover."""
+        return [
+            (item_id, item)
+            for item_id, item in sorted(self._read()["items"].items())
+            if holder in item["keys"] and new_device not in item["keys"]
+        ]
+
+    def add_keys(self, device_id: str, boxes: dict[str, dict]) -> int:
+        """Record sealed keys for another phone. Returns how many items gained one."""
+        added = 0
+        with self._edit() as data:
+            for item_id, box in boxes.items():
+                item = data["items"].get(item_id)
+                if item is not None and device_id not in item["keys"]:
+                    item["keys"][device_id] = {"epk": box["epk"], "ct": box["ct"]}
+                    added += 1
+        return added
 
     def export(self) -> dict:
         """The whole vault as stored. Safe to send to another machine: it is all ciphertext and labels."""

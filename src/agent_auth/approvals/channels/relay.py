@@ -9,6 +9,7 @@ does not hold a paired device key.
 from __future__ import annotations
 
 import httpx
+from pydantic import BaseModel
 
 from agent_auth.approvals.models import SignedDecision, SignedRequest
 
@@ -36,7 +37,7 @@ class RelayChannel:
         )
         r.raise_for_status()
 
-    async def wait(self, request_id: str, timeout_s: float) -> SignedDecision | None:
+    async def wait(self, request_id: str, timeout_s: float, model: type[BaseModel] = SignedDecision):
         # The relay holds the connection for up to `wait` seconds (long poll).
         remaining = timeout_s
         while remaining > 0:
@@ -46,7 +47,7 @@ class RelayChannel:
                 params={"wait": int(hold)},
             )
             if r.status_code == 200:
-                return SignedDecision.model_validate(r.json()["envelope"])
+                return model.model_validate(r.json()["envelope"])
             if r.status_code != 204:
                 r.raise_for_status()
             remaining -= hold

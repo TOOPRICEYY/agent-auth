@@ -28,7 +28,9 @@ export function checkRequest(
   nowS: number,
 ): RequestProblem | null {
   const request = signed.request;
-  if (request.v !== 1) return "bad_version";
+  // A sign-in request has no `kind`. Anything that does is another message
+  // type and must not be shown on the sign-in screen, however validly signed.
+  if (request.v !== 1 || "kind" in request) return "bad_version";
   if (!verifyObject(broker.publicKey, request, signed.sig)) return "bad_signature";
   if (request.broker_id !== broker.id) return "wrong_broker";
   if (nowS >= request.expires_at) return "expired";
