@@ -123,21 +123,19 @@ def main(argv: list[str] | None = None) -> None:
 
     if cmd in ("pair", "devices", "audit", "vault"):
         from agent_auth import admin
-
-        if cmd == "vault":
-            if args.vault_cmd == "add":
-                sys.exit(
-                    admin.vault_add(
-                        args.url, args.label, args.username, not args.totp_only, args.totp or args.totp_only
-                    )
-                )
-            if args.vault_cmd == "list":
-                sys.exit(admin.vault_list())
-            sys.exit(admin.vault_remove(args.url, args.label, args.kind))
-
         from agent_auth.approvals.devices import RegistryCorrupt
 
         try:
+            if cmd == "vault":
+                if args.vault_cmd == "add":
+                    sys.exit(
+                        admin.vault_add(
+                            args.url, args.label, args.username, not args.totp_only, args.totp or args.totp_only
+                        )
+                    )
+                if args.vault_cmd == "list":
+                    sys.exit(admin.vault_list())
+                sys.exit(admin.vault_remove(args.url, args.label, args.kind))
             if cmd == "pair":
                 sys.exit(admin.pair(args.relay, args.relay_token))
             if cmd == "devices":

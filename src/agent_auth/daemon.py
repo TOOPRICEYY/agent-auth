@@ -182,6 +182,22 @@ async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
+def _registry_corrupt(request, exc):
+    """devices.json was altered. Say so instead of failing with a bare 500."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+def _install_handlers() -> None:
+    from agent_auth.approvals.devices import RegistryCorrupt
+
+    app.add_exception_handler(RegistryCorrupt, _registry_corrupt)
+
+
+_install_handlers()
+
+
 @app.middleware("http")
 async def _guard(request: Request, call_next):
     problem = check_request(request.headers.get("host"), request.headers.get("authorization"))
