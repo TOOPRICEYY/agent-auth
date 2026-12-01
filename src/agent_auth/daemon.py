@@ -259,6 +259,18 @@ def _broker():
     return _broker_state
 
 
+@app.get("/grants")
+async def grants():
+    """Approvals still standing: what the agent may do without a new prompt."""
+    return {"grants": _broker().approvals.standing() if _broker_state is not None else []}
+
+
+@app.post("/grants/revoke")
+async def revoke_grants():
+    """End every standing approval now, instead of waiting for it to run out."""
+    return {"revoked": _broker().approvals.revoke_all() if _broker_state is not None else 0}
+
+
 @app.get("/sessions")
 async def list_sessions():
     data = _meta()

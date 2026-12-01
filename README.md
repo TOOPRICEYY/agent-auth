@@ -47,7 +47,8 @@ agent-auth pair --relay http://<relay-host>:8787   # shows a QR code
 ```
 
 Scan it in the app. `agent-auth devices` lists paired phones, `agent-auth audit
---verify` checks the log has not been altered.
+--verify` checks the log has not been altered. `agent-auth grants` shows what is
+approved ahead of time, and `agent-auth grants --revoke` ends it now.
 
 ## Store a login
 
@@ -122,6 +123,13 @@ logged in". That is removed, because live testing showed it is harmful:
   opposite of what this project is for.
 
 ## Install
+
+> **Until the open pull requests are merged, the default branch of this
+> repository is still upstream's code**, without the approval, vault or
+> hardening work, and with the browser mode described above as harmful. The
+> commands below install the default branch. To run the work in progress, add
+> `#<branch>` to the repository in each command, for example
+> `github:TOOPRICEYY/agent-auth#fix/live-chrome`.
 
 Needs [Node](https://nodejs.org) (for `npx`). Nothing else — the first run installs its Python runtime by itself.
 
