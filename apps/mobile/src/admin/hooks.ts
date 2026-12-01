@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { type Pairing, loadPairings } from "@/storage/pairingStore";
 
-import { AdminClient, AdminRefused, AdminUnavailable } from "./client";
+import { AdminClient, AdminRefused, AdminUnavailable, NeedsUnlock } from "./client";
 
 /** The paired computer a control-centre screen is about, and a client for it. */
 export function useComputer(brokerId: string | undefined): { pairing?: Pairing; client?: AdminClient; missing: boolean } {
@@ -23,9 +23,10 @@ export function explain(e: unknown): string {
     if (e.code === "expired") return "This phone's clock and the computer's disagree by more than two minutes.";
     return e.message;
   }
-  if (e instanceof AdminUnavailable) return e.message;
+  if (e instanceof AdminUnavailable || e instanceof NeedsUnlock) return e.message;
   if (e instanceof Error && /cancel|authentication/i.test(e.message)) return "Face ID was cancelled.";
-  return "Could not reach the computer. Pull down to try again.";
+  const why = e instanceof Error && e.message ? ` (${e.message})` : "";
+  return `Could not reach the computer${why}. Pull down to try again.`;
 }
 
 /** Run a read op when the screen is focused; `reload` runs it again. */
@@ -34,11 +35,13 @@ export function useRead<T>(client: AdminClient | undefined, op: string, args?: R
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const key = JSON.stringify(args ?? {});
-  const reload = useCallback(async () => {
+  // `reload()` is for something the person did (pull to refresh); it may ask for Face ID.
+  // A screen appearing calls it with false, which never re-asks after a cancel or failure.
+  const reload = useCallback(async (interactive: boolean = true) => {
     if (!client) return;
     setLoading(true);
     try {
-      setData(await client.read<T>(op, JSON.parse(key)));
+      setData(await client.read<T>(op, JSON.parse(key), interactive));
       setError(null);
     } catch (e) {
       setError(explain(e));
@@ -48,7 +51,7 @@ export function useRead<T>(client: AdminClient | undefined, op: string, args?: R
   }, [client, op, key]);
   useFocusEffect(
     useCallback(() => {
-      void reload();
+      void reload(false);
     }, [reload]),
   );
   return { data, error, loading, reload, setData };

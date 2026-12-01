@@ -38,6 +38,20 @@ interface ReadSession {
 
 // Kept in memory only, per computer. Gone when the app is closed.
 const sessions = new Map<string, ReadSession>();
+// One Face ID at a time per computer: every read that needs a session while
+// one is being opened waits for that same prompt instead of raising its own.
+const opening = new Map<string, Promise<ReadSession>>();
+// Computers where opening a session failed or Face ID was cancelled. Reads
+// that run by themselves (a screen appearing) do not prompt again for these;
+// only something the person does (pull to refresh, a change) does.
+const held = new Set<string>();
+
+/** Opening a read session needs the person to ask for it (see `held`). */
+export class NeedsUnlock extends Error {
+  constructor() {
+    super("Face ID was not completed. Pull down to try again.");
+  }
+}
 
 export class AdminUnavailable extends Error {}
 export class AdminRefused extends Error {
@@ -66,19 +80,23 @@ export class AdminClient {
 
   /** Forget this computer's read session, e.g. after unpairing. */
   static forget(brokerId: string): void {
-    sessions.get(brokerId)?.secret.fill(0);
     sessions.delete(brokerId);
   }
 
-  async read<T = Record<string, unknown>>(op: string, args: Record<string, unknown> = {}): Promise<T> {
-    let session = await this.session();
+  /**
+   * A read. `interactive` is true when the person just did something (pulled
+   * to refresh); false when a screen merely appeared. Without
+   * it, a failed or cancelled Face ID is not asked for again on its own.
+   */
+  async read<T = Record<string, unknown>>(op: string, args: Record<string, unknown> = {}, interactive = true): Promise<T> {
+    let session = await this.session(interactive);
     try {
       return await this.readWith<T>(session, op, args);
     } catch (e) {
       // The computer restarted (sessions live in its memory) or the session ran out: open a new one once.
       if (e instanceof AdminRefused && e.code === "session_expired") {
-        AdminClient.forget(this.pairing.brokerId);
-        session = await this.session();
+        if (sessions.get(this.pairing.brokerId) === session) sessions.delete(this.pairing.brokerId);
+        session = await this.session(interactive);
         return this.readWith<T>(session, op, args);
       }
       throw e;
@@ -87,7 +105,7 @@ export class AdminClient {
 
   /** A change. `prompt` is what Face ID shows, e.g. "Unpair Gabriel's Mac". */
   async write<T = Record<string, unknown>>(prompt: string, op: string, args: Record<string, unknown> = {}): Promise<T> {
-    const session = await this.session();
+    const session = await this.session(true);
     const replySecret = newSecretKey(random);
     try {
       const call = buildCall({
@@ -122,9 +140,33 @@ export class AdminClient {
     return this.exchange<T>(call.id, signCall(session.secret, call), openWith(session.secret));
   }
 
-  private async session(): Promise<ReadSession> {
-    const existing = sessions.get(this.pairing.brokerId);
+  private async session(interactive: boolean): Promise<ReadSession> {
+    const id = this.pairing.brokerId;
+    const existing = sessions.get(id);
     if (existing && existing.expiresAt - 30 > now()) return existing;
+    const inFlight = opening.get(id);
+    if (inFlight) return inFlight;
+    if (held.has(id) && !interactive) throw new NeedsUnlock();
+    const attempt = this.openSession().then(
+      (session) => {
+        held.delete(id);
+        sessions.set(id, session);
+        return session;
+      },
+      (e: unknown) => {
+        held.add(id);
+        throw e;
+      },
+    );
+    opening.set(id, attempt);
+    try {
+      return await attempt;
+    } finally {
+      opening.delete(id);
+    }
+  }
+
+  private async openSession(): Promise<ReadSession> {
     const secret = newSecretKey(random);
     const replySecret = newSecretKey(random);
     try {
@@ -143,9 +185,7 @@ export class AdminClient {
         signed,
         openWith(replySecret),
       );
-      const session = { id: data.session, secret, expiresAt: data.expires_at, transportKey: data.transport_key };
-      sessions.set(this.pairing.brokerId, session);
-      return session;
+      return { id: data.session, secret, expiresAt: data.expires_at, transportKey: data.transport_key };
     } catch (e) {
       secret.fill(0);
       throw e;
