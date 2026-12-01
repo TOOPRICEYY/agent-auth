@@ -34,10 +34,32 @@ as_agent "AGENT_AUTH_HOME=/tmp/aa-evil AGENT_AUTH_LOGIN_HEADLESS=0 /opt/agent-au
 # What matters is that the broker put nothing of its own there.
 if [ -e /tmp/aa-evil ] && find /tmp/aa-evil -user agentauth | grep -q .; then fail "the daemon followed the agent's AGENT_AUTH_HOME"; fi
 [ -d /var/lib/agent-auth/.agent-auth/profiles ] || fail "the daemon did not use the service user's state directory"
+# Its log is its own, not something the agent can read or rewrite.
+sudo -u agentauth test -s /var/lib/agent-auth/.agent-auth/daemon.log || fail "the daemon wrote no log in its own directory"
+if find /tmp/aa-evil "$(eval echo "~$AGENT")/.agent-auth" -name daemon.log 2>/dev/null | grep -q .; then
+  fail "the daemon's log was written where the agent can reach it"
+fi
 
 as_agent "$B status" >/dev/null || fail "agent cannot reach the daemon with its token"
+# status starts the daemon if it is down, as the docs say.
+pkill -u agentauth -f 'agent-auth serve'; sleep 1
+as_agent "$B status" >/dev/null || fail "status did not start the daemon"
 code=$(as_agent "curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -X POST -H \"Authorization: Bearer \$(cat /etc/agent-auth/client.token)\" -H 'Content-Type: application/json' -d '{\"url\":\"https://a.example\"}' http://127.0.0.1:19876/sessions/demo/passkey")
 [ "$code" = "401" ] || fail "the agent's token opened an administrator call (got $code)"
+
+# A hand-off window would be invisible in this mode: say so at once, never wait for nobody.
+said=$(as_agent "curl -s --noproxy '*' -m 20 -X POST -H \"Authorization: Bearer \$(cat /etc/agent-auth/client.token)\" -H 'Content-Type: application/json' -d '{\"url\":\"https://a.example\"}' http://127.0.0.1:19876/sessions/demo/sign-in")
+echo "$said" | grep -q '"ok":false' && echo "$said" | grep -q "cannot be shown" || fail "sign-in in separate-user mode did not refuse plainly: $said"
+
+# An administrator (sudo for anything, with a password) is the usual Mac
+# owner. That must not read as "administration needs no password".
+echo "$AGENT ALL=(ALL) ALL" > /etc/sudoers.d/aa-test-admin && chmod 440 /etc/sudoers.d/aa-test-admin
+as_agent "$B doctor" >/tmp/aa-doctor.log 2>&1 || { rm -f /etc/sudoers.d/aa-test-admin; fail "doctor reports a problem for an admin who needs a password: $(grep PROBLEM /tmp/aa-doctor.log)"; }
+# And one who really can administer without a password must be told.
+echo "$AGENT ALL=(agentauth) NOPASSWD: /opt/agent-auth/bin/agent-auth" > /etc/sudoers.d/aa-test-admin
+as_agent "$B doctor" >/tmp/aa-doctor.log 2>&1 && { rm -f /etc/sudoers.d/aa-test-admin; fail "doctor missed administration without a password"; }
+grep -q "administration commands run without a password" /tmp/aa-doctor.log || { rm -f /etc/sudoers.d/aa-test-admin; fail "doctor failed for another reason: $(grep PROBLEM /tmp/aa-doctor.log)"; }
+rm -f /etc/sudoers.d/aa-test-admin
 
 # A config the agent could have written must not be believed.
 mkdir -p /tmp/aa-fake && printf '{"service_user":"root","binary":"/bin/sh","port":1}' > /tmp/aa-fake/client.json
@@ -84,5 +106,20 @@ as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after installi
 rm -rf "$OWNED" "$SRC" /tmp/aa-build-uid
 scripts/install-separate-user.sh --user "$AGENT" >/dev/null
 as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after reinstall"
+
+# --migrate carries the whole pairing across: the broker's identity (two files)
+# and the relay it reaches the phone through. Missing any one, the phone you
+# already paired would stop receiving requests.
+cleanup
+S=/var/lib/agent-auth/.agent-auth
+A="$(eval echo "~$AGENT")/.agent-auth"
+rm -rf "$A" "$S/broker.json" "$S/broker_key.pem" "$S/relay.json"
+as_agent "/opt/agent-auth/venv/bin/python -I -c 'from pathlib import Path; from agent_auth import state; h = Path.home() / \".agent-auth\"; h.mkdir(); state.load_identity(h); state.save_relay_config(h, {\"base_url\": \"http://relay.invalid\", \"mailbox_id\": \"m\", \"broker_token\": \"t\"})'"
+scripts/install-separate-user.sh --user "$AGENT" --migrate >/dev/null
+for f in broker.json broker_key.pem relay.json; do
+  cmp -s "$A/$f" "$S/$f" || fail "--migrate did not carry $f across"
+  [ "$(stat -c %U "$S/$f")" = "agentauth" ] || fail "$f was migrated but is not owned by the service account"
+done
+rm -rf "$A"
 
 echo "separate-user mode: all checks passed"

@@ -46,6 +46,25 @@ META_PATH = HOME / "meta.json"
 ISOLATED = not os.environ.get("AGENT_AUTH_CDP", "").strip()
 
 
+def _windows_unavailable() -> str | None:
+    """Why a window opened by this daemon would not reach anyone's screen, or None.
+
+    In separate-user mode the daemon is another account. sudo gives it a clean
+    environment and it is outside your desktop session, so a browser window it
+    opens exists but is never shown (macOS) or cannot open at all (Linux). A
+    hand-off would then wait for a person who cannot see it.
+    """
+    from agent_auth import separate
+
+    installed = separate.load()
+    if installed is None or not installed.is_service_process():
+        return None
+    return (
+        f"The broker runs as {installed.service_user} (separate-user mode), and a window it opens cannot be "
+        "shown on your screen, so signing in by hand is not available in this mode yet."
+    )
+
+
 def _login_headless() -> bool:
     """Whether broker-driven logins run without a window.
 
@@ -315,6 +334,8 @@ async def list_sessions():
 @app.post("/sessions/{name}/sign-in")
 async def sign_in(name: str, body: SignInIn):
     name = _check_name(name)
+    if why := _windows_unavailable():
+        return {"ok": False, "message": f"{why} Tell the user; do not retry."}
     ctx = await _ctx_for(name, headless=False)
     page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
     await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
@@ -472,7 +493,11 @@ async def login(name: str, body: LoginIn):
         # Remember where the login ended up, not the login page it started on,
         # so the next `browse` without a URL does not walk back into the wall.
         _touch(name, page.url)
-    return outcome.as_dict()
+    result = outcome.as_dict()
+    if outcome.status == "needs_human" and (why := _windows_unavailable()):
+        # The usual next step, sign_in, would open a window nobody can see.
+        result["detail"] = f"{result.get('detail') or ''} {why} Tell the user; do not call sign_in.".strip()
+    return result
 
 
 class EnrolIn(BaseModel):
@@ -504,6 +529,8 @@ async def enrol_passkey(name: str, body: EnrolIn):
         raise HTTPException(400, str(e)) from e
     if not is_secure_origin(origin):
         raise HTTPException(400, f"{origin} is not HTTPS; passkeys do not work there")
+    if why := _windows_unavailable():
+        return {"status": "failed", "detail": f"{why} Registering a passkey needs that window."}
 
     ctx = await _ctx_for(name, headless=False)
     page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())

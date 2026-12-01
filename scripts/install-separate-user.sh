@@ -6,6 +6,7 @@
 #   sudo scripts/install-separate-user.sh --user alice    install for another login user
 #   sudo scripts/install-separate-user.sh --migrate       also copy that user's existing ~/.agent-auth state
 #   sudo scripts/install-separate-user.sh --python PATH   use this interpreter (must not be writable by the user)
+#   sudo scripts/install-separate-user.sh --lock-python   macOS: make the python.org Python root-only first (asks)
 #   sudo scripts/install-separate-user.sh --uninstall     remove the rule, config and code (keeps the vault and the account)
 #
 # What it does, all of it visible below:
@@ -32,6 +33,8 @@ PORT="19876"
 MIGRATE=0
 PYTHON_OVERRIDE=""
 UNINSTALL=0
+LOCK_PYTHON=0
+FRAMEWORK=/Library/Frameworks/Python.framework
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 case "$(uname -s)" in
   Darwin) SERVICE_USER="_agentauth"; SERVICE_HOME="/var/db/agent-auth" ;;
@@ -46,8 +49,9 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --python) PYTHON_OVERRIDE="$2"; shift 2 ;;
     --migrate) MIGRATE=1; shift ;;
+    --lock-python) LOCK_PYTHON=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -147,7 +151,10 @@ CHECK_PYTHON="$(in_caller_path python3)"
 [ -x /usr/bin/python3 ] && CHECK_PYTHON=/usr/bin/python3
 [ -n "$CHECK_PYTHON" ] || { echo "No python3 found to run the install checks." >&2; exit 1; }
 
-BUILD="$(mktemp -d)"
+# Not mktemp's default: under sudo that is root's own TMPDIR (on macOS a
+# private per-user folder), which the service account cannot enter even to
+# reach a directory it owns inside it.
+BUILD="$(mktemp -d "$( [ -d /private/tmp ] && echo /private/tmp || echo /tmp )/agent-auth-build.XXXXXX")"
 trap 'rm -rf "$BUILD"' EXIT
 chown "$SERVICE_USER" "$BUILD"; chmod 700 "$BUILD"
 PASS=""  # how to reach the package index, and nothing else, from the caller's environment
@@ -226,6 +233,25 @@ if [ -n "$PYTHON_OVERRIDE" ] && ! usable "$PYTHON_OVERRIDE"; then
   rmdir "$PREFIX" 2>/dev/null || true
   exit 1
 fi
+if [ "$LOCK_PYTHON" = "1" ]; then
+  if [ ! -d "$FRAMEWORK" ]; then
+    echo "--lock-python: there is no $FRAMEWORK to lock." >&2
+  else
+    # python.org's installer leaves this group-writable by admin, so that any
+    # administrator can pip-install into it without sudo. You are an admin,
+    # so an agent running as you could change the broker's standard library.
+    echo "    --lock-python: $FRAMEWORK will become owned by root:wheel and writable by root only."
+    echo "    pip installs into that Python will then need sudo. Other Pythons are not touched."
+    if [ -t 0 ]; then
+      printf "    Go ahead? [y/N] "; read -r answer
+      case "$answer" in y|Y|yes|YES) ;; *) echo "Not changed. Nothing was installed." >&2; rmdir "$PREFIX" 2>/dev/null || true; exit 1 ;; esac
+    fi
+    chown -R root:wheel "$FRAMEWORK"
+    chmod -R go-w "$FRAMEWORK"
+  fi
+fi
+SEEN=" "
+FRAMEWORK_WRITABLE=0
 for candidate in ${PYTHON_OVERRIDE:+"$PYTHON_OVERRIDE"} \
     /usr/bin/python3 /usr/local/bin/python3 \
     /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
@@ -233,9 +259,13 @@ for candidate in ${PYTHON_OVERRIDE:+"$PYTHON_OVERRIDE"} \
     /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 \
     "$(in_caller_path python3.13)" "$(in_caller_path python3.12)" "$(in_caller_path python3.11)" "$(in_caller_path python3)"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
-  if usable "$candidate"; then PYTHON="$(resolve "$candidate")"; break; fi
+  real="$(resolve "$candidate")"
+  case "$SEEN" in *" $real "*) continue ;; esac  # the same Python under another name
+  SEEN="$SEEN$real "
+  if usable "$candidate"; then PYTHON="$real"; break; fi
   REJECTED="$REJECTED
-    $candidate: $WHY"
+    $real: $WHY"
+  case "$real" in "$FRAMEWORK"/*) FRAMEWORK_WRITABLE=1 ;; esac
 done
 UV="$(in_caller_path uv)"
 if [ -z "$PYTHON" ] && [ -n "$UV" ]; then
@@ -256,18 +286,30 @@ fi
 if [ -z "$PYTHON" ]; then
   echo "No Python 3.11+ was found that $LOGIN_USER cannot modify." >&2
   [ -n "$REJECTED" ] && echo "Looked at and rejected:$REJECTED" >&2
-  echo "Install Python from python.org (it installs root-owned under /Library/Frameworks), or name one" >&2
-  echo "with --python PATH. Homebrew, pyenv and conda Pythons, and a uv installed by you, belong to you:" >&2
-  echo "an agent running as you could change them, so they are neither used nor run here." >&2
+  if [ "$FRAMEWORK_WRITABLE" = "1" ]; then
+    echo "" >&2
+    echo "The python.org Python is installed writable by the admin group, which $LOGIN_USER is in." >&2
+    echo "Make it root-only and run this again, either yourself:" >&2
+    echo "  sudo chown -R root:wheel $FRAMEWORK && sudo chmod -R go-w $FRAMEWORK" >&2
+    echo "or by adding --lock-python to this command (it asks first)." >&2
+  else
+    echo "Install Python from python.org and use --lock-python, or name a root-owned one with --python PATH." >&2
+  fi
+  echo "Homebrew, pyenv and conda Pythons, and a uv installed by you, belong to you: an agent running" >&2
+  echo "as you could change them, so they are neither used nor run here." >&2
   rm -rf "$PREFIX"
   exit 1
 fi
 echo "    using $PYTHON"
 # The source tree belongs to the login user. Building a package runs code
 # from it (setup hooks, the build backend), so the service account gets its
-# own copy and does the build. The login user reads; the service account writes.
+# own copy and does the build. The owner reads; the service account writes.
 mkdir "$BUILD/src"; chown "$SERVICE_USER" "$BUILD/src"
-sudo -n -u "$LOGIN_USER" /usr/bin/env -i PATH=/usr/bin:/bin tar -C "$SOURCE" \
+# Read as whoever owns the checkout (usually the login user, but an
+# administrator may install for someone else from their own copy).
+SOURCE_OWNER="$(ls -ld "$SOURCE" | awk '{print $3}')"
+id "$SOURCE_OWNER" >/dev/null 2>&1 || { echo "Cannot tell who owns $SOURCE." >&2; exit 1; }
+sudo -n -u "$SOURCE_OWNER" /usr/bin/env -i PATH=/usr/bin:/bin tar -C "$SOURCE" \
     --exclude ./.git --exclude ./.venv --exclude ./apps --exclude node_modules -cf - . \
   | as_service tar -C "$BUILD/src" -xf -
 mkdir "$PREFIX/venv"; chown "$SERVICE_USER" "$PREFIX/venv"
@@ -328,7 +370,9 @@ if [ "$MIGRATE" = "1" ] && [ -d "$LOGIN_HOME/.agent-auth" ]; then
   echo "==> copying existing state from $LOGIN_HOME/.agent-auth"
   echo "    NOTE: those files were writable by $LOGIN_USER until now. If an agent with a shell has"
   echo "    already run as $LOGIN_USER, check 'devices' afterwards for approvers you do not recognise."
-  for f in vault.json devices.json broker_key.pem policy.toml audit.jsonl sync.json sync_key.pem peers.json; do
+  # broker.json and broker_key.pem are one identity, and relay.json is how the
+  # paired phone is reached: without all three the phone would have to be paired again.
+  for f in vault.json devices.json broker.json broker_key.pem relay.json policy.toml audit.jsonl sync.json sync_key.pem peers.json; do
     if [ -f "$LOGIN_HOME/.agent-auth/$f" ] && [ ! -e "$SERVICE_HOME/.agent-auth/$f" ]; then
       cp "$LOGIN_HOME/.agent-auth/$f" "$SERVICE_HOME/.agent-auth/$f"
       chown "$SERVICE_USER:$SERVICE_GROUP" "$SERVICE_HOME/.agent-auth/$f"; chmod 600 "$SERVICE_HOME/.agent-auth/$f"

@@ -133,7 +133,10 @@ def run() -> int:
             problems.append("you are not allowed to start the broker (sudoers rule missing for this user)")
         else:
             notes.append("you may start the broker, and only that, without a password")
-        if _sudo("-l", "-u", installed.service_user, installed.binary, "vault", "list").returncode == 0:
+        # `sudo -l <command>` succeeds whenever the command is allowed at all,
+        # password or not, so it cannot answer this. Running a harmless one
+        # with -n can: it works only if no password is needed.
+        if _sudo("-u", installed.service_user, installed.binary, "--help").returncode == 0:
             problems.append("administration commands run without a password; they should ask for one")
     except (OSError, subprocess.SubprocessError) as e:
         problems.append(f"could not check sudo: {e}")

@@ -44,6 +44,7 @@ a command as the service account, and that asks for your password.
 ```bash
 sudo scripts/install-separate-user.sh              # for the user who ran sudo
 sudo scripts/install-separate-user.sh --migrate    # also copy your existing ~/.agent-auth state
+sudo scripts/install-separate-user.sh --lock-python  # macOS with python.org Python: make it root-only first
 /opt/agent-auth/bin/agent-auth doctor              # run as yourself; says which level you have and why
 ```
 
@@ -66,6 +67,13 @@ then, if there is a `uv` that you cannot modify, downloads a standalone Python
 into `/opt/agent-auth/python`. On a Mac with only Homebrew's Python and
 Homebrew's `uv`, both belong to you, so neither is used: install Python from
 python.org first.
+
+The python.org installer makes its framework writable by the `admin`
+group, so administrators can `pip install` into it without `sudo`. If you are
+an admin, that is you, so the installer rejects it until it is root-only. Add
+`--lock-python` and the installer does that after asking (`chown -R
+root:wheel` and `chmod -R go-w` on `/Library/Frameworks/Python.framework`);
+afterwards, installing packages into that Python needs `sudo`.
 
 ### What runs as root during the install
 
@@ -134,3 +142,19 @@ running a shell or an admin command as the service account, passing extra
 arguments or environment to the daemon, using its token on an administrator
 call, and planting a config of its own. Each must fail. CI runs it. The macOS
 account creation (`dscl`) has not been run yet.
+
+### Signing in by hand
+
+In this mode the broker's browser belongs to another account and is outside
+your desktop session, so a window it opened would never appear on your
+screen. Until the hand-off is streamed to the approver app, logins that need
+you (a CAPTCHA, an unfamiliar login page, a site with nothing stored) end
+with a message saying so instead of waiting, and `sign_in` and `agent-auth
+passkey add` are unavailable. Logins the broker completes itself (password,
+TOTP, passkey) are unaffected.
+
+### The daemon's log
+
+The daemon writes its log to `daemon.log` in the service account's
+`~/.agent-auth`, not yours, so an agent cannot read or rewrite it. Read it
+with `sudo -u <service user> cat <that path>`.

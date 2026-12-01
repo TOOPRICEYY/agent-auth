@@ -44,35 +44,42 @@ def ensure_daemon() -> None:
     _wait(f"agent-auth daemon failed to start. See {HOME / 'daemon.log'}")
 
 
-def _wait(failure: str) -> None:
+def _wait(failure: str, proc: subprocess.Popen | None = None) -> None:
     # first run may download Chromium
     for _ in range(180):
         time.sleep(0.5)
         if daemon_ok():
             return
+        if proc is not None and proc.poll() is not None:
+            said = proc.stderr.read().decode(errors="replace").strip() if proc.stderr else ""
+            raise SystemExit(f"{failure}\n{said}" if said else failure)
     raise SystemExit(failure)
 
 
 def _start_as_service_user(installed) -> None:
     """Start the broker as its own user. Never falls back to starting one as
     the caller: a broker running as you, with an empty vault of its own, is
-    exactly what an agent would want you to store your next password in."""
-    ensure_home()
-    log_path = HOME / "daemon.log"
-    log = open(log_path, "a", buffering=1)
+    exactly what an agent would want you to store your next password in.
+
+    Its log is written by the daemon itself, in the service account's
+    directory (see cli.py, serve). A log opened here would belong to you, and
+    so to any agent running as you, to read or to rewrite. Only sudo's own
+    complaint, if it refuses, comes back here, through a pipe the daemon
+    lets go of as soon as it starts.
+    """
     try:
-        # -n: never prompt. The sudoers line installed with this mode allows
-        # exactly this command without a password, and nothing else.
-        subprocess.Popen(
+        proc = subprocess.Popen(
             ["sudo", "-n", *installed.sudo("serve")[1:]],
             stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             start_new_session=True,
         )
     except OSError as e:
         raise SystemExit(f"Could not run sudo to start the agent-auth daemon as {installed.service_user}: {e}") from e
     _wait(
-        f"The agent-auth daemon did not start as {installed.service_user}. See {log_path}. "
-        "If it says a password is required, separate-user mode was installed for a different login user."
+        f"The agent-auth daemon did not start as {installed.service_user}. If sudo says a password is required, "
+        "separate-user mode was installed for a different login user (run `agent-auth doctor`). Otherwise its "
+        "log is daemon.log in that account's ~/.agent-auth; read it with sudo.",
+        proc,
     )

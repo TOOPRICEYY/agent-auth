@@ -19,7 +19,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("mcp", help="stdio MCP server (default; starts the daemon if needed)")
     sub.add_parser("serve", help="run the daemon in the foreground")
-    sub.add_parser("status", help="ping the daemon")
+    sub.add_parser("status", help="start the daemon if needed, then show its health")
     pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
     pair.add_argument("--relay", required=True, help="URL of your agent-auth relay")
     pair.add_argument("--relay-token", default=None, help="relay admin token, if the relay requires one")
@@ -99,19 +99,28 @@ def main(argv: list[str] | None = None) -> None:
 
     if cmd == "serve":
         import uvicorn
-        from agent_auth import PORT
+        from agent_auth import PORT, separate
         from agent_auth.daemon import app
+
+        installed = separate.load()
+        if installed and installed.is_service_process() and not sys.stdout.isatty():
+            # Started in the background by the agent's tools: the log goes in
+            # the service account's own directory, where they cannot reach it.
+            from agent_auth import ensure_home
+
+            fd = os.open(ensure_home() / "daemon.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            os.dup2(fd, 1)
+            os.dup2(fd, 2)
+            os.close(fd)
 
         uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="info")
         return
 
     if cmd == "status":
         from agent_auth import BASE, auth_headers
-        from agent_auth.ensure import _local, daemon_ok
+        from agent_auth.ensure import _local, ensure_daemon
 
-        if not daemon_ok():
-            print("daemon down")
-            sys.exit(1)
+        ensure_daemon()
         with _local.open(urllib.request.Request(f"{BASE}/health", headers=auth_headers())) as r:
             print(json.dumps(json.load(r), indent=2))
         return
