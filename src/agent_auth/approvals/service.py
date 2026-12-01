@@ -234,6 +234,11 @@ class ApprovalService:
         request = signed_request.request
         decision: Decision = signed_decision.decision
         now = int(self._clock())
+        if self._locked():
+            # A lockout set while this request was waiting wins over the answer.
+            self._reply_keys.pop(request.id, None)
+            self._audit.append("approval.locked_out", request_id=request.id, origin=request.origin, account=request.account)
+            raise ApprovalDenied("agent-auth was locked from an approver app while this request was waiting")
 
         device = self._devices.get(decision.device_id)
         if device is None:

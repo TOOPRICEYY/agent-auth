@@ -93,7 +93,8 @@ export default function Sites() {
                   />
                 }
               />
-              {FLAGS.map((f) => (
+              {/* Only settings this computer's agent-auth has: an older one without the Chrome extension has no fill settings. */}
+              {FLAGS.filter((f) => f.key in site).map((f) => (
                 <Row
                   key={f.key}
                   title={f.title}

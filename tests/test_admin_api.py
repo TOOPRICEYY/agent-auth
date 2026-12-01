@@ -148,11 +148,31 @@ def test_session_ends_when_device_unpaired(rig):
 
 
 def test_cannot_unpair_last_key_holder(rig):
+    """A device paired after an item was saved has an encryption key but not that item's key."""
+    from agent_auth.vault.base import PasswordLogin, Secret
+
     broker, api, app = rig
+    broker.vault.set_password("https://github.com", "work", PasswordLogin("me", Secret("pw")))
+    late = Phone("dev_late", "Late phone")
+    broker.devices.add(late.device_id, late.name, late.public_key, late.enc_public_key)
     app.open_session(api)
     out = run(api, app, app.call("devices.unpair", {"device_id": app.phone.device_id}))
     assert out["error"]["code"] == "last_key_holder"
+    assert "github.com" in out["error"]["message"]
     assert broker.devices.get(app.phone.device_id) is not None
+    # The late phone holds nothing only it can open, so it may go.
+    assert run(api, app, app.call("devices.unpair", {"device_id": "dev_late"}))["ok"]
+
+
+def test_lockout_wins_over_a_waiting_approval(rig, phone):
+    broker, api, app = rig
+    signed = broker.approvals.build_request(
+        origin="https://github.com", account="me", methods=[Method.PASSWORD], agent=AgentInfo(client="t", session="s")
+    )
+    app.open_session(api)
+    assert run(api, app, app.call("security.lockout", {"hours": 1}))["ok"]
+    with pytest.raises(ApprovalDenied):
+        broker.approvals.accept(signed, phone.decide(signed))
 
 
 def test_rename(rig):
