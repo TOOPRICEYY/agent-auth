@@ -178,14 +178,70 @@ def funnel_on(exe: str, https_port: int) -> bool:
 # --- Service definitions -----------------------------------------------------
 
 
-def relay_env(*, port: int, state: Path, token_file: Path, push: str) -> dict[str, str]:
-    return {
+def relay_env(*, port: int, state: Path, token_file: Path, push: str, apns: dict | None = None) -> dict[str, str]:
+    env = {
         "RELAY_HOST": "127.0.0.1",
         "RELAY_PORT": str(port),
         "RELAY_STATE": str(state),
         "RELAY_ADMIN_TOKEN_FILE": str(token_file),
         "RELAY_PUSH": push,
     }
+    if apns:
+        # Where the key is, and who it speaks for. Not the key: a service
+        # definition is readable by every user on the machine.
+        env |= {
+            "APNS_KEY_FILE": apns["key_file"],
+            "APNS_KEY_ID": apns["key_id"],
+            "APNS_TEAM_ID": apns["team_id"],
+            "APNS_TOPIC": apns["topic"],
+        }
+    return env
+
+
+# --- Apple push (APNs), straight from the relay --------------------------------
+
+APNS_TOPIC = "com.gabrielprice.agentauth"  # the app's bundle id (apps/mobile/app.json)
+APNS_CONFIG = "apns.json"
+
+
+def check_apns_key(key: Path, team_id: str, key_id: str = "") -> tuple[bytes, str]:
+    """Read an AuthKey_<KEY ID>.p8 and check it is one. Returns its bytes and its key id."""
+    import re
+
+    from agent_auth_relay.push import ApnsKey
+
+    if not key_id:
+        named = re.fullmatch(r"AuthKey_([A-Z0-9]{10})\.p8", key.name)
+        if not named:
+            raise RelayProblem(f"{key.name} is not named AuthKey_<KEY ID>.p8 as Apple names it; pass --apns-key-id too")
+        key_id = named.group(1)
+    try:
+        pem = key.read_bytes()
+        ApnsKey(pem, key_id, team_id).token()  # signs once: a key that cannot sign fails here, not at 3 a.m.
+    except (OSError, ValueError) as e:
+        raise RelayProblem(f"{key} is not a usable APNs key: {e}") from e
+    return pem, key_id
+
+
+def keep_apns_key(state_dir: Path, key: Path, team_id: str, topic: str, key_id: str = "") -> dict:
+    """Copy the key into the relay's own directory, readable by it only, and remember the rest."""
+    pem, key_id = check_apns_key(key, team_id, key_id)
+    dest = state_dir / f"AuthKey_{key_id}.p8"
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "wb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(pem)
+    settings = {"key_file": str(dest), "key_id": key_id, "team_id": team_id, "topic": topic}
+    (state_dir / APNS_CONFIG).write_text(json.dumps(settings, indent=2))
+    return settings
+
+
+def saved_apns(state_dir: Path) -> dict | None:
+    try:
+        settings = json.loads((state_dir / APNS_CONFIG).read_text())
+    except (OSError, ValueError):
+        return None
+    return settings if Path(settings.get("key_file", "")).is_file() else None
 
 
 def launchd_plist(program: list[str], env: dict[str, str], *, log: Path, user: str | None) -> str:
@@ -273,7 +329,18 @@ def _user_service_paths() -> tuple[Path, Path]:
     )
 
 
-def install_user(home: Path, *, port: int = PORT, https_port: int = HTTPS_PORT, url: str | None = None, push: str = "expo") -> int:
+def install_user(
+    home: Path,
+    *,
+    port: int = PORT,
+    https_port: int = HTTPS_PORT,
+    url: str | None = None,
+    push: str | None = None,
+    apns_key: Path | None = None,
+    apns_team: str | None = None,
+    apns_topic: str | None = None,
+    apns_key_id: str = "",
+) -> int:
     if separate.load() is not None:
         print("Separate-user mode is installed: its installer sets the relay up as a service of its own.")
         print("Run it again:  sudo scripts/install-separate-user.sh")
@@ -292,8 +359,30 @@ def install_user(home: Path, *, port: int = PORT, https_port: int = HTTPS_PORT, 
             f.write(secrets.token_urlsafe(32))
     state_dir = home / "relay"
     state_dir.mkdir(mode=0o700, exist_ok=True)
+    apns = saved_apns(state_dir)
+    if apns_key is not None:
+        team = apns_team or (apns or {}).get("team_id")
+        if not team:
+            print("Pass your Apple team id with --apns-team (Membership details in the Apple Developer account).")
+            return 1
+        try:
+            apns = keep_apns_key(state_dir, apns_key.expanduser(), team, apns_topic or APNS_TOPIC, apns_key_id)
+        except RelayProblem as e:
+            print(str(e))
+            return 1
+        print(f"APNs key {apns['key_id']} kept in {state_dir}, readable by you only. You may delete your copy.")
+    elif apns is not None and apns_topic:
+        apns["topic"] = apns_topic
+    push = push or ("apns" if apns else "expo")
+    if "apns" in push.split(",") and apns is None:
+        print("Push through Apple needs the key from your Apple Developer account:")
+        print("  agent-auth relay install --apns-key ~/Downloads/AuthKey_XXXXXXXXXX.p8 --apns-team TEAMID")
+        return 1
     program = [sys.executable, "-m", "agent_auth_relay.app"]
-    env = relay_env(port=port, state=state_dir / "mailboxes.json", token_file=token_file, push=push)
+    env = relay_env(
+        port=port, state=state_dir / "mailboxes.json", token_file=token_file, push=push,
+        apns=apns if "apns" in push.split(",") else None,
+    )
     plist, unit = _user_service_paths()
 
     if sys.platform == "darwin":
@@ -451,6 +540,13 @@ def _main(argv: list[str]) -> int:
     u.add_argument("--home", required=True)
     u.add_argument("--port", type=int, default=PORT)
     u.add_argument("--push", default="expo")
+    u.add_argument("--apns-key-id", default="")
+    u.add_argument("--apns-team", default="")
+    u.add_argument("--apns-topic", default=APNS_TOPIC)
+    c = sub.add_parser("check-apns")
+    c.add_argument("--key", required=True)
+    c.add_argument("--team", required=True)
+    c.add_argument("--key-id", default="")
     f = sub.add_parser("front")
     f.add_argument("--port", type=int, default=PORT)
     f.add_argument("--https-port", type=int, default=HTTPS_PORT)
@@ -460,11 +556,23 @@ def _main(argv: list[str]) -> int:
     args = p.parse_args(argv)
     if args.cmd == "unit":
         home = Path(args.home)
-        env = relay_env(port=args.port, state=home / "mailboxes.json", token_file=home / "admin.token", push=args.push)
+        apns = None
+        if args.apns_key_id:
+            apns = {"key_file": str(home / f"AuthKey_{args.apns_key_id}.p8"), "key_id": args.apns_key_id,
+                    "team_id": args.apns_team, "topic": args.apns_topic}
+        env = relay_env(port=args.port, state=home / "mailboxes.json", token_file=home / "admin.token", push=args.push,
+                        apns=apns)
         if args.kind == "launchd":
             print(launchd_plist([args.program], env, log=home / "relay.log", user=args.user), end="")
         else:
             print(systemd_unit([args.program], env, state_dir=home, user=args.user), end="")
+        return 0
+    if args.cmd == "check-apns":
+        try:
+            print(check_apns_key(Path(args.key), args.team, args.key_id)[1])
+        except RelayProblem as e:
+            print(str(e), file=sys.stderr)
+            return 1
         return 0
     if args.cmd == "tailscale-path":
         print(find_tailscale() or "")

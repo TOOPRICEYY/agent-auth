@@ -138,6 +138,9 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
     async def set_push_target(body: PushTargetIn, box: Mailbox = Depends(box_as("device"))):
         if body.provider not in providers:
             raise HTTPException(400, f"push provider {body.provider!r} is not enabled on this relay")
+        why = push.check_target(providers[body.provider], body.target)
+        if why:
+            raise HTTPException(400, why)
         box.push_provider, box.push_target = body.provider, body.target
         store.save()
         return Response(status_code=204)

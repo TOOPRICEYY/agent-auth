@@ -9,6 +9,8 @@
 #   sudo scripts/install-separate-user.sh --lock-python   macOS: make the python.org Python root-only first (asks)
 #   sudo scripts/install-separate-user.sh --relay-url URL  your own HTTPS address for the relay, instead of Tailscale's
 #   sudo scripts/install-separate-user.sh --no-relay      no relay on this computer (yours runs elsewhere)
+#   sudo scripts/install-separate-user.sh --relay-apns-key ~/AuthKey_XXXXXXXXXX.p8 --relay-apns-team TEAMID
+#                                          push straight to Apple; the key moves to the relay's account
 #   sudo scripts/install-separate-user.sh --uninstall     remove the rule, config and code (keeps the vault and the account)
 #
 # What it does, all of it visible below:
@@ -43,7 +45,11 @@ RELAY=1
 RELAY_URL=""
 RELAY_PORT="8787"
 RELAY_HTTPS_PORT="8443"
-RELAY_PUSH="expo"
+RELAY_PUSH=""
+RELAY_APNS_KEY=""
+RELAY_APNS_KEY_ID=""
+RELAY_APNS_TEAM=""
+RELAY_APNS_TOPIC=""
 RELAY_LABEL="com.agentauth.relay"
 RELAY_PLIST="/Library/LaunchDaemons/$RELAY_LABEL.plist"
 RELAY_UNIT="/etc/systemd/system/agent-auth-relay.service"
@@ -69,8 +75,12 @@ while [ $# -gt 0 ]; do
     --relay-port) RELAY_PORT="$2"; shift 2 ;;
     --relay-https-port) RELAY_HTTPS_PORT="$2"; shift 2 ;;
     --relay-push) RELAY_PUSH="$2"; shift 2 ;;
+    --relay-apns-key) RELAY_APNS_KEY="$2"; shift 2 ;;
+    --relay-apns-key-id) RELAY_APNS_KEY_ID="$2"; shift 2 ;;
+    --relay-apns-team) RELAY_APNS_TEAM="$2"; shift 2 ;;
+    --relay-apns-topic) RELAY_APNS_TOPIC="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -111,7 +121,9 @@ fi
 
 [ -n "$LOGIN_USER" ] && [ "$LOGIN_USER" != "root" ] || { echo "Say which login user the agent runs as: --user NAME" >&2; exit 1; }
 id "$LOGIN_USER" >/dev/null 2>&1 || { echo "No such user: $LOGIN_USER" >&2; exit 1; }
-case "$LOGIN_USER$PREFIX$PORT$RELAY_PORT$RELAY_HTTPS_PORT$RELAY_PUSH" in *[!A-Za-z0-9_./-]*) echo "Unexpected characters in --user, --prefix or a port." >&2; exit 1 ;; esac
+case "$LOGIN_USER$PREFIX$PORT$RELAY_PORT$RELAY_HTTPS_PORT" in *[!A-Za-z0-9_./-]*) echo "Unexpected characters in --user, --prefix or a port." >&2; exit 1 ;; esac
+case "$RELAY_PUSH" in *[!a-z,-]*) echo "--relay-push is one of expo, apns, ntfy, none, or several with commas." >&2; exit 1 ;; esac
+case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) echo "Unexpected characters in an --relay-apns option." >&2; exit 1 ;; esac
 case "$RELAY_URL" in
   "") ;;
   *[!A-Za-z0-9_.:/-]*|http://*) echo "--relay-url must be a plain https:// address (phones refuse http)." >&2; exit 1 ;;
@@ -447,10 +459,49 @@ if [ "$RELAY" = "1" ]; then
   new_token "$RELAY_USER" "$RELAY_HOME/admin.token"
   as_owner "$RELAY_USER" /usr/bin/head -c 256 "$RELAY_HOME/admin.token" \
     | as_owner "$SERVICE_USER" /bin/sh -c 'umask 077; cat > "$1"; chmod 600 "$1"' sh "$SERVICE_HOME/.agent-auth/relay-admin.token"
+  # Push straight to Apple. The key is read as the login user (so this
+  # script can copy nothing that user could not read themselves), written as
+  # the relay's account into its own directory, readable by it alone, and
+  # checked there by that account. Who it speaks for is kept in $CONFIG_DIR,
+  # so running this again without the options keeps it.
+  APNS_SAVED="$CONFIG_DIR/relay-apns"
+  if [ -n "$RELAY_APNS_KEY" ]; then
+    case "$RELAY_APNS_KEY" in /*) ;; *) RELAY_APNS_KEY="$PWD/$RELAY_APNS_KEY" ;; esac
+    if [ -z "$RELAY_APNS_KEY_ID" ]; then
+      case "$(basename "$RELAY_APNS_KEY")" in
+        AuthKey_??????????.p8) RELAY_APNS_KEY_ID="$(basename "$RELAY_APNS_KEY" .p8)"; RELAY_APNS_KEY_ID="${RELAY_APNS_KEY_ID#AuthKey_}" ;;
+        *) echo "Name the key's id with --relay-apns-key-id (Apple names the file AuthKey_<KEY ID>.p8)." >&2; exit 1 ;;
+      esac
+    fi
+    case "$RELAY_APNS_KEY_ID" in *[!A-Z0-9]*|"") echo "An APNs key id is ten capital letters and digits." >&2; exit 1 ;; esac
+    [ -n "$RELAY_APNS_TEAM" ] || { echo "Pass your Apple team id with --relay-apns-team." >&2; exit 1; }
+    APNS_DEST="$RELAY_HOME/AuthKey_$RELAY_APNS_KEY_ID.p8"
+    as_owner "$LOGIN_USER" /bin/cat -- "$RELAY_APNS_KEY" \
+      | as_owner "$RELAY_USER" /bin/sh -c 'umask 077; rm -f "$1"; cat > "$1"; chmod 600 "$1"' sh "$APNS_DEST"
+    if ! as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
+        --key "$APNS_DEST" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
+      as_owner "$RELAY_USER" /bin/rm -f "$APNS_DEST"
+      echo "That APNs key did not load; nothing was changed for push." >&2; exit 1
+    fi
+    umask 022
+    printf '%s %s %s\n' "$RELAY_APNS_KEY_ID" "$RELAY_APNS_TEAM" "${RELAY_APNS_TOPIC:-com.gabrielprice.agentauth}" > "$APNS_SAVED"
+    chown root "$APNS_SAVED"; chmod 644 "$APNS_SAVED"
+    echo "    APNs key $RELAY_APNS_KEY_ID now belongs to $RELAY_USER. You may delete $RELAY_APNS_KEY."
+  elif [ -f "$APNS_SAVED" ] && [ ! -L "$APNS_SAVED" ]; then
+    read -r RELAY_APNS_KEY_ID SAVED_TEAM SAVED_TOPIC < "$APNS_SAVED" || true
+    RELAY_APNS_TEAM="${RELAY_APNS_TEAM:-$SAVED_TEAM}"; RELAY_APNS_TOPIC="${RELAY_APNS_TOPIC:-$SAVED_TOPIC}"
+    case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) RELAY_APNS_KEY_ID="" ;; esac
+  fi
+  [ -n "$RELAY_PUSH" ] || { [ -n "$RELAY_APNS_KEY_ID" ] && RELAY_PUSH="apns"; } || RELAY_PUSH="expo"
+  case ",$RELAY_PUSH," in
+    *,apns,*) [ -n "$RELAY_APNS_KEY_ID" ] || { echo "--relay-push apns needs --relay-apns-key and --relay-apns-team." >&2; exit 1; } ;;
+    *) RELAY_APNS_KEY_ID="" ;;
+  esac
   relay_unit() {  # $1 = launchd | systemd: print the service definition
     /usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service unit --kind "$1" \
       --program "$PREFIX/venv/bin/agent-auth-relay" --user "$RELAY_USER" --home "$RELAY_HOME" \
-      --port "$RELAY_PORT" --push "$RELAY_PUSH"
+      --port "$RELAY_PORT" --push "$RELAY_PUSH" --apns-key-id "$RELAY_APNS_KEY_ID" \
+      --apns-team "$RELAY_APNS_TEAM" --apns-topic "${RELAY_APNS_TOPIC:-com.gabrielprice.agentauth}"
   }
   STARTED=1
   stop_relay

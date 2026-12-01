@@ -190,7 +190,12 @@ your tailnet only. What that leaves:
   network-facing code does not reach the broker's files.
 
 Push notifications carry only a request id. Apple, Google and Expo learn that
-an approval was requested and when, not where.
+an approval was requested and when, not where. With `RELAY_PUSH=apns` Expo is
+not involved at all. The APNs key kept by the relay can send a notification
+to the app on any phone whose device token it knows; such a notification
+still carries nothing the app acts on without a signed request behind it.
+Anyone holding that key could at most ring your phone. Revoke it in the
+Apple Developer account if it leaks.
 
 ### Someone with your phone
 

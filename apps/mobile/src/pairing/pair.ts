@@ -1,4 +1,4 @@
-import { registerForPush } from "@/notifications/push";
+import { registerForPush, setPushTarget } from "@/notifications/push";
 import { RelayClient } from "@/relay/client";
 import { deviceCard, ensureIdentity } from "@/storage/identity";
 import { type Pairing, loadPairings, savePairing } from "@/storage/pairingStore";
@@ -22,8 +22,7 @@ export async function pairFromQr(uri: string): Promise<Pairing> {
   const relay = new RelayClient(offer.relay, offer.mailbox, offer.device_token);
   await relay.sendPairing({ ...device, proof: pairingProof(offer.secret, device) });
 
-  const pushToken = await registerForPush();
-  if (pushToken) await relay.setPushTarget("expo", pushToken);
+  await setPushTarget(relay, await registerForPush());
 
   const pairing: Pairing = {
     deviceId: identity.deviceId,
@@ -37,4 +36,19 @@ export async function pairFromQr(uri: string): Promise<Pairing> {
   };
   await savePairing(pairing);
   return pairing;
+}
+
+/**
+ * Tell every paired computer's relay where to ring, at each launch. Apple can
+ * change a device token, and a phone paired before push was set up starts
+ * getting pushes without pairing again.
+ */
+export async function refreshPushTargets(): Promise<void> {
+  const pairings = await loadPairings();
+  if (pairings.length === 0) return;
+  const targets = await registerForPush();
+  if (targets.length === 0) return;
+  await Promise.all(
+    pairings.map((p) => setPushTarget(new RelayClient(p.relay, p.mailbox, p.deviceToken), targets).catch(() => null)),
+  );
 }

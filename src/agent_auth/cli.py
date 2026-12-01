@@ -5,6 +5,7 @@ import os
 import json
 import sys
 import urllib.request
+from pathlib import Path
 
 
 # Commands that touch the vault, the approvers, the policy or the audit log.
@@ -82,7 +83,13 @@ def main(argv: list[str] | None = None) -> None:
     relay_install.add_argument("--url", default=None, help="your own HTTPS address for it, instead of Tailscale")
     relay_install.add_argument("--port", type=int, default=8787)
     relay_install.add_argument("--https-port", type=int, default=8443)
-    relay_install.add_argument("--push", default="expo", choices=["expo", "ntfy", "none"])
+    relay_install.add_argument(
+        "--push", default=None, help="expo, apns, ntfy or none; several with commas (default: apns once a key is given, else expo)"
+    )
+    relay_install.add_argument("--apns-key", type=Path, default=None, help="the AuthKey_<KEY ID>.p8 from your Apple Developer account")
+    relay_install.add_argument("--apns-team", default=None, help="your Apple team id")
+    relay_install.add_argument("--apns-topic", default=None, help="the app's bundle id (default com.gabrielprice.agentauth)")
+    relay_install.add_argument("--apns-key-id", default="", help="only if the .p8 is not named as Apple named it")
     relay_sub.add_parser("status", help="is it running, and reachable only the way it should be")
     relay_sub.add_parser("uninstall", help="stop it and remove the service (keeps mailboxes and token)")
     sub.add_parser("doctor", help="show which isolation level this installation gives, and what weakens it")
@@ -102,7 +109,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.relay_cmd == "install":
             sys.exit(
                 relay_service.install_user(
-                    ensure_home(), port=args.port, https_port=args.https_port, url=args.url, push=args.push
+                    ensure_home(), port=args.port, https_port=args.https_port, url=args.url, push=args.push,
+                    apns_key=args.apns_key, apns_team=args.apns_team, apns_topic=args.apns_topic,
+                    apns_key_id=args.apns_key_id,
                 )
             )
         sys.exit(relay_service.uninstall_user(ensure_home()))
