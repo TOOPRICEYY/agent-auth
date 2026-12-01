@@ -278,6 +278,8 @@ class WebAuthnBridge:
                 call = await asyncio.wait_for(self._calls.get(), left)
             except asyncio.TimeoutError:
                 return None
+            if call.id in self.aborted:
+                continue  # the page withdrew it before we got to it
             if call.op == op:
                 return call
             await self.reject(call, "NotAllowedError", "The operation either timed out or was not allowed.")

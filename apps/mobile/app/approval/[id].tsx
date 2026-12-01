@@ -5,6 +5,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import { buildDecision, grantChoices, type Choice } from "@/approvals/decide";
 import { fetchInbox, relayFor } from "@/approvals/inbox";
+import { RelayRefused } from "@/relay/client";
 import { type CeremonyPlan, type CeremonyProblem, PROBLEM_TEXT, planCeremony } from "@/passkeys/ceremony";
 import { listPasskeys, perform } from "@/passkeys/enclave";
 import type { ApprovalRequest, Method, WebAuthnResult } from "@/protocol/types";
@@ -112,7 +113,18 @@ export default function ApprovalScreen() {
         );
         return { decision, sig: k.sign(decision) };
       });
-      await relayFor(state.pairing).decide(state.request.id, signed);
+      const sending = undo;
+      // From here a new key may already be on its way to the site. Delete it
+      // only if the relay plainly refused the answer: a dropped connection
+      // can come after the relay passed it on, and the site would then hold
+      // a passkey whose private key no longer exists.
+      undo = async () => {};
+      try {
+        await relayFor(state.pairing).decide(state.request.id, signed);
+      } catch (e) {
+        if (e instanceof RelayRefused && e.status >= 400 && e.status < 500) await sending().catch(() => {});
+        throw e;
+      }
       setState({ kind: "sent", verdict: choice.verdict });
     } catch (e) {
       await undo().catch(() => {});

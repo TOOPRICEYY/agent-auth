@@ -126,7 +126,7 @@ async def answer_get(
         await bridge.reject(call, *NOT_ALLOWED)
         raise
 
-    await bridge.resolve(
+    delivered = await bridge.resolve(
         call,
         {
             "kind": "get",
@@ -141,6 +141,10 @@ async def answer_get(
             },
         },
     )
+    if not delivered:
+        # The page cancelled the request (or navigated) while the approver was
+        # signing. The signature answers that challenge only, so it is spent.
+        raise EnclaveRefused("the page withdrew its passkey request before the approval arrived")
 
 
 async def answer_create(
@@ -222,7 +226,7 @@ async def answer_create(
         public_key=result.public_key,
         user_name=user_name,
     )
-    await bridge.resolve(
+    delivered = await bridge.resolve(
         call,
         {
             "kind": "create",
@@ -239,6 +243,10 @@ async def answer_create(
             },
         },
     )
+    if not delivered:
+        # The site never received the new key, so nothing points at it. The
+        # approver keeps an unused key; it can be deleted there.
+        raise EnclaveRefused("the page withdrew its registration before the approval arrived; nothing was stored")
     return passkey
 
 

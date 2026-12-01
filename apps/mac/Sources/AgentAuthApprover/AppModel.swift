@@ -314,7 +314,17 @@ final class AppModel: ObservableObject {
                 return (signed, newKey)
             }
             created = made
-            try await relay.decide(requestID: request.id, signed: signed)
+            do {
+                try await relay.decide(requestID: request.id, signed: signed)
+            } catch let failure as RelayClient.Failure where failure.status == 0 || (400..<500).contains(failure.status) {
+                throw failure  // plainly refused: the key never reached the site, so it is deleted below
+            } catch {
+                // A dropped connection can come after the relay passed the
+                // answer on, and the site may now hold this key. Keep it.
+                created = nil
+                if let made { try? EnclavePasskeys.remember(made) }
+                throw error
+            }
             // Delivered: from here the key belongs to the site's records too.
             created = nil
             if let made { try EnclavePasskeys.remember(made) }

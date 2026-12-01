@@ -341,3 +341,24 @@ async def test_a_page_on_another_origin_cannot_use_the_passkey(site, page, tmp_p
     await page.wait_for_timeout(200)
     assert await page.title() == "error:NotAllowedError"
     assert len(channel.delivered) == asked  # the approver was never asked
+
+
+@browser
+async def test_a_request_the_page_withdrew_is_skipped(site, page):
+    """A page that cancels one request and starts another gets the new one answered, not the old."""
+    from agent_auth.auth.webauthn_bridge import WebAuthnBridge
+
+    await page.goto(site.origin + "/passkey")
+    async with WebAuthnBridge(page) as bridge:
+        await page.evaluate(
+            """() => {
+              const c = new AbortController();
+              const opts = (signal) => ({signal, publicKey: {challenge: new Uint8Array(32), rpId: "localhost"}});
+              navigator.credentials.get(opts(c.signal)).catch(() => {});
+              c.abort();
+              navigator.credentials.get(opts(undefined)).catch(() => {});
+            }"""
+        )
+        await page.wait_for_timeout(200)
+        call = await bridge.next_call(2, "get")
+        assert call is not None and call.id == 2
