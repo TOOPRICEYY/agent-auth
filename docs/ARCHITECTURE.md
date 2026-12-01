@@ -302,7 +302,9 @@ Transfer messages are a separate signed type from login approvals, with a
 required `kind` field, so one can never be mistaken for the other.
 
 Removing a phone (`agent-auth devices --remove`) stops its approvals being
-accepted. It does not un-share what that phone could already unlock; if a
+accepted, and ends at once any standing approvals it had given. `agent-auth
+grants` lists standing approvals and `agent-auth grants --revoke` ends them
+all without waiting for them to run out. It does not un-share what that phone could already unlock; if a
 phone is lost or stolen, change the passwords it had access to.
 
 ### Approvers: phones, Macs, and the separate-device rule
@@ -386,7 +388,7 @@ Being honest about this matters more than any feature.
 | Level | Setup | What a hostile agent can still do |
 |---|---|---|
 | **0. Tools only** | Agent has MCP tools and no shell | Act inside sessions you approved. It cannot read secrets or approve |
-| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and the session profiles' cookies, so it can take sessions that are already signed in. With the broker's key and relay token it can send your phone a genuine-looking request whose reply only it can open, or modify the broker's code; either way it gets a secret *the next time you approve its use*. It can also add an approver key of its own, which then receives every secret added later. So approval stays a hard gate on each secret, but not on what happens to it afterwards. The full list is in [THREAT_MODEL.md](THREAT_MODEL.md#an-agent-with-a-shell-as-your-os-user-level-1) |
+| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards. Two concrete forms of this need no code change at all, only file access: it can add an approver key of its own to `devices.json`, after which every secret you store *from then on* is also sealed to that key; and it can use `broker_key.pem` to send your phone a correctly signed request whose reply key is its own, so that if you approve it, the released vault keys open for the agent instead of the broker. Neither reaches a secret you never approve after the tampering, and neither can be closed by more cryptography on this side, because whatever the broker can read and sign with, a same-user agent can too. Only level 2 closes them. The full list is in [THREAT_MODEL.md](THREAT_MODEL.md#an-agent-with-a-shell-as-your-os-user-level-1) |
 | **2. Separate OS user** | Daemon, vault and browser profile run as another user (`DavidJDrake/secure-browser`'s pattern) | Back to level 0. This is the configuration to aim for |
 
 It runs at whatever level you run it. Level 2 packaging (a system service and
@@ -427,7 +429,7 @@ sites you sign in to is itself sensitive.
 | Approver kinds, per-site approver policy, separate-device default | Implemented and tested on the broker |
 | Mac approver app | Specified in `docs/MAC_APPROVER.md`; not built |
 | Key transfer to a second phone | Implemented on both sides with shared vectors; the phone screens are untested on a device |
-| `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation, broker key in the OS keystore, a command to end a timed grant early | Stubs or not started |
+| `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation, broker key in the OS keystore | Stubs or not started |
 
 ## Prior art, and what was taken from each
 

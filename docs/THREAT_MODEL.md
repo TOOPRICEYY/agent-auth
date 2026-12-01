@@ -70,7 +70,8 @@ It **can**:
 - Do anything a signed-in session allows, once a login succeeds or a session
   already exists. Approval covers the login, not the actions after it.
 - Ride a timed grant: while one is live for a site, any login to it goes
-  through without asking.
+  through without asking. `agent-auth grants` lists live grants and
+  `agent-auth grants --revoke` ends them.
 - Read whatever pages it browses, and be steered by them.
 
 It **cannot**:
@@ -261,6 +262,5 @@ yourself.
 | Phone keys not hardware-backed | Phone OS compromise exposes them | Secure Enclave / StrongBox |
 | Relay sees request metadata | Operator learns which sites you use | Encrypt envelopes under a key agreed at pairing |
 | No memory hardening on macOS or Windows | Same-user debugger can read the daemon during a login | `PT_DENY_ATTACH`, hardened runtime |
-| No command to end a timed grant early | A grant lasts until it expires or the daemon stops | Revoke command |
 | Vault file is not signed | Same-user or linked-peer writes can delete or plant entries | Signed vault entries |
 | No post-login action gating | Approval does not limit what a session is used for | Separate feature |

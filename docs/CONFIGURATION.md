@@ -53,8 +53,9 @@ Site keys are URLs and are reduced to their origin, so
 **Timed grants.** While a grant is live, the released vault keys stay in the
 daemon's memory, and any login to that site and account by any agent session
 goes through without asking. That is what a grant means, and why the default
-is `always`. A grant lasts until it expires or the daemon stops; there is
-no command to end one early yet, so restart the daemon to drop all grants.
+is `always`. A grant ends when it expires, when the daemon stops, when the
+approver that gave it is removed or no longer accepted for the site, or when
+you run `agent-auth grants --revoke`. `agent-auth grants` lists the live ones.
 
 **The separate-device rule.** Approval is worth something because it happens
 on a device the agent's computer cannot reach into. So by default an approver

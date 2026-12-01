@@ -208,3 +208,23 @@ async def test_timeout(devices, audit):
 async def test_no_channel_fails_closed(devices, audit):
     with pytest.raises(ApprovalUnavailable):
         await service(devices, audit).request(origin=ORIGIN, account="work", methods=[Method.PASSWORD], agent=AGENT)
+
+
+def test_standing_grants_can_be_listed_and_ended_early(devices, audit, phone):
+    svc = service(devices, audit)
+    signed = build(svc, max_ttl_s=3600)
+    svc.accept(signed, phone.decide(signed, scope=GrantScope.TIMED, ttl_s=600))
+    (listed,) = svc.standing()
+    assert listed["origin"] == ORIGIN and listed["account"] == "work" and 0 < listed["seconds_left"] <= 600
+    assert "keys" not in listed  # a listing never carries key material
+    assert svc.revoke_all() == 1
+    assert svc.standing() == [] and svc.find_grant(ORIGIN, "work", Method.PASSWORD) is None
+
+
+def test_removing_a_phone_ends_the_grants_it_gave(devices, audit, phone):
+    svc = service(devices, audit)
+    signed = build(svc, max_ttl_s=3600)
+    svc.accept(signed, phone.decide(signed, scope=GrantScope.TIMED, ttl_s=600))
+    assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is not None
+    devices.remove(phone.device_id)
+    assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is None and svc.standing() == []

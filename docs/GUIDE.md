@@ -217,6 +217,12 @@ What the agent gets back:
 | `denied` | You said no, the request expired, or the site is in its 10-minute cooldown after a Deny |
 | `failed` | Origin mismatch, the vault could not be unlocked, or the login did not finish |
 
+If the site allows timed grants and you chose "approve for a while", later
+logins to that site and account go through without asking until it runs out.
+`agent-auth grants` lists what is approved ahead of time;
+`agent-auth grants --revoke` ends all of it now. Removing an approver ends the
+grants it gave.
+
 Limits that protect you from being worn down: requests expire after 2
 minutes, at most 3 can be pending, and a Deny locks that site and account out
 for 10 minutes.
@@ -287,7 +293,8 @@ an item key.
 agent-auth devices --remove <device-id>
 ```
 
-This stops that phone's approvals being accepted. It does not take back what
+This stops that phone's approvals being accepted and ends any timed grants it
+gave. It does not take back what
 the phone could already unlock: if a phone is lost or stolen, change the
 passwords and reset the TOTP seeds of the accounts in the vault.
 
