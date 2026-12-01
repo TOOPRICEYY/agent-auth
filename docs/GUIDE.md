@@ -292,6 +292,51 @@ To revoke the agent, delete that passkey in the site's security settings. It
 is a software key: whoever can decrypt the vault item can use it, which is the
 same exposure as a stored password and needs the same approval.
 
+### Enclave mode: the key stays on your phone or Mac (opt-in)
+
+The default above keeps the agent's passkey in the vault, so the computer holds
+it, briefly, during each approved sign-in. Enclave mode keeps it on one
+approver instead:
+
+```bash
+agent-auth devices                                   # find the approver's name or id
+agent-auth passkey add https://github.com/settings/security --label work --enclave "Gabriel's iPhone"
+```
+
+1. The window opens as before. Press the site's "add a passkey" button.
+2. The approver asks you to approve **creating** a passkey for that site. On
+   Approve (Face ID or Touch ID), it makes a new key pair inside its Secure
+   Enclave and sends back only the public half. The vault records that public
+   half and which approver holds the key; nothing secret is written on the
+   computer.
+3. At each sign-in the broker catches the page's passkey request, sends the
+   site's challenge to that approver inside the approval request, and the
+   approver checks the site, signs with the Enclave key after Face ID or Touch
+   ID, and returns the signature only.
+
+What you gain: the private key can never be copied, by the computer, by the
+app, or by anyone holding the vault. A compromised computer can at most obtain
+the individual sign-ins you approve; it cannot take the key away and use it
+later.
+
+What it costs, so you can choose:
+
+- **The approver must be online for every sign-in.** No approver, no sign-in.
+- **No standing approvals.** Each signature answers one challenge, so "approve
+  for 1 hour" is not offered; every sign-in asks.
+- **No backup, no transfer.** The key cannot leave that approver. Each approver
+  enrols its own passkey; if you lose it, delete that passkey on the site and
+  enrol again. `agent-auth devices --grant` does not move it.
+- **Two prompts on the iPhone.** One Face ID for the passkey (the Enclave asks
+  itself), one for signing the answer. On a Mac one Touch ID covers both.
+- Sites must accept P-256 (ES256) passkeys, which nearly all do; the Enclave
+  makes no other kind.
+
+You can mix modes: an account can have a vault passkey and an enclave one. When
+both exist, the enclave one is used. `agent-auth vault remove ... --kind passkey`
+forgets either kind on the computer; delete an enclave key on the phone under
+Settings, Agent passkeys, and on the site.
+
 If a site's sign-in button is not recognised, add a `passkey_button` recipe
 for it in [policy](CONFIGURATION.md#policytoml).
 

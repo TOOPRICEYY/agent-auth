@@ -38,6 +38,8 @@ public struct ApprovalRequest: Equatable, Sendable {
     public let wantsOTP: Bool
     public let replyKey: String
     public let keys: [WrappedKey]
+    /// Enclave mode only: a passkey ceremony for the approver holding the key.
+    public let webauthn: CeremonyRequest?
 
     public struct Malformed: Error {}
 
@@ -72,6 +74,7 @@ public struct ApprovalRequest: Equatable, Sendable {
             else { throw Malformed() }
             return WrappedKey(item: item, deviceID: deviceID, box: SealedBox(epk: epk, ct: ct))
         }
+        self.webauthn = try raw["webauthn"].map { try CeremonyRequest(raw: $0) }
     }
 
     public func hash() throws -> String {

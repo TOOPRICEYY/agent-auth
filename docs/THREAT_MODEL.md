@@ -21,7 +21,8 @@ holds, and what an attacker can do without breaking it.
 
 | Asset | Where it lives |
 |---|---|
-| Passwords, TOTP seeds, the agent's passkey private keys | `vault.json`, encrypted per item; each item key sealed to your approvers' public keys |
+| Passwords, TOTP seeds, the agent's passkey private keys (default, vault mode) | `vault.json`, encrypted per item; each item key sealed to your approvers' public keys |
+| The agent's passkey private keys (enclave mode, opt-in) | The Secure Enclave of the one approver that made each key. Not in the vault, not on the computer, not exportable |
 | Approval authority | The approver's private signing key, on the phone |
 | Vault unlock authority | The approver's private encryption key, on the phone |
 | Signed-in sessions | Browser profiles under `~/.agent-auth/profiles/` |
@@ -148,8 +149,16 @@ is level 2, or level 0.
 - Secrets are typed only into HTTPS origins (or `localhost`).
 - A login that moves to another origin, legitimately (a Google or Okta hop) or
   not, is handed to you rather than followed.
-- Passkeys are presented through Chrome's own WebAuthn implementation, which
-  binds the signature to the real origin.
+- Vault-mode passkeys are presented through Chrome's own WebAuthn
+  implementation, which binds the signature to the real origin.
+- Enclave-mode passkeys are answered by the broker on the page's behalf. The
+  broker takes the calling page's origin from Chrome's own record of the
+  JavaScript context (over the DevTools Protocol), refuses calls from embedded
+  frames and from any origin but the account's, and writes the clientDataJSON
+  itself. The approver then refuses unless that clientDataJSON names the
+  origin on its screen and the site id belongs to it, and it builds the
+  authenticator data (which names the site) itself. A look-alike page cannot
+  get a signature that its target would accept.
 - A site can still put hostile text in front of the agent through `browse`.
   See prompt injection above.
 
@@ -249,8 +258,42 @@ yourself.
 - **Stored TOTP seeds.** Holding the seed is holding the factor. It stays a
   second factor only because each use needs your approval. For accounts where
   that is not enough, do not store the seed.
-- **Stored passkeys.** The agent's passkey is a software key. It needs the
-  same approval as a password, but it is not bound to hardware.
+- **Stored passkeys.** In the default vault mode the agent's passkey is a
+  software key. It needs the same approval as a password, but it is not bound
+  to hardware, and during an approved sign-in it is in the broker's memory and
+  Chrome's. Enclave mode (`passkey add --enclave`) removes that: the key is
+  made in an approver's Secure Enclave and only signatures leave it. See
+  [Enclave-mode passkeys](#enclave-mode-passkeys).
+
+## Enclave-mode passkeys
+
+An opt-in per passkey. What changes, adversary by adversary:
+
+- **A compromised broker, or a level-1 agent.** In vault mode it can keep the
+  passkey private key the next time you approve its use, and sign in from
+  anywhere afterwards. In enclave mode there is no key to keep. It can still
+  ask your approver to sign a challenge of its choosing, but the approver
+  shows the origin and refuses a clientDataJSON naming any other origin, and
+  each signature answers one challenge, once. The most it gets is the sign-ins
+  you approve, which is the same as what it gets from a session you approve.
+- **Someone with the vault, a backup or a sync peer.** Reads public keys only.
+  A planted enclave record can only point the broker at a key your approver
+  does not hold, which the approver refuses.
+- **The relay.** Sees the site and that a passkey is involved, and carries a
+  signature over a challenge that is useless after this sign-in. It cannot
+  forge or alter the request or the answer (both are signed).
+- **Someone with your phone or Mac.** Needs your biometric for every
+  signature: the Enclave key requires Face ID or Touch ID with the biometrics
+  enrolled when the key was made, so enrolling a new face or finger makes the
+  key unusable rather than usable by them.
+- **The website.** Sees a normal ES256 passkey that is not backup-eligible,
+  with a signature counter of 0 (as Apple's own passkeys use) and "none"
+  attestation. Because the broker answers the page by script rather than
+  through Chrome's authenticator, a site that inspects its own JavaScript
+  environment closely could notice the difference.
+
+What enclave mode does not change: once signed in, the agent can do whatever
+that session can. And the approver must be reachable for every sign-in.
 
 ## Recommended configuration for high-value use
 
@@ -264,6 +307,8 @@ yourself.
 5. Set `approvers = ["phone"]` for sites that matter, and leave
    `same_machine` off.
 6. Do not store TOTP seeds for accounts whose second factor you rely on.
+   Give the agent an enclave-mode passkey (`passkey add --enclave`) rather
+   than a vault one where the site supports passkeys.
 7. Pin the version you run to a commit you reviewed.
 8. Check `agent-auth devices` before every `vault add`, and run
    `agent-auth audit --verify` from time to time.

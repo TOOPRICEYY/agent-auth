@@ -23,6 +23,8 @@ public enum Decide {
     public enum Problem: Error, Equatable {
         /// The request has no key to seal the answer to.
         case noReplyKey
+        /// A passkey request can only be approved with the Enclave's answer attached.
+        case missingPasskeyResult
     }
 
     /// Move each vault key this Mac holds from "sealed to me" to "sealed to
@@ -50,9 +52,11 @@ public enum Decide {
     /// need the keys unlocked: a deny nobody signed would be a deny anyone
     /// could forge.
     public static func signedDecision(
-        for request: ApprovalRequest, deviceID: String, choice: Choice, now: Int64, keys: UnlockedKeys
+        for request: ApprovalRequest, deviceID: String, choice: Choice, now: Int64, keys: UnlockedKeys,
+        webauthn: JSON? = nil
     ) throws -> JSON {
         let approve = choice.verdict == .approve
+        if approve, request.webauthn != nil, webauthn == nil { throw Problem.missingPasskeyResult }
         let ttl = approve ? max(0, min(choice.ttl, request.maxTTL)) : 0
         var otp = JSON.null
         if approve, request.wantsOTP, !choice.otp.isEmpty {
@@ -63,7 +67,7 @@ public enum Decide {
             otp = .object(["epk": .string(box.epk), "ct": .string(box.ct)])
         }
         let released = approve ? try releaseKeys(request, deviceID: deviceID, keys: keys) : []
-        let decision = JSON.object([
+        var fields: [String: JSON] = [
             "v": .int(1),
             "request_id": .string(request.id),
             // Binds the answer to these exact contents: the site, account and
@@ -77,7 +81,10 @@ public enum Decide {
             "keys": .array(released),
             // Always present, null when unused, to match the broker's serialisation.
             "otp": otp,
-        ])
+        ]
+        // Enclave mode only; absent otherwise, because older brokers sign and hash without it.
+        if approve, request.webauthn != nil, let webauthn { fields["webauthn"] = webauthn }
+        let decision = JSON.object(fields)
         let signature = try keys.sign(try decision.canonicalData())
         return .object(["decision": decision, "sig": .string(B64U.encode(signature))])
     }

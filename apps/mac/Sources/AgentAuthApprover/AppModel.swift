@@ -1,6 +1,7 @@
 import AppKit
 import ApproverCore
 import Combine
+import CryptoKit
 import Foundation
 
 /// A verified request waiting for an answer, with the computer it came from.
@@ -290,15 +291,47 @@ final class AppModel: ObservableObject {
         let reason = "\(verb) sign-in to \(request.origin) as \(request.account)"
         busy = true
         defer { busy = false }
+        let brokerID = item.pairing.brokerID
+        var created: HeldPasskey?
         do {
-            let signed = try await withKeys(reason: reason) { unlocked in
-                try Decide.signedDecision(
-                    for: request, deviceID: identity.deviceID, choice: choice, now: Int64(Date().timeIntervalSince1970),
-                    keys: unlocked)
+            let (signed, made) = try await withKeys(reason: reason) { unlocked -> (JSON, HeldPasskey?) in
+                let now = Int64(Date().timeIntervalSince1970)
+                var webauthn: JSON?
+                var newKey: HeldPasskey?
+                if choice.verdict == .approve, request.webauthn != nil {
+                    // Planned from the request on screen and the keys this Mac
+                    // holds, never from anything the computer says beyond that.
+                    let plan = try WebAuthn.plan(request, deviceID: identity.deviceID, held: EnclavePasskeys.list())
+                    let id = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+                    let out = try WebAuthn.perform(
+                        plan, request: request, brokerID: brokerID, keys: EnclavePasskeys.Keys(context: unlocked.context),
+                        now: now, newCredentialID: id)
+                    webauthn = out.result
+                    newKey = out.created
+                }
+                let signed = try Decide.signedDecision(
+                    for: request, deviceID: identity.deviceID, choice: choice, now: now, keys: unlocked, webauthn: webauthn)
+                return (signed, newKey)
             }
-            try await relay.decide(requestID: request.id, signed: signed)
+            created = made
+            do {
+                try await relay.decide(requestID: request.id, signed: signed)
+            } catch let failure as RelayClient.Failure where failure.status == 0 || (400..<500).contains(failure.status) {
+                throw failure  // plainly refused: the key never reached the site, so it is deleted below
+            } catch {
+                // A dropped connection can come after the relay passed the
+                // answer on, and the site may now hold this key. Keep it.
+                created = nil
+                if let made { try? EnclavePasskeys.remember(made) }
+                throw error
+            }
+            // Delivered: from here the key belongs to the site's records too.
+            created = nil
+            if let made { try EnclavePasskeys.remember(made) }
             answered.insert(item.id)
             pending.removeAll { $0.id == item.id }
+        } catch let problem as CeremonyProblem {
+            notice = "Not approved. \(problem.text)"
         } catch is KeyUseCancelled {
             notice = "Cancelled. No answer was sent."
         } catch is Sealed.OpenError {
@@ -309,6 +342,20 @@ final class AppModel: ObservableObject {
             notice = "The answer could not be delivered (relay said \(failure.status)). The request may have expired."
         } catch {
             notice = "No answer was sent: \(describe(error))"
+        }
+        // A key made for an answer that never arrived would be an orphan.
+        if let created { Keychain.delete(EnclavePasskeys.keyAccount(created.credentialID)) }
+    }
+
+    /// For a passkey request: what this Mac would do, or why it cannot.
+    func ceremony(of item: PendingRequest) -> Result<CeremonyPlan, CeremonyProblem>? {
+        guard item.request.webauthn != nil, let identity else { return nil }
+        do {
+            return .success(try WebAuthn.plan(item.request, deviceID: identity.deviceID, held: EnclavePasskeys.list()))
+        } catch let problem as CeremonyProblem {
+            return .failure(problem)
+        } catch {
+            return .failure(.badClientData)
         }
     }
 

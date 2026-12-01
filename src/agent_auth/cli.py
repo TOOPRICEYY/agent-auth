@@ -73,6 +73,13 @@ def main(argv: list[str] | None = None) -> None:
     pkadd.add_argument("--label", default="default", help="name for this account, shown on the phone")
     pkadd.add_argument("--session", default="default", help="browser session to use")
     pkadd.add_argument("--wait", type=int, default=120, help="seconds to wait for you to register it")
+    pkadd.add_argument(
+        "--enclave",
+        metavar="APPROVER",
+        default="",
+        help="enclave mode: the key is made and kept in this approver's Secure Enclave (device id or name) "
+        "and never reaches this computer. That approver must then be online, and approve, for every sign-in",
+    )
 
     sync = sub.add_parser("sync", help="keep the vault the same on your computers, over Tailscale")
     ssub = sync.add_subparsers(dest="sync_cmd", required=True)
@@ -133,7 +140,7 @@ def main(argv: list[str] | None = None) -> None:
     if cmd == "passkey":
         from agent_auth import admin
 
-        sys.exit(admin.passkey_add(args.url, args.label, args.session, args.wait))
+        sys.exit(admin.passkey_add(args.url, args.label, args.session, args.wait, args.enclave))
 
     if cmd == "sync":
         from agent_auth.sync import admin as sync_admin
