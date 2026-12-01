@@ -15,7 +15,7 @@ class PasswordMethod:
         return ctx.account.has_password
 
     async def perform(self, ctx: AuthContext, challenge: Challenge) -> StepResult:
-        login = ctx.vault.password(ctx.origin, ctx.account.label)
+        login = ctx.secrets.password
         if login is None:
             return StepResult(StepStatus.NEEDS_HUMAN, "no stored password for this account")
 

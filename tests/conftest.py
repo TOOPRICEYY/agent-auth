@@ -6,10 +6,19 @@ from pathlib import Path
 
 import pytest
 
+from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
 from agent_auth.approvals.devices import DeviceRegistry
-from agent_auth.approvals.models import Decision, GrantScope, SignedDecision, SignedRequest, Verdict
+from agent_auth.approvals.models import (
+    Decision,
+    GrantScope,
+    ReleasedKey,
+    SealedText,
+    SignedDecision,
+    SignedRequest,
+    Verdict,
+)
 from agent_auth.audit.log import AuditLog
 
 
@@ -21,6 +30,27 @@ class Phone:
         self.name = name
         self.key = signing.generate_private_key()
         self.public_key = signing.public_key_b64u(self.key)
+        self.enc_key = signing.generate_private_key()
+        self.enc_public_key = signing.public_key_b64u(self.enc_key)
+
+    def release(self, request) -> list[ReleasedKey]:
+        """Open each vault key sealed to this phone and re-seal it to the request's reply key.
+
+        The context is rebuilt from the origin and account in the request,
+        exactly as the app does from what it shows on screen.
+        """
+        out = []
+        for k in request.keys:
+            if k.device_id != self.device_id:
+                continue
+            key = sealed.open_box(
+                self.enc_key,
+                sealed.SealedBox(epk=k.epk, ct=k.ct),
+                sealed.vault_key_info(request.origin, request.account, k.item),
+            )
+            box = sealed.seal(request.reply_key, key, sealed.reply_key_info(request.id, k.item))
+            out.append(ReleasedKey(item=k.item, epk=box.epk, ct=box.ct))
+        return out
 
     def decide(
         self,
@@ -33,6 +63,11 @@ class Phone:
         decided_at: int | None = None,
     ) -> SignedDecision:
         request = signed_request.request
+        approve = verdict is Verdict.APPROVE
+        sealed_otp = None
+        if approve and otp:
+            box = sealed.seal(request.reply_key, otp.encode(), sealed.otp_info(request.id))
+            sealed_otp = SealedText(epk=box.epk, ct=box.ct)
         decision = Decision(
             request_id=request.id,
             request_hash=sha256_b64u(canonical_bytes(request.model_dump(mode="json"))),
@@ -41,7 +76,8 @@ class Phone:
             ttl_s=ttl_s,
             device_id=self.device_id,
             decided_at=decided_at if decided_at is not None else int(time.time()),
-            otp=otp,
+            keys=self.release(request) if approve else [],
+            otp=sealed_otp,
         )
         return SignedDecision(decision=decision, sig=signing.sign(self.key, decision.model_dump(mode="json")))
 
@@ -54,7 +90,7 @@ def phone() -> Phone:
 @pytest.fixture
 def devices(tmp_path: Path, phone: Phone) -> DeviceRegistry:
     registry = DeviceRegistry(tmp_path / "devices.json")
-    registry.add(phone.device_id, phone.name, phone.public_key)
+    registry.add(phone.device_id, phone.name, phone.public_key, phone.enc_public_key)
     return registry
 
 

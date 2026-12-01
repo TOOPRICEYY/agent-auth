@@ -18,7 +18,13 @@ export class RelayClient {
     return response;
   }
 
-  async sendPairing(message: { device_id: string; name: string; public_key: string; proof: string }): Promise<void> {
+  async sendPairing(message: {
+    device_id: string;
+    name: string;
+    public_key: string;
+    enc_public_key: string;
+    proof: string;
+  }): Promise<void> {
     await this.call("POST", "/pairing", message);
   }
 

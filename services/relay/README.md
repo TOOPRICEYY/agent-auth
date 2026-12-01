@@ -40,7 +40,7 @@ the device's, both issued when the mailbox is created.
 |---|---|---|
 | `POST /v1/mailboxes` | admin | Create a mailbox. Returns `mailbox_id`, `broker_token`, `device_token`. |
 | `PUT /v1/mailboxes/{id}/push-target` | device | Register where to push: `{provider, target}`. |
-| `POST /v1/mailboxes/{id}/pairing` | device | Send the device's public key and pairing proof. |
+| `POST /v1/mailboxes/{id}/pairing` | device | Send the device's two public keys (signing, encryption) and pairing proof. |
 | `GET /v1/mailboxes/{id}/pairing?wait=25` | broker | Long-poll for that message. |
 | `POST /v1/mailboxes/{id}/requests` | broker | Queue a signed approval request and push. |
 | `GET /v1/mailboxes/{id}/requests` | device | Fetch pending requests. |

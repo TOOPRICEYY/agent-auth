@@ -12,12 +12,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 from pydantic import BaseModel
 
 from agent_auth import HOME, ensure_home
 from agent_auth.browsers import pick_browser
+from agent_auth.hardening import check_request, harden_process
 
 NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 META_PATH = HOME / "meta.json"
@@ -184,13 +186,22 @@ async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
     return ctx
 
 
-app = FastAPI()
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def _guard(request: Request, call_next):
+    problem = check_request(request.headers.get("host"), request.headers.get("authorization"))
+    if problem:
+        return JSONResponse({"detail": problem}, status_code=401)
+    return await call_next(request)
 
 
 @app.on_event("startup")
 async def _startup():
     global pw
     ensure_home()
+    harden_process()
     pw = await async_playwright().start()
 
 

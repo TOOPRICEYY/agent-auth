@@ -10,7 +10,10 @@ import json
 from pathlib import Path
 
 from agent_auth.approvals import signing
-from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from agent_auth import sealed
+from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_b64u
 from agent_auth.approvals.devices import DeviceRegistry
 from agent_auth.approvals.models import GrantScope, SignedDecision, SignedRequest
 from agent_auth.approvals.service import ApprovalService
@@ -31,9 +34,21 @@ def test_phone_signature_verifies_in_python():
     assert device["decision"]["request_hash"] == broker["request_hash"]
 
 
+def _key(name: str) -> ec.EllipticCurvePrivateKey:
+    return ec.derive_private_key(int.from_bytes(b64u_decode(broker[name]), "big"), ec.SECP256R1())
+
+
+def test_phone_released_key_opens_in_python():
+    """The phone opened a box Python sealed and re-sealed it; Python opens that."""
+    (released,) = device["decision"]["keys"]
+    box = sealed.SealedBox(epk=released["epk"], ct=released["ct"])
+    info = sealed.reply_key_info(broker["request"]["id"], released["item"])
+    assert sealed.open_box(_key("reply_secret"), box, info) == b64u_decode(broker["item_key"])
+
+
 def test_broker_accepts_the_phone_decision(tmp_path, audit):
     devices = DeviceRegistry(tmp_path / "devices.json")
-    devices.add("dev_test", "Test phone", device["device_public_key"])
+    devices.add("dev_test", "Test phone", device["device_public_key"], broker["pairing"]["device"]["enc_public_key"])
     svc = ApprovalService(
         broker_id="brk_test",
         key=signing.generate_private_key(),
@@ -42,9 +57,13 @@ def test_broker_accepts_the_phone_decision(tmp_path, audit):
         audit=audit,
         clock=lambda: broker["request"]["created_at"] + 20,
     )
+    # The vector's request was built outside this service, so hand it the reply key.
+    svc._reply_keys[broker["request"]["id"]] = _key("reply_secret")
     grant = svc.accept(
         SignedRequest(request=broker["request"], sig=broker["sig"]),
         SignedDecision(decision=device["decision"], sig=device["sig"]),
     )
     assert grant.scope is GrantScope.TIMED
     assert grant.expires_at == broker["request"]["created_at"] + 20 + 900
+    assert grant.keys == {"itm_test": b64u_decode(broker["item_key"])}
+    assert broker["item_key"] not in repr(grant) and "itm_test" not in repr(grant)

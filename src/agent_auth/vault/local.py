@@ -1,45 +1,276 @@
-"""Encrypted vault on this machine.
+"""The vault on this machine: ciphertext here, keys on the phone.
 
-STUB. Intended design, following hallpass-browser:
-  * One file, ~/.agent-auth/vault.bin, AES-256-GCM with a random nonce per write.
-  * The data key is sealed by the OS keystore (Keychain / DPAPI / libsecret via
-    the `keyring` package), so a copy of the file alone is useless.
-  * `agent-auth vault add` reads secrets from a TTY prompt in the human's own
-    terminal. There is deliberately no MCP tool that writes or reads a secret.
+File: ~/.agent-auth/vault.json (0600). It is JSON you can read, on purpose: the
+labels and structure are not secret, and being able to see exactly what is
+stored is worth more than hiding a list of site names from someone who already
+has your home directory.
 
-Known limit, stated up front: a process running as the same OS user can ask the
-keystore for the key too. Encryption at rest stops file theft and transcript
-leaks; it does not stop a shell-capable agent. For that, run the daemon as a
-separate OS user (see docs/ARCHITECTURE.md, "Isolation levels").
+    items:   { id: { origin, label, kind: "password" | "totp" | "passkey",
+                     created, meta: {...non-secret: rp_id, sign_count...},
+                     ct:   AES-256-GCM(item_key, secret JSON, aad = origin/label/id),
+                     keys: { device_id: SealedBox(item_key) to that phone } } }
+    deleted: { id: unix_time }
+
+Each item has its own random 256-bit key. That key is written nowhere except
+inside sealed boxes addressed to paired phones (see agent_auth/sealed.py). So:
+
+  * Adding a secret needs only the phone's public key. No approval, no phone
+    in hand.
+  * Reading a secret needs the phone to open a box, which it does only as part
+    of an approved, signed decision for the same origin and account.
+  * Someone who copies this file, your whole home directory, or the broker's
+    own signing key still cannot read a single password.
+
+Items are never edited in place (replacing a password deletes the old item and
+adds a new one), and deletions are remembered. That makes two copies of the
+vault mergeable without conflicts, which is what sync between machines needs:
+see `merge`.
+
+What this does not cover, so nobody is surprised: while a login is in progress
+the secret exists in the daemon's memory and then in the page; a lost phone
+means the items sealed only to it are gone (they are copies of credentials you
+can re-enter, so that is the right failure); and the file is not signed, so
+someone who can write to it can delete entries or add their own.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import secrets
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from agent_auth.vault.base import Account, PasskeyCredential, PasswordLogin, TotpSeed
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-_TODO = "local vault is not implemented yet; use MemoryVault in tests"
+from agent_auth import sealed
+from agent_auth.approvals.canonical import b64u_decode, b64u_encode
+from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.models import Method, WrappedKey
+from agent_auth.vault.base import (
+    Account,
+    PasskeyCredential,
+    PasswordLogin,
+    Secret,
+    TotpSeed,
+    Unlocked,
+    VaultLocked,
+)
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
+_KIND = {Method.PASSWORD: "password", Method.TOTP: "totp", Method.PASSKEY: "passkey"}
+
+
+class NoDevice(Exception):
+    """Nothing can be stored until a phone is paired, since there is no one to seal keys to."""
+
+
+def empty() -> dict:
+    return {"v": 1, "items": {}, "deleted": {}}
+
+
+def merge(mine: dict, theirs: dict) -> dict:
+    """Combine two copies of a vault. Order does not matter and repeating is harmless.
+
+    Rules: a deletion anywhere wins; otherwise keep every item either side has;
+    for an item both have, keep every phone's sealed key and the higher passkey
+    counter. Ciphertext is never compared or rewritten, because an item's
+    secret part cannot change after it is created.
+    """
+    out = empty()
+    out["deleted"] = {**theirs.get("deleted", {}), **mine.get("deleted", {})}
+    for item_id in set(mine["items"]) | set(theirs["items"]):
+        if item_id in out["deleted"]:
+            continue
+        a, b = mine["items"].get(item_id), theirs["items"].get(item_id)
+        item = json.loads(json.dumps(a or b))
+        if a and b:
+            item["keys"] = {**b["keys"], **a["keys"]}
+            if "sign_count" in a["meta"] or "sign_count" in b["meta"]:
+                item["meta"]["sign_count"] = max(a["meta"].get("sign_count", 0), b["meta"].get("sign_count", 0))
+        out["items"][item_id] = item
+    return out
 
 
 class LocalVault:
-    def __init__(self, path: Path):
-        self.path = path
+    def __init__(self, path: Path, devices: DeviceRegistry):
+        self._path = path
+        self._devices = devices
 
-    def accounts(self, origin: str | None = None) -> list[Account]:
-        return []  # an empty vault is a valid vault; lets the daemon start
+    # -- file handling ----------------------------------------------------
 
-    def password(self, origin: str, label: str) -> PasswordLogin | None:
-        raise NotImplementedError(_TODO)
+    def _read(self) -> dict:
+        if not self._path.exists():
+            return empty()
+        data = json.loads(self._path.read_text())
+        if data.get("v") != 1:
+            raise ValueError("unsupported vault version")
+        return data
 
-    def totp(self, origin: str, label: str) -> TotpSeed | None:
-        raise NotImplementedError(_TODO)
+    @contextmanager
+    def _edit(self):
+        """Read-modify-write under a lock, replacing the file atomically."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        lock = os.open(self._path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            data = self._read()
+            yield data
+            tmp = self._path.with_suffix(".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self._path)
+        finally:
+            os.close(lock)
 
-    def passkeys(self, rp_id: str, label: str) -> list[PasskeyCredential]:
-        raise NotImplementedError(_TODO)
+    @staticmethod
+    def _select(data: dict, origin: str, label: str, kinds: set[str] | None = None) -> list[tuple[str, dict]]:
+        return sorted(
+            (
+                (item_id, item)
+                for item_id, item in data["items"].items()
+                if item["origin"] == origin and item["label"] == label and (kinds is None or item["kind"] in kinds)
+            ),
+            key=lambda pair: (pair[1]["created"], pair[0]),
+        )
+
+    # -- writing ----------------------------------------------------------
+
+    def _put(self, origin: str, label: str, kind: str, secret: dict, meta: dict, *, replace: bool) -> str:
+        phones = [d for d in self._devices.list() if d.enc_public_key]
+        if not phones:
+            raise NoDevice("pair a phone first (`agent-auth pair`): vault keys are sealed to it")
+        item_id = "itm_" + secrets.token_urlsafe(12)
+        key = AESGCM.generate_key(bit_length=256)
+        nonce = os.urandom(12)
+        ct = nonce + AESGCM(key).encrypt(nonce, json.dumps(secret).encode(), sealed.item_info(origin, label, item_id))
+        item = {
+            "origin": origin,
+            "label": label,
+            "kind": kind,
+            "created": int(time.time()),
+            "meta": meta,
+            "ct": b64u_encode(ct),
+            "keys": {
+                d.device_id: sealed.seal(d.enc_public_key, key, sealed.vault_key_info(origin, label, item_id)).model_dump()
+                for d in phones
+            },
+        }
+        with self._edit() as data:
+            if replace:
+                for old_id, _ in self._select(data, origin, label, {kind}):
+                    del data["items"][old_id]
+                    data["deleted"][old_id] = int(time.time())
+            data["items"][item_id] = item
+        return item_id
+
+    def set_password(self, origin: str, label: str, login: PasswordLogin) -> None:
+        self._put(
+            origin, label, "password", {"username": login.username, "password": login.password.reveal()}, {}, replace=True
+        )
+
+    def set_totp(self, origin: str, label: str, seed: TotpSeed) -> None:
+        secret = {"secret": seed.secret.reveal(), "digits": seed.digits, "period": seed.period, "algorithm": seed.algorithm}
+        self._put(origin, label, "totp", secret, {}, replace=True)
 
     def save_passkey(self, origin: str, label: str, credential: PasskeyCredential) -> None:
-        raise NotImplementedError(_TODO)
+        secret = {
+            "credential_id": credential.credential_id,
+            "user_handle": credential.user_handle,
+            "private_key_pkcs8": credential.private_key_pkcs8.reveal(),
+            "user_name": credential.user_name,
+        }
+        # rp_id and the counter are not secret, and the counter must be
+        # updatable after a login without asking the phone again.
+        meta = {"rp_id": credential.rp_id, "credential_id": credential.credential_id, "sign_count": credential.sign_count}
+        self._put(origin, label, "passkey", secret, meta, replace=False)
 
     def bump_sign_count(self, credential_id: str, sign_count: int) -> None:
-        raise NotImplementedError(_TODO)
+        with self._edit() as data:
+            for item in data["items"].values():
+                if item["kind"] == "passkey" and item["meta"].get("credential_id") == credential_id:
+                    item["meta"]["sign_count"] = max(sign_count, item["meta"].get("sign_count", 0))
+
+    def remove(self, origin: str, label: str, kind: str | None = None) -> int:
+        with self._edit() as data:
+            doomed = self._select(data, origin, label, {kind} if kind else None)
+            for item_id, _ in doomed:
+                del data["items"][item_id]
+                data["deleted"][item_id] = int(time.time())
+        return len(doomed)
+
+    def merge_from(self, theirs: dict) -> None:
+        with self._edit() as data:
+            merged = merge(data, theirs)
+            data.clear()
+            data.update(merged)
+
+    def export(self) -> dict:
+        """The whole vault as stored. Safe to send to another machine: it is all ciphertext and labels."""
+        return self._read()
+
+    # -- reading ----------------------------------------------------------
+
+    def accounts(self, origin: str | None = None) -> list[Account]:
+        grouped: dict[tuple[str, str], list[dict]] = {}
+        for item in self._read()["items"].values():
+            if origin is None or item["origin"] == origin:
+                grouped.setdefault((item["origin"], item["label"]), []).append(item)
+        return [
+            Account(
+                origin=o,
+                label=label,
+                has_password=any(i["kind"] == "password" for i in items),
+                has_totp=any(i["kind"] == "totp" for i in items),
+                passkey_rp_ids=tuple(sorted({i["meta"]["rp_id"] for i in items if i["kind"] == "passkey"})),
+            )
+            for (o, label), items in sorted(grouped.items())
+        ]
+
+    def _items(self, origin: str, label: str, methods: list[Method]) -> list[tuple[str, dict]]:
+        return self._select(self._read(), origin, label, {_KIND[m] for m in methods if m in _KIND})
+
+    def key_requests(self, origin: str, label: str, methods: list[Method]) -> list[WrappedKey]:
+        return [
+            WrappedKey(item=item_id, device_id=device_id, **box)
+            for item_id, item in self._items(origin, label, methods)
+            for device_id, box in item["keys"].items()
+        ]
+
+    def unlock(self, origin: str, label: str, methods: list[Method], keys: dict[str, bytes]) -> Unlocked:
+        out = Unlocked()
+        for item_id, item in self._items(origin, label, methods):
+            key = keys.get(item_id)
+            if key is None:
+                raise VaultLocked(f"no key was released for a stored {item['kind']}")
+            raw = b64u_decode(item["ct"])
+            try:
+                secret = json.loads(AESGCM(key).decrypt(raw[:12], raw[12:], sealed.item_info(origin, label, item_id)))
+            except (InvalidTag, ValueError) as e:
+                raise VaultLocked(f"the released key does not open the stored {item['kind']}") from e
+            if item["kind"] == "password":
+                out.password = PasswordLogin(secret["username"], Secret(secret["password"]))
+            elif item["kind"] == "totp":
+                out.totp = TotpSeed(Secret(secret["secret"]), secret["digits"], secret["period"], secret["algorithm"])
+            else:
+                out.passkeys.append(
+                    PasskeyCredential(
+                        credential_id=secret["credential_id"],
+                        rp_id=item["meta"]["rp_id"],
+                        user_handle=secret["user_handle"],
+                        private_key_pkcs8=Secret(secret["private_key_pkcs8"]),
+                        sign_count=item["meta"].get("sign_count", 0),
+                        user_name=secret.get("user_name", ""),
+                    )
+                )
+        return out

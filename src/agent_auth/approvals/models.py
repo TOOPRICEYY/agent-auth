@@ -37,6 +37,31 @@ class GrantScope(str, Enum):
     TIMED = "timed"
 
 
+class WrappedKey(BaseModel):
+    """A vault item's key, sealed to one phone (see agent_auth/sealed.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+    item: str
+    device_id: str
+    epk: str
+    ct: str
+
+
+class ReleasedKey(BaseModel):
+    """The same key on its way back, re-sealed by the phone to the request's reply key."""
+
+    model_config = ConfigDict(extra="forbid")
+    item: str
+    epk: str
+    ct: str
+
+
+class SealedText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    epk: str
+    ct: str
+
+
 class AgentInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client: str = Field(description="MCP client name, e.g. 'claude-code'. A label, not an identity.")
@@ -58,6 +83,13 @@ class ApprovalRequest(BaseModel):
     reason: str = Field(default="", description="Free text from the agent. Untrusted; shown as such.")
     max_ttl_s: int = Field(default=0, description="Longest timed grant the policy allows. 0 means once only.")
     wants_otp: bool = Field(default=False, description="True if the phone should relay a one-time code.")
+    reply_key: str = Field(
+        default="",
+        description="One-time P-256 public key made for this request. Released keys and the OTP are sealed to it.",
+    )
+    keys: list[WrappedKey] = Field(
+        default_factory=list, description="Vault keys this login needs, each sealed to a paired phone."
+    )
 
 
 class SignedRequest(BaseModel):
@@ -82,9 +114,8 @@ class Decision(BaseModel):
     ttl_s: int = Field(default=0, description="Only meaningful when scope is 'timed'.")
     device_id: str
     decided_at: int
-    # TODO(e2e): carried in clear until envelope encryption lands. See
-    # docs/ARCHITECTURE.md, "What the relay can see".
-    otp: str | None = None
+    keys: list[ReleasedKey] = Field(default_factory=list, description="Vault keys, re-sealed to request.reply_key.")
+    otp: SealedText | None = Field(default=None, description="One-time code, sealed to request.reply_key.")
 
 
 class SignedDecision(BaseModel):
@@ -104,6 +135,9 @@ class Grant(BaseModel):
     expires_at: int
     device_id: str
     otp: str | None = None
+    # Item keys the phone released for this grant. Memory only, gone when the
+    # grant is: this is the whole of what an approval hands to the computer.
+    keys: dict[str, bytes] = Field(default_factory=dict, repr=False)
 
     def covers(self, origin: str, account: str, method: Method, now: int) -> bool:
         return (

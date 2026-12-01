@@ -28,8 +28,8 @@ different origins.
 | Party | Trusted for | Not trusted for |
 |---|---|---|
 | **You** (at the phone) | The decision | Reading long text carefully every time, so the screen is short |
-| **Broker** (daemon on your computer) | Holding secrets, typing them, enforcing policy | — |
-| **Phone app** | Holding the approval key, showing the request truthfully | — |
+| **Broker** (daemon on your computer) | Typing a secret during an approved login, enforcing policy | Holding secrets at rest. It stores only ciphertext it cannot open |
+| **Phone app** | Holding the approval key and the key that unlocks the vault, showing the request truthfully | — |
 | **Agent** (the model and its MCP client) | Nothing. It may be prompt-injected | Seeing secrets, choosing where they go, approving |
 | **Relay** (network mailbox) | Delivering messages, eventually | Integrity. It cannot forge an approval |
 | **Push provider** (Apple, Google, Expo) | Waking the phone | Knowing what the request is |
@@ -64,8 +64,12 @@ different origins.
 edits policy. Those are CLI commands a person runs.
 
 **Broker daemon** (`daemon.py` and the packages beside it). The trusted core.
-Owns the browser, the vault, policy, the approval state machine and the audit
-log. Local only, bound to `127.0.0.1`.
+Owns the browser, the vault file, policy, the approval state machine and the
+audit log. Local only: bound to `127.0.0.1`, every call needs a bearer token
+from a file only you can read (`~/.agent-auth/daemon.token`), and requests
+whose `Host` header is not localhost are refused. The last one stops DNS
+rebinding, where a web page re-points its own domain at 127.0.0.1 so your
+browser lets it talk to local services.
 
 **Relay** (`services/relay`). The one network-facing piece. A phone cannot be
 dialled directly, so something must hold a message until the phone collects it
@@ -73,7 +77,8 @@ and ask Apple/Google to wake the phone. That is all it does. Self-hosted; a
 tailnet address is the simplest home for it.
 
 **Phone app** (`apps/mobile`, Expo/React Native). Pairs with one computer,
-shows requests, signs decisions.
+shows requests, signs decisions, and on Approve releases the vault keys that
+one login needs.
 
 **Protocol** (`protocol/`). JSON Schemas and cross-language test vectors for
 the two signed messages. The Python models are the source; the schemas and
@@ -89,11 +94,14 @@ vectors are generated; both languages are tested against them.
 4. **Policy.** Is this method allowed on this origin? If not, no push is sent.
 5. **Approve.** The broker signs an `ApprovalRequest` (origin, account label,
    methods, agent, reason, expiry) and posts it to the relay, which rings the
-   phone. You read it, tap Approve, pass Face ID; the app signs a `Decision`
-   containing the hash of that request. The broker verifies the signature
-   against the paired phone's public key, plus hash, expiry and single use.
-6. **Perform.** Only now does the method read the vault and type into the page,
-   re-checking the origin at the moment of typing.
+   phone. Attached are the locked keys for the vault items this login needs
+   and a one-time public key for the answer. You read it, tap Approve, pass
+   Face ID; the app unlocks those keys, re-locks them to the one-time key, and
+   signs a `Decision` containing the hash of that request. The broker verifies
+   the signature against the paired phone's public key, plus hash, expiry and
+   single use.
+6. **Perform.** Only now can the broker decrypt the items, and the method types
+   into the page, re-checking the origin at the moment of typing.
 7. Steps 3 to 6 repeat for the next challenge (password, then TOTP). The one
    approval covers the whole login.
 8. **Audit.** The outcome is appended to a hash-chained log, without secrets.
@@ -161,6 +169,57 @@ in repeatedly. The default is ask every time.
 which methods are allowed per origin, whether timed grants are offered, which
 sites are human-only.
 
+### The vault: ciphertext on the computer, keys on the phone
+
+The usual design encrypts the vault under one key kept in the OS keychain. The
+weakness is that the computer then holds everything needed to read it, so
+"the phone must approve" is a rule the broker follows, and any program running
+as you can skip the broker and ask the keychain itself. Here approval is made
+a cryptographic requirement instead:
+
+- Every stored secret is encrypted under its own random 256-bit key
+  (AES-256-GCM, an authenticated cipher: it detects tampering as well as
+  hiding content).
+- That key is saved nowhere in the clear. It is stored only inside a *sealed
+  box* addressed to your phone: encrypted to the phone's public key, so only
+  the phone's private key opens it. (Construction: ephemeral P-256 ECDH, then
+  HKDF-SHA256, then AES-256-GCM. `src/agent_auth/sealed.py` writes it out.)
+- To use a secret, the broker sends the sealed box with the approval request.
+  On Approve the phone opens it and re-seals the key to a one-time public key
+  the broker generated for that single request.
+
+What follows from that:
+
+- **Adding** a secret needs only the phone's public key, so `agent-auth vault
+  add` works with the phone in your pocket.
+- **Reading** a secret is impossible without the phone taking part. A copy of
+  `vault.json`, of your whole home directory, or of the broker's own keys reads
+  nothing.
+- **A lying broker gets nothing.** Each box is sealed under a context naming
+  its origin, account and item, and the phone rebuilds that context from the
+  origin and account *on its screen*. A compromised computer that displays
+  "github.com" while attaching the bank's key produces a box that does not
+  open. This is tested in both languages.
+- **The relay learns nothing.** Released keys and one-time codes travel sealed
+  to the per-request key, and a captured reply is useless for any other
+  request.
+- An "approve once" releases keys that live in memory for that login only. An
+  "approve for 1 hour" keeps them in the daemon's memory for the hour; that is
+  what a timed grant means, and why it stays off by default.
+
+The phone holds two keys: one signs decisions, one opens boxes. Separate keys
+for separate jobs, so a weakness in one use cannot be turned on the other.
+
+Limits, stated plainly. During an approved login the secret is in the daemon's
+memory and then in the page. Items are sealed to the phones paired when they
+were added; lose every phone and the vault is unreadable, which is acceptable
+because it holds copies of credentials you can enter again. The file is not
+signed, so someone who can write to it can delete entries or plant their own
+(they cannot read yours).
+
+The file keeps items immutable and remembers deletions, so two copies merge
+without conflicts. That is groundwork for syncing between machines.
+
 ### The authentication methods
 
 Each is one module in `src/agent_auth/auth/` behind a single interface: given
@@ -171,7 +230,7 @@ the challenge on screen, answer it or say a human is needed.
 | `session` | Reuse the browser profile you are already signed in with | none | Upstream's behaviour; needs no approval |
 | `password` | Type username and password into the pinned origin | password | Handles identifier-first flows |
 | `totp` | Compute the authenticator code (RFC 6238) and type it | TOTP seed | Holding the seed *is* holding the factor; approval is what keeps it a second factor |
-| `otp` | Site sends an SMS/email code; you enter it in the app; it returns inside the signed decision | none | A relay, since the code does not exist until the site sends it |
+| `otp` | Site sends an SMS/email code; you enter it in the app; it returns encrypted inside the signed decision | none | A relay, since the code does not exist until the site sends it |
 | `passkey` | The agent's own passkey, presented through Chrome's virtual authenticator | passkey private key | See below |
 | `push_2fa` | The site pushes to *its* app (Duo, Google); we tell you why your phone is buzzing and wait | none | Stub |
 | `human` | Hand over the visible window | none | CAPTCHA, unknown challenges, human-only sites |
@@ -185,8 +244,8 @@ virtual authenticator (the DevTools `WebAuthn` domain browser test suites use),
 lets Chrome answer the challenge, and removes it again. Chrome, not the broker,
 binds the signature to the real origin, so phishing resistance is intact. You
 can revoke the agent by deleting that one passkey on the site. The cost is that
-a software key can be copied by anything that can read the vault, which is the
-same exposure as the password next to it. `pando85/passless` does this at the
+a software key can be copied by whoever can decrypt the vault, which is the
+same exposure as the password next to it: it needs your phone's approval. `pando85/passless` does this at the
 OS level (a virtual USB security key) and is a candidate second backend, on
 Linux only.
 
@@ -208,26 +267,27 @@ Being honest about this matters more than any feature.
 | Level | Setup | What a hostile agent can still do |
 |---|---|---|
 | **0. Tools only** | Agent has MCP tools and no shell | Act inside sessions you approved. It cannot read secrets or approve |
-| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | Call the daemon's localhost API directly, read `~/.agent-auth` and your browser's cookie jar, and ask the OS keystore for the vault key. Approval is then a speed bump and an audit trail, not a boundary |
+| **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards |
 | **2. Separate OS user** | Daemon, vault and browser profile run as another user (`DavidJDrake/secure-browser`'s pattern) | Back to level 0. This is the configuration to aim for |
 
-The scaffold runs at whatever level you run it. Level 2 packaging (a system
-service and a socket the agent's user can reach) is not built yet. Until then,
-phone approval is a real control for tool-only agents and an audit trail plus
-speed bump for shell-capable ones. Note also what approval does *not* cover:
+It runs at whatever level you run it. Level 2 packaging (a system service and
+a socket the agent's user can reach) is not built yet. On Linux the daemon
+also marks itself non-dumpable and turns off core dumps, which stops another
+process of the same user from reading its memory through `/proc` or a
+debugger. Note also what approval does *not* cover:
 once signed in, the agent can do anything that session can. Scoping actions
 after login (hallpass-browser's confirm-before-Publish gate) is a separate
 feature.
 
 ## What the relay can see
 
-Today: request contents (origin, account label, reason), decisions, and
-relayed OTP codes, all in clear, because only signing is implemented. It can
-read them and cannot alter them. The fix is to encrypt both envelopes with a
-key agreed at pairing (ECDH over the same P-256 keys, then AES-GCM); the
-envelope field is already opaque to the relay so this changes no API. Until
-then, host the relay yourself for anything sensitive, and treat the OTP method
-as tailnet-only.
+It can read request metadata: origin, account label, the agent's reason, and
+whether you approved. It cannot alter any of it. It cannot read vault keys or
+one-time codes, which cross it sealed to a key made for that one request.
+Hiding the metadata too means encrypting whole envelopes with a key agreed at
+pairing; the envelope field is already opaque to the relay, so that changes no
+API. Until then, host the relay yourself (a tailnet address is ideal) if which
+sites you sign in to is itself sensitive.
 
 ## What is real and what is a stub
 
@@ -240,29 +300,30 @@ as tailnet-only.
 | Password and TOTP methods | Implemented, tested against a fake site in real Chromium |
 | Passkey virtual authenticator, enrol and sign in | Implemented, tested against a local WebAuthn page; real-site button finding is a sketch |
 | Challenge detection | Heuristic; expect per-site recipes |
-| OTP method | Broker side written; phone capture is manual entry |
+| OTP method | Broker side written; phone capture is manual entry; the code is encrypted end to end |
+| Vault with phone-held keys, `agent-auth vault add/list/remove` | Implemented; tested in both languages and by a real login from the encrypted file |
+| Daemon token, Host check, memory hardening | Implemented, tested (memory hardening is Linux only) |
 | Mobile app | Screens and logic written, type-checks, pure logic unit-tested; **not yet run on a device** |
-| Local encrypted vault, Bitwarden vault | Stubs (an in-memory vault exists for tests) |
-| `push_2fa`, ntfy channel, hardware-backed phone key, envelope encryption, OS-user isolation | Stubs or not started |
+| Vault sync between machines, moving keys to a new phone | Not started; the file format is ready for it |
+| `push_2fa`, ntfy channel, hardware-backed phone key, metadata encryption, OS-user isolation | Stubs or not started |
 
 ## Prior art, and what was taken from each
 
 | Project | Taken |
 |---|---|
 | omdivyatej/agent-login | The base: real-profile reuse, daemon + thin MCP, human hand-off |
-| techgniouss/hallpass-browser | Origin pinning, sealed vault design, in-broker TOTP, hash-chained audit log |
+| techgniouss/hallpass-browser | Origin pinning, in-broker TOTP, hash-chained audit log |
 | DavidJDrake/secure-browser | Separate-OS-user isolation as the real boundary; no code-execution tool on the browser |
 | cvillarr23/bao-broker | Approve-once / approve-for-a-while grants, short single-use requests, rate limits |
 | achton/ntfy-approve | Phone as the approval surface; ntfy as a no-app fallback channel |
 | pando85/passless | A software authenticator the automation owns; "authentication authority, not post-login authority" |
-| justin06lee/ghostly | Vaultwarden as a vault backend where sharing is done in a UI you already use |
 | lifan-builds/agent-autofill | SMS code capture ideas |
 | Standards | WebAuthn/CTAP2, RFC 6238 (TOTP), RFC 8785 (JCS), OpenID CIBA (decoupled approval) |
 
 ## Next, in the order I would do it
 
-1. Local encrypted vault and `agent-auth vault add`, so the tested methods have real secrets to use.
+1. Vault sync between your machines over Tailscale, and moving keys to a new phone.
 2. Run the app on a device; add the EAS project id so push tokens are issued.
-3. Envelope encryption, then hardware-backed phone key.
+3. Hardware-backed phone keys (Secure Enclave / StrongBox), then metadata encryption.
 4. Level 2 isolation packaging.
 5. Per-site recipes for detection, starting with the sites you use.

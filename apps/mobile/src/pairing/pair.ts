@@ -17,6 +17,7 @@ export async function pairFromQr(uri: string): Promise<Pairing> {
     device_id: `dev_${Crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
     name: Device.deviceName ?? Device.modelName ?? "Phone",
     public_key: await key.publicKey(),
+    enc_public_key: await key.encPublicKey(),
   };
 
   const relay = new RelayClient(offer.relay, offer.mailbox, offer.device_token);

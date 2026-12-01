@@ -1,6 +1,16 @@
 import { verifyObject } from "../crypto/p256";
+import { type Random, type SealedBox, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
+import { utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
-import type { ApprovalRequest, Decision, GrantScope, SignedDecision, SignedRequest, Verdict } from "../protocol/types";
+import type {
+  ApprovalRequest,
+  Decision,
+  GrantScope,
+  ReleasedKey,
+  SignedDecision,
+  SignedRequest,
+  Verdict,
+} from "../protocol/types";
 
 /** Why a request is refused before the user ever sees it. */
 export type RequestProblem = "bad_signature" | "wrong_broker" | "expired" | "bad_version";
@@ -32,8 +42,47 @@ export interface Choice {
   otp?: string;
 }
 
-export function buildDecision(request: ApprovalRequest, deviceId: string, choice: Choice, nowS: number): Decision {
-  const timed = choice.verdict === "approve" && choice.scope === "timed";
+/** What approving needs from the unlocked device key. Absent for a deny. */
+export interface Releaser {
+  /** Open a box sealed to this phone's encryption key. */
+  open(box: SealedBox, info: Uint8Array): Uint8Array;
+  random: Random;
+}
+
+/**
+ * Move each vault key this phone holds from "sealed to me" to "sealed to this
+ * one request".
+ *
+ * The context for opening is built from the origin and account in the request,
+ * which are the ones on screen. A broker that shows one site while attaching
+ * another site's key gets nothing: the box was sealed under the other site's
+ * context and does not open here.
+ */
+export function releaseKeys(request: ApprovalRequest, deviceId: string, releaser: Releaser): ReleasedKey[] {
+  if (!request.reply_key) throw new Error("This request cannot receive keys. Update agent-auth on the computer.");
+  return request.keys
+    .filter((k) => k.device_id === deviceId)
+    .map((k) => {
+      const key = releaser.open({ epk: k.epk, ct: k.ct }, vaultKeyInfo(request.origin, request.account, k.item));
+      try {
+        return { item: k.item, ...seal(request.reply_key, key, replyKeyInfo(request.id, k.item), releaser.random) };
+      } finally {
+        key.fill(0);
+      }
+    });
+}
+
+export function buildDecision(
+  request: ApprovalRequest,
+  deviceId: string,
+  choice: Choice,
+  nowS: number,
+  releaser?: Releaser,
+): Decision {
+  const approve = choice.verdict === "approve";
+  const timed = approve && choice.scope === "timed";
+  const needsSealing = approve && (request.keys.some((k) => k.device_id === deviceId) || !!choice.otp);
+  if (needsSealing && !releaser) throw new Error("approving this request needs the device key");
   return {
     v: 1,
     request_id: request.id,
@@ -45,7 +94,12 @@ export function buildDecision(request: ApprovalRequest, deviceId: string, choice
     ttl_s: timed ? Math.min(choice.ttlS ?? 0, request.max_ttl_s) : 0,
     device_id: deviceId,
     decided_at: nowS,
-    otp: choice.verdict === "approve" && choice.otp ? choice.otp : null,
+    keys: approve && releaser ? releaseKeys(request, deviceId, releaser) : [],
+    // Sealed so the relay, which carries this decision, cannot read the code.
+    otp:
+      approve && choice.otp && releaser
+        ? seal(request.reply_key, utf8(choice.otp), otpInfo(request.id), releaser.random)
+        : null,
   };
 }
 

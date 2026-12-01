@@ -16,13 +16,36 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from agent_auth import pairing
+from agent_auth import pairing, sealed
 from agent_auth.approvals import signing
-from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.models import AgentInfo, ApprovalRequest, Method, SignedDecision, SignedRequest
+from agent_auth.approvals.canonical import b64u_encode, canonical_bytes, sha256_b64u
+from agent_auth.approvals.models import (
+    AgentInfo,
+    ApprovalRequest,
+    Method,
+    SignedDecision,
+    SignedRequest,
+    WrappedKey,
+)
 
 HERE = Path(__file__).parent
 TEST_KEY = ec.derive_private_key(0x1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF, ec.SECP256R1())
+
+
+def _fixed(first: int) -> tuple[bytes, ec.EllipticCurvePrivateKey]:
+    """A public, fixed key: 32 consecutive byte values starting at `first`."""
+    raw = bytes(range(first, first + 32))
+    return raw, ec.derive_private_key(int.from_bytes(raw, "big"), ec.SECP256R1())
+
+
+# The phone's encryption key, the request's one-time reply key, and one vault
+# item key. All public test values, so both languages can check every step.
+DEVICE_ENC_RAW, DEVICE_ENC = _fixed(101)
+REPLY_RAW, REPLY = _fixed(151)
+_, EPHEMERAL = _fixed(201)
+ITEM_KEY = bytes(range(32, 64))
+ORIGIN = "https://github.com"
+ACCOUNT = "work – “Gabriel”"  # non-ASCII on purpose
 
 
 def main() -> None:
@@ -30,29 +53,50 @@ def main() -> None:
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n")
 
+    wrapped = sealed._seal(
+        signing.public_key_b64u(DEVICE_ENC),
+        ITEM_KEY,
+        sealed.vault_key_info(ORIGIN, ACCOUNT, "itm_test"),
+        EPHEMERAL,
+        bytes(range(12)),
+    )
     request = ApprovalRequest(
         id="req_test_0001",
         broker_id="brk_test",
         created_at=1_800_000_000,
         expires_at=1_800_000_120,
-        origin="https://github.com",
-        account="work – “Gabriel”",  # non-ASCII on purpose
+        origin=ORIGIN,
+        account=ACCOUNT,
         methods=[Method.PASSWORD, Method.TOTP],
         agent=AgentInfo(client="claude-code", session="demo"),
         reason='Open a PR. He said: "ship it" \\ é 日本',
         max_ttl_s=3600,
         wants_otp=False,
+        reply_key=signing.public_key_b64u(REPLY),
+        keys=[
+            WrappedKey(item="itm_test", device_id="dev_test", epk=wrapped.epk, ct=wrapped.ct),
+            # Sealed to a second phone. dev_test must leave it alone.
+            WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
+        ],
     )
     body = request.model_dump(mode="json")
-    device = {"device_id": "dev_test", "name": "Test phone", "public_key": "BPUBLICKEY"}
+    device = {
+        "device_id": "dev_test",
+        "name": "Test phone",
+        "public_key": "BPUBLICKEY",
+        "enc_public_key": signing.public_key_b64u(DEVICE_ENC),
+    }
     secret = "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0"
     vector = {
-        "note": "Signed with a fixed test key. Never use this key for anything.",
+        "note": "Every key in this file is a fixed, public test value. Never use them for anything.",
         "broker_public_key": signing.public_key_b64u(TEST_KEY),
         "request": body,
         "canonical": canonical_bytes(body).decode(),
         "request_hash": sha256_b64u(canonical_bytes(body)),
         "sig": signing.sign(TEST_KEY, body),
+        "device_enc_secret": b64u_encode(DEVICE_ENC_RAW),
+        "reply_secret": b64u_encode(REPLY_RAW),
+        "item_key": b64u_encode(ITEM_KEY),
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
     }
     (HERE / "testvectors" / "broker-v1.json").write_text(json.dumps(vector, indent=2, ensure_ascii=False) + "\n")

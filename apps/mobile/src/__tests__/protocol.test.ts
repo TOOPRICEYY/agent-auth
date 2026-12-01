@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { buildDecision, checkRequest, grantChoices, signDecision } from "../approvals/decide";
+import { type Releaser, buildDecision, checkRequest, grantChoices, signDecision } from "../approvals/decide";
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
+import { OpenError, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
@@ -17,6 +18,15 @@ const LIVE = broker.request.created_at + 10;
 
 // A fixed, public test key. Never use it for anything else.
 const DEVICE_SK = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+const DEVICE_ENC_SK = b64uDecode(broker.device_enc_secret);
+const REPLY_SK = b64uDecode(broker.reply_secret);
+
+/** Predictable "randomness", so the committed vector is reproducible. Tests only. */
+function counter(): (n: number) => Uint8Array {
+  let next = 7;
+  return (n) => Uint8Array.from({ length: n }, () => next++ & 0xff);
+}
+const releaser = (): Releaser => ({ open: (box, info) => openBox(DEVICE_ENC_SK, box, info), random: counter() });
 
 describe("interop with the Python broker", () => {
   it("produces the same canonical bytes and hash", () => {
@@ -33,7 +43,8 @@ describe("interop with the Python broker", () => {
   });
 
   it("signs a decision the broker can verify (device-v1.json)", async () => {
-    const decision = buildDecision(broker.request, "dev_test", { verdict: "approve", scope: "timed", ttlS: 900 }, LIVE);
+    const choice = { verdict: "approve", scope: "timed", ttlS: 900 } as const;
+    const decision = buildDecision(broker.request, "dev_test", choice, LIVE, releaser());
     const out = await signDecision(decision, async (obj) => signObject(DEVICE_SK, obj));
     const vector = { note: "Signed with a fixed test key.", device_public_key: publicKeyOf(DEVICE_SK), ...out };
     const file = new URL("device-v1.json", VECTORS);
@@ -43,6 +54,55 @@ describe("interop with the Python broker", () => {
     // Signing is deterministic (RFC 6979), so the committed vector must match exactly.
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(vector);
     expect(verifyObject(vector.device_public_key, out.decision, out.sig)).toBe(true);
+  });
+});
+
+describe("sealed boxes", () => {
+  const wrapped = broker.request.keys[0];
+  const info = vaultKeyInfo(broker.request.origin, broker.request.account, wrapped.item);
+
+  it("opens a vault key the broker sealed to this phone", () => {
+    expect(b64uEncode(openBox(DEVICE_ENC_SK, wrapped, info))).toBe(broker.item_key);
+  });
+
+  it("does not open under another site, account or item", () => {
+    const { origin, account } = broker.request;
+    expect(() => openBox(DEVICE_ENC_SK, wrapped, vaultKeyInfo("https://bank.example", account, wrapped.item))).toThrow(OpenError);
+    expect(() => openBox(DEVICE_ENC_SK, wrapped, vaultKeyInfo(origin, "personal", wrapped.item))).toThrow(OpenError);
+    expect(() => openBox(DEVICE_ENC_SK, wrapped, vaultKeyInfo(origin, account, "itm_other"))).toThrow(OpenError);
+  });
+
+  it("does not open with another key or after tampering", () => {
+    expect(() => openBox(REPLY_SK, wrapped, info)).toThrow(OpenError);
+    const raw = b64uDecode(wrapped.ct);
+    raw[raw.length - 1] ^= 1;
+    expect(() => openBox(DEVICE_ENC_SK, { epk: wrapped.epk, ct: b64uEncode(raw) }, info)).toThrow(OpenError);
+    expect(() => openBox(DEVICE_ENC_SK, { epk: "AAAA", ct: wrapped.ct }, info)).toThrow(OpenError);
+  });
+
+  it("releases only this phone's keys, re-sealed to the request", () => {
+    const decision = buildDecision(broker.request, "dev_test", { verdict: "approve" }, LIVE, releaser());
+    expect(decision.keys.map((k) => k.item)).toEqual(["itm_test"]);
+    const back = openBox(REPLY_SK, decision.keys[0], replyKeyInfo(broker.request.id, "itm_test"));
+    expect(b64uEncode(back)).toBe(broker.item_key);
+    // The reply box is useless for any other request.
+    expect(() => openBox(REPLY_SK, decision.keys[0], replyKeyInfo("req_other", "itm_test"))).toThrow(OpenError);
+  });
+
+  it("seals the one-time code so the relay cannot read it", () => {
+    const decision = buildDecision(broker.request, "dev_test", { verdict: "approve", otp: "482913" }, LIVE, releaser());
+    expect(JSON.stringify(decision)).not.toContain("482913");
+    const code = openBox(REPLY_SK, decision.otp!, otpInfo(broker.request.id));
+    expect(new TextDecoder().decode(code)).toBe("482913");
+  });
+
+  it("refuses to approve a key-bearing request without the device key", () => {
+    expect(() => buildDecision(broker.request, "dev_test", { verdict: "approve" }, LIVE)).toThrow();
+  });
+
+  it("round-trips its own boxes", () => {
+    const box = seal(publicKeyOf(DEVICE_ENC_SK), utf8("hello"), utf8("ctx"), counter());
+    expect(new TextDecoder().decode(openBox(DEVICE_ENC_SK, box, utf8("ctx")))).toBe("hello");
   });
 });
 
@@ -65,9 +125,10 @@ describe("request checks", () => {
 describe("decisions", () => {
   it("never grants longer than policy allows, and a deny carries nothing", () => {
     const long = buildDecision(broker.request, "d", { verdict: "approve", scope: "timed", ttlS: 99999 }, LIVE);
+    expect(long.keys).toEqual([]); // "d" holds none of this request's keys
     expect(long.ttl_s).toBe(broker.request.max_ttl_s);
     const deny = buildDecision(broker.request, "d", { verdict: "deny", scope: "timed", ttlS: 900, otp: "123456" }, LIVE);
-    expect(deny).toMatchObject({ scope: "once", ttl_s: 0, otp: null });
+    expect(deny).toMatchObject({ scope: "once", ttl_s: 0, otp: null, keys: [] });
   });
 
   it("offers only the grant lengths policy allows", () => {

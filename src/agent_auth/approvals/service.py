@@ -14,6 +14,7 @@ from collections.abc import Callable
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
 from agent_auth.approvals.channels.base import ApprovalChannel
@@ -28,6 +29,7 @@ from agent_auth.approvals.models import (
     SignedDecision,
     SignedRequest,
     Verdict,
+    WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
 
@@ -79,6 +81,8 @@ class ApprovalService:
         self._grants: list[Grant] = []
         self._used: set[str] = set()  # request ids that already produced a decision
         self._cooldown: dict[tuple[str, str], int] = {}
+        # One-time private keys, one per outstanding request, never written to disk.
+        self._reply_keys: dict[str, ec.EllipticCurvePrivateKey] = {}
         self._pending = 0
 
     # -- grants ---------------------------------------------------------
@@ -116,8 +120,14 @@ class ApprovalService:
         reason: str = "",
         max_ttl_s: int = 0,
         wants_otp: bool = False,
+        keys: list[WrappedKey] | None = None,
+        reply_private: ec.EllipticCurvePrivateKey | None = None,
     ) -> SignedRequest:
         now = int(self._clock())
+        # A fresh key pair per request. Whatever the phone releases is sealed
+        # to it, so the relay cannot read released keys or codes, and a reply
+        # captured from one request is useless for any other.
+        reply_private = reply_private or signing.generate_private_key()
         request = ApprovalRequest(
             id=secrets.token_urlsafe(16),
             broker_id=self.broker_id,
@@ -130,7 +140,10 @@ class ApprovalService:
             reason=reason[:280],
             max_ttl_s=max_ttl_s,
             wants_otp=wants_otp,
+            reply_key=signing.public_key_b64u(reply_private),
+            keys=keys or [],
         )
+        self._reply_keys[request.id] = reply_private
         return SignedRequest(request=request, sig=signing.sign(self._key, request.model_dump(mode="json")))
 
     def accept(self, signed_request: SignedRequest, signed_decision: SignedDecision) -> Grant:
@@ -161,10 +174,13 @@ class ApprovalService:
             raise ApprovalRejected("decision predates the request")
 
         self._used.add(request.id)
+        reply_private = self._reply_keys.pop(request.id, None)
         if decision.verdict is Verdict.DENY:
             self._cooldown[(request.origin, request.account)] = now + DENY_COOLDOWN_S
             self._audit.append("approval.denied", request_id=request.id, origin=request.origin, device=device.device_id)
             raise ApprovalDenied("the human denied this login")
+
+        released, otp = self._open_reply(request, decision, reply_private)
 
         if decision.scope is GrantScope.TIMED:
             ttl = max(0, min(decision.ttl_s, request.max_ttl_s))
@@ -184,7 +200,8 @@ class ApprovalService:
             scope=decision.scope,
             expires_at=expires,
             device_id=device.device_id,
-            otp=decision.otp,
+            otp=otp,
+            keys=released,
         )
         if grant.scope is GrantScope.TIMED:
             self._grants.append(grant)
@@ -199,6 +216,35 @@ class ApprovalService:
             device=device.device_id,
         )
         return grant
+
+    @staticmethod
+    def _open_reply(
+        request: ApprovalRequest, decision: Decision, reply_private: ec.EllipticCurvePrivateKey | None
+    ) -> tuple[dict[str, bytes], str | None]:
+        """Open what the phone sealed to this request's one-time key."""
+        needed = {k.item for k in request.keys}
+        if not needed and decision.otp is None:
+            return {}, None
+        if reply_private is None:
+            raise ApprovalRejected("no reply key is held for this request")
+        try:
+            released = {
+                k.item: sealed.open_box(
+                    reply_private, sealed.SealedBox(epk=k.epk, ct=k.ct), sealed.reply_key_info(request.id, k.item)
+                )
+                for k in decision.keys
+                if k.item in needed
+            }
+            otp = None
+            if decision.otp is not None:
+                box = sealed.SealedBox(epk=decision.otp.epk, ct=decision.otp.ct)
+                otp = sealed.open_box(reply_private, box, sealed.otp_info(request.id)).decode()
+        except (sealed.OpenError, UnicodeDecodeError) as e:
+            raise ApprovalRejected("approval arrived but its sealed contents did not open") from e
+        missing = needed - set(released)
+        if missing:
+            raise ApprovalRejected(f"approval did not release {len(missing)} of the keys this login needs")
+        return released, otp
 
     async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
         """Ask the human and wait. Returns a Grant or raises an ApprovalError."""
@@ -246,6 +292,7 @@ class ApprovalService:
             raise
         finally:
             self._pending -= 1
+            self._reply_keys.pop(request.id, None)
             for channel in signed_channels:
                 try:
                     await channel.cancel(request.id)

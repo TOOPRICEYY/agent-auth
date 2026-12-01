@@ -25,8 +25,8 @@ storage with biometrics and push. Before push works, set an EAS project id
 | `app/approval/[id].tsx` | The request, and Approve / Deny |
 | `app/settings.tsx` | Paired computer, unpair |
 | `src/protocol/` | Wire types and canonical JSON (twin of the Python side) |
-| `src/crypto/` | P-256 signing; `DeviceKey` is the seam for a hardware-backed key |
-| `src/approvals/` | Verify requests, build and sign decisions |
+| `src/crypto/` | P-256 signing and sealed boxes (twin of `agent_auth/sealed.py`); `DeviceKey` is the seam for hardware-backed keys |
+| `src/approvals/` | Verify requests, release vault keys, build and sign decisions |
 | `src/pairing/`, `src/relay/`, `src/notifications/`, `src/otp/` | As named |
 
 Rules the screens follow: a request is verified against the paired computer's
