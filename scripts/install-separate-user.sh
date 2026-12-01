@@ -91,6 +91,8 @@ BINARY="$PREFIX/bin/agent-auth"
 stop_relay() {  # stop the relay service and remove its definition, if there is one
   if [ "$(uname -s)" = "Darwin" ]; then
     launchctl bootout "system/$RELAY_LABEL" 2>/dev/null || true
+    # bootout returns before the job is gone; a bootstrap in that window fails with EIO.
+    for _ in $(seq 1 40); do launchctl print "system/$RELAY_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
     rm -f "$RELAY_PLIST"
   else
     if [ -d /run/systemd/system ] && [ -f "$RELAY_UNIT" ]; then
@@ -396,6 +398,10 @@ as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # The relay goes into the same environment: one root-owned copy of the code,
 # run by two different accounts. Sharing read-only code shares no privilege.
 as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir "$BUILD/src" "$BUILD/src/services/relay"
+# Compiled now, while the service account may still write here. Once root
+# owns it nothing can write __pycache__, and every start would compile
+# everything again in memory (a minute or more for the relay's first start).
+as_service "$PREFIX/venv/bin/python" -I -m compileall -q "$PREFIX/venv" >/dev/null || true
 finish "$PREFIX/venv"
 mkdir -p "$PREFIX/bin"
 ln -sf "$PREFIX/venv/bin/agent-auth" "$BINARY"
@@ -476,21 +482,29 @@ if [ "$RELAY" = "1" ]; then
     case "$RELAY_APNS_KEY_ID" in *[!A-Z0-9]*|"") echo "An APNs key id is ten capital letters and digits." >&2; exit 1 ;; esac
     [ -n "$RELAY_APNS_TEAM" ] || { echo "Pass your Apple team id with --relay-apns-team." >&2; exit 1; }
     APNS_DEST="$RELAY_HOME/AuthKey_$RELAY_APNS_KEY_ID.p8"
-    as_owner "$LOGIN_USER" /bin/cat -- "$RELAY_APNS_KEY" \
-      | as_owner "$RELAY_USER" /bin/sh -c 'umask 077; rm -f "$1"; cat > "$1"; chmod 600 "$1"' sh "$APNS_DEST"
+    if [ "$RELAY_APNS_KEY" = "$APNS_DEST" ]; then
+      echo "    The APNs key is already the relay's; push settings kept."
+    elif ! as_owner "$LOGIN_USER" /bin/test -r "$RELAY_APNS_KEY"; then
+      echo "$LOGIN_USER cannot read $RELAY_APNS_KEY. Point --relay-apns-key at the .p8 you downloaded, or leave it off to keep the key already installed." >&2
+      exit 1
+    else
+      as_owner "$LOGIN_USER" /bin/cat -- "$RELAY_APNS_KEY" \
+        | as_owner "$RELAY_USER" /bin/sh -c 'umask 077; rm -f "$1"; cat > "$1"; chmod 600 "$1"' sh "$APNS_DEST"
+    fi
     if ! as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
         --key "$APNS_DEST" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
-      as_owner "$RELAY_USER" /bin/rm -f "$APNS_DEST"
+      [ "$RELAY_APNS_KEY" = "$APNS_DEST" ] || as_owner "$RELAY_USER" /bin/rm -f "$APNS_DEST"
       echo "That APNs key did not load; nothing was changed for push." >&2; exit 1
     fi
     umask 022
     printf '%s %s %s\n' "$RELAY_APNS_KEY_ID" "$RELAY_APNS_TEAM" "${RELAY_APNS_TOPIC:-com.gabrielprice.agentauth}" > "$APNS_SAVED"
     chown root "$APNS_SAVED"; chmod 644 "$APNS_SAVED"
-    echo "    APNs key $RELAY_APNS_KEY_ID now belongs to $RELAY_USER. You may delete $RELAY_APNS_KEY."
+    [ "$RELAY_APNS_KEY" = "$APNS_DEST" ] || echo "    APNs key $RELAY_APNS_KEY_ID now belongs to $RELAY_USER. You may delete $RELAY_APNS_KEY."
   elif [ -f "$APNS_SAVED" ] && [ ! -L "$APNS_SAVED" ]; then
     read -r RELAY_APNS_KEY_ID SAVED_TEAM SAVED_TOPIC < "$APNS_SAVED" || true
     RELAY_APNS_TEAM="${RELAY_APNS_TEAM:-$SAVED_TEAM}"; RELAY_APNS_TOPIC="${RELAY_APNS_TOPIC:-$SAVED_TOPIC}"
     case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) RELAY_APNS_KEY_ID="" ;; esac
+    [ -n "$RELAY_APNS_KEY_ID" ] && echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID)."
   fi
   [ -n "$RELAY_PUSH" ] || { [ -n "$RELAY_APNS_KEY_ID" ] && RELAY_PUSH="apns"; } || RELAY_PUSH="expo"
   case ",$RELAY_PUSH," in
@@ -508,7 +522,7 @@ if [ "$RELAY" = "1" ]; then
   if [ "$(uname -s)" = "Darwin" ]; then
     relay_unit launchd > "$RELAY_PLIST"
     chown root:wheel "$RELAY_PLIST"; chmod 644 "$RELAY_PLIST"
-    launchctl bootstrap system "$RELAY_PLIST"
+    launchctl bootstrap system "$RELAY_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$RELAY_PLIST"; }
   else
     relay_unit systemd > "$RELAY_UNIT"
     chown root "$RELAY_UNIT"; chmod 644 "$RELAY_UNIT"

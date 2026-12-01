@@ -374,3 +374,15 @@ def test_a_new_pairing_ends_the_one_still_waiting(home, running_relay):
     finally:
         if alive(second):
             os.kill(second, 15)
+
+
+def test_https_checks_trust_certifi_even_where_python_ships_no_certificates(monkeypatch):
+    import ssl
+
+    import certifi
+
+    # As on python.org's macOS build before "Install Certificates": the default store is empty.
+    monkeypatch.setattr(ssl.SSLContext, "load_default_certs", lambda self, purpose=None: None)
+    context = relay_service.tls_context()
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert context.cert_store_stats()["x509_ca"] > 0 and certifi.where()

@@ -301,19 +301,49 @@ ReadWritePaths={state_dir}
 # --- Ordinary (same-user) install ---------------------------------------------
 
 
+def tls_context():
+    """Certificates to trust: the system's, plus certifi's.
+
+    The python.org build for macOS ships with no certificate store of its own
+    until someone runs "Install Certificates.command", so an HTTPS check would
+    fail with CERTIFICATE_VERIFY_FAILED against a perfectly good certificate.
+    certifi comes with httpx, which agent-auth already depends on.
+    """
+    import ssl
+
+    context = ssl.create_default_context()
+    try:
+        import certifi
+
+        context.load_verify_locations(cafile=certifi.where())
+    except (ImportError, OSError):
+        pass
+    return context
+
+
 def healthy(base_url: str, timeout: float = 3) -> bool:
     try:
-        with urllib.request.urlopen(f"{base_url}/healthz", timeout=timeout) as r:
+        context = tls_context() if base_url.startswith("https:") else None
+        with urllib.request.urlopen(f"{base_url}/healthz", timeout=timeout, context=context) as r:
             return r.status == 200
     except (OSError, urllib.error.URLError, ValueError):
         return False
 
 
-def wait_healthy(base_url: str, seconds: float) -> bool:
-    deadline = time.time() + seconds
-    while time.time() < deadline:
+# A first start on a fresh install can take a minute or more: nothing has
+# been compiled yet, and the code is in a directory the relay cannot write to.
+START_WAIT_S = 120
+
+
+def wait_healthy(base_url: str, seconds: float, *, progress: bool = False) -> bool:
+    start = time.time()
+    said = start
+    while time.time() < start + seconds:
         if healthy(base_url):
             return True
+        if progress and time.time() - said >= 15:
+            said = time.time()
+            print(f"    still starting ({int(said - start)}s)...", file=sys.stderr, flush=True)
         time.sleep(0.3)
     return False
 
@@ -390,7 +420,15 @@ def install_user(
         plist.write_text(launchd_plist(program, env, log=state_dir / "relay.log", user=None))
         domain = f"gui/{os.getuid()}"
         _run("/bin/launchctl", "bootout", f"{domain}/{LABEL}")  # a previous copy, if any
+        # bootout returns before the job is gone; a bootstrap in that window fails with EIO.
+        for _ in range(40):
+            if _run("/bin/launchctl", "print", f"{domain}/{LABEL}").returncode != 0:
+                break
+            time.sleep(0.25)
         r = _run("/bin/launchctl", "bootstrap", domain, str(plist))
+        if r.returncode != 0:
+            time.sleep(2)
+            r = _run("/bin/launchctl", "bootstrap", domain, str(plist))
         if r.returncode != 0:
             print(f"launchd would not load {plist}: {r.stderr.strip()}")
             return 1
@@ -406,7 +444,7 @@ def install_user(
             return 1
         _run("systemctl", "--user", "restart", UNIT)  # pick up a changed unit
     local = f"http://127.0.0.1:{port}"
-    if not wait_healthy(local, 15):
+    if not wait_healthy(local, START_WAIT_S, progress=True):
         print(f"The relay was installed but does not answer on {local}. Its log is in {state_dir}.")
         return 1
     print(f"The relay is running on {local} and will start again at login.")
@@ -578,7 +616,7 @@ def _main(argv: list[str]) -> int:
         print(find_tailscale() or "")
         return 0
     if args.cmd == "wait":
-        return 0 if wait_healthy(f"http://127.0.0.1:{args.port}", 15) else 1
+        return 0 if wait_healthy(f"http://127.0.0.1:{args.port}", START_WAIT_S, progress=True) else 1
     try:
         print(front(args.port, args.https_port))
     except RelayProblem as e:
