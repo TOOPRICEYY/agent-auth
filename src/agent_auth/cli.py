@@ -23,6 +23,11 @@ def main(argv: list[str] | None = None) -> None:
     pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
     pair.add_argument("--relay", default=None, help="URL of a relay elsewhere (default: the relay installed on this computer)")
     pair.add_argument("--relay-token", default=None, help="relay admin token, if the relay requires one")
+    pair.add_argument(
+        "--start",
+        action="store_true",
+        help="print only the pairing link and return; pairing finishes in the background (used by the Mac app)",
+    )
     dev = sub.add_parser("devices", help="list or remove paired phones")
     dev.add_argument("--remove", metavar="DEVICE_ID", default=None)
     dev.add_argument(
@@ -198,7 +203,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(admin.vault_remove(args.url, args.label, args.kind))
 
         if cmd == "pair":
-            sys.exit(admin.pair(args.relay, args.relay_token))
+            sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))
         if cmd == "devices":
             if args.grant:
                 sys.exit(admin.grant_keys(args.grant, args.via))

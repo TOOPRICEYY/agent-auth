@@ -44,8 +44,34 @@ def _mailbox_exists(http: httpx.Client, base: str, config: dict) -> bool:
     return r.status_code != 403
 
 
+def _carry_on_alone() -> None:
+    """Split off a copy of this process that outlives the caller, and end the original.
+
+    For `pair --start`: whoever asked (the Mac app, through an administrator
+    prompt) gets the link and its command returns at once; the copy stays to
+    hear from the device and record it. It holds no terminal and no pipes, so
+    nothing waits on it.
+    """
+    import os
+
+    sys.stdout.flush()
+    if os.fork() != 0:
+        # The original ends here, without the usual tidying up: closing its
+        # copy of an open connection to the relay properly would end that
+        # connection for the copy too.
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+
+
 def pair(
-    relay_url: str | None = None, relay_token: str | None = None, *, timeout_s: int = pairing.PAIRING_TTL_S
+    relay_url: str | None = None,
+    relay_token: str | None = None,
+    *,
+    timeout_s: int = pairing.PAIRING_TTL_S,
+    start_only: bool = False,
 ) -> int:
     from agent_auth import relay_service
 
@@ -101,9 +127,14 @@ def pair(
             broker_machine=machine_id(),
         )
         uri = offer.to_uri()
-        print("Scan this with the agent-auth app (Pair a computer):\n")
-        _print_qr(uri)
-        print(f"\n{uri}\n\nWaiting for the phone...", flush=True)  # a pipe would otherwise hold the link back until exit
+        if start_only:
+            # The link and nothing else, for a program to show as a code.
+            print(uri, flush=True)
+            _carry_on_alone()
+        else:
+            print("Scan this with the agent-auth app (Pair a computer):\n")
+            _print_qr(uri)
+            print(f"\n{uri}\n\nWaiting for the phone...", flush=True)  # a pipe would otherwise hold the link back until exit
 
         deadline = time.time() + timeout_s
         auth = {"Authorization": f"Bearer {config['broker_token']}"}
