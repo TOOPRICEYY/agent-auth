@@ -22,7 +22,28 @@ async function index(): Promise<string[]> {
   return raw ? (JSON.parse(raw) as string[]) : [];
 }
 
+const LEGACY = "agentauth.pairing";
+const IDENTITY = "agentauth.identity"; // same entry storage/identity.ts reads
+
+/** Carry over the one pairing an earlier version stored, so an upgrade does not look like a fresh install. */
+async function migrateLegacy(): Promise<void> {
+  const raw = await SecureStore.getItemAsync(LEGACY);
+  if (!raw) return;
+  const pairing = JSON.parse(raw) as Pairing;
+  // The device id lived in the pairing. Keep it: the vault's sealed keys are
+  // filed under it, and the keys themselves stay where they are.
+  if (!(await SecureStore.getItemAsync(IDENTITY))) {
+    await SecureStore.setItemAsync(IDENTITY, JSON.stringify({ deviceId: pairing.deviceId, name: pairing.deviceName }));
+  }
+  await SecureStore.setItemAsync(entry(pairing.brokerId), raw);
+  const ids = await index();
+  if (!ids.includes(pairing.brokerId)) await SecureStore.setItemAsync(INDEX, JSON.stringify([...ids, pairing.brokerId]));
+  // Removed last: if anything above failed, the next start tries again.
+  await SecureStore.deleteItemAsync(LEGACY);
+}
+
 export async function loadPairings(): Promise<Pairing[]> {
+  await migrateLegacy();
   const found: Pairing[] = [];
   for (const brokerId of await index()) {
     const raw = await SecureStore.getItemAsync(entry(brokerId));

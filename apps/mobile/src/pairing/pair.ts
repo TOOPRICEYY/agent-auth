@@ -1,7 +1,7 @@
 import { registerForPush } from "@/notifications/push";
 import { RelayClient } from "@/relay/client";
 import { deviceCard, ensureIdentity } from "@/storage/identity";
-import { type Pairing, savePairing } from "@/storage/pairingStore";
+import { type Pairing, loadPairings, savePairing } from "@/storage/pairingStore";
 
 import { pairingProof, parseOffer } from "./offer";
 
@@ -15,6 +15,7 @@ import { pairingProof, parseOffer } from "./offer";
  */
 export async function pairFromQr(uri: string): Promise<Pairing> {
   const offer = parseOffer(uri);
+  await loadPairings(); // runs the upgrade from the single-computer layout before identity is touched
   const identity = await ensureIdentity();
   const device = await deviceCard(identity);
 

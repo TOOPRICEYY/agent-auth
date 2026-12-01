@@ -22,23 +22,37 @@ export interface Identity {
 
 const KEY = "agentauth.identity";
 
-export async function loadIdentity(): Promise<Identity | null> {
+async function record(): Promise<{ deviceId: string; name: string } | null> {
   const raw = await SecureStore.getItemAsync(KEY);
-  const key = await SoftwareDeviceKey.load();
-  if (!raw || !key) return null;
-  return { ...(JSON.parse(raw) as { deviceId: string; name: string }), key };
+  return raw ? (JSON.parse(raw) as { deviceId: string; name: string }) : null;
 }
 
-/** The existing identity, or a new one on first use. Never replaces keys that exist. */
+export async function loadIdentity(): Promise<Identity | null> {
+  const key = await SoftwareDeviceKey.load();
+  if (!key) return null;
+  // Keys without a record (an interrupted first run): adopt them rather than
+  // report "no identity", which would invite generating new ones over them.
+  return (await record()) ? { ...(await record())!, key } : ensureIdentity();
+}
+
+/**
+ * The existing identity, or a new one on first use.
+ *
+ * Keys that exist are never replaced: they may be the only thing that can
+ * unlock a vault. If keys are present without a record, the record is rebuilt
+ * around them. (An upgrade from the single-computer version writes the record
+ * from its old pairing first; see pairingStore.ts.)
+ */
 export async function ensureIdentity(): Promise<Identity> {
-  const existing = await loadIdentity();
-  if (existing) return existing;
-  const key = await SoftwareDeviceKey.create();
-  const meta = {
-    deviceId: `dev_${Crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-    name: Device.deviceName ?? Device.modelName ?? "Phone",
-  };
-  await SecureStore.setItemAsync(KEY, JSON.stringify(meta));
+  const key = (await SoftwareDeviceKey.load()) ?? (await SoftwareDeviceKey.create());
+  let meta = await record();
+  if (!meta) {
+    meta = {
+      deviceId: `dev_${Crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      name: Device.deviceName ?? Device.modelName ?? "Phone",
+    };
+    await SecureStore.setItemAsync(KEY, JSON.stringify(meta));
+  }
   return { ...meta, key };
 }
 
