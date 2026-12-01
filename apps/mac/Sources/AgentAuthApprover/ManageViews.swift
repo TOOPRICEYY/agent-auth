@@ -488,6 +488,9 @@ struct DevicesSection: View {
                     } else {
                         Text(verbatim: name).bold()
                         if device["is_you"]?.boolValue == true { Text("this app").foregroundColor(.secondary) }
+                        if device["pending"]?.boolValue == true {
+                            Text("not confirmed yet: a phone must sign for it").foregroundColor(.orange)
+                        }
                     }
                     Spacer()
                     Menu("Actions") {
