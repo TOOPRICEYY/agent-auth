@@ -338,7 +338,7 @@ def _start_admin_channel() -> None:
     from agent_auth.admin_api.relay_transport import serve
 
     _admin_task = asyncio.get_running_loop().create_task(
-        serve(admin_for(_broker()), relay["base_url"], relay["mailbox_id"], relay["broker_token"])
+        serve(admin_for(_broker()), relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"])
     )
 
 
