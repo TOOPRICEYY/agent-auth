@@ -44,6 +44,8 @@ def world():
     w.run(["pkill", "-u", w.SERVICE], check=False)
     w.run(["pkill", "-u", w.RELAY_USER], check=False)
     w.run(["pkill", "-u", w.PHONE_USER], check=False)
+    w.run(["pkill", "-u", w.AGENT], check=False)
+    shutil.rmtree(f"/home/{w.AGENT}/.config/chromium", ignore_errors=True)
     shutil.rmtree(w.WORK, ignore_errors=True)
     shutil.rmtree(w.S_HOME, ignore_errors=True)
     w.WORK.mkdir(parents=True, exist_ok=True)
