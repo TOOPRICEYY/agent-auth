@@ -929,8 +929,9 @@ async def browser_accounts(url: str):
         return {
             "origin": origin,
             "enabled": False,
-            "detail": f'Filling is off for {origin}. To allow it, add fill_in_browser = true under [site."{origin}"] '
-            "in the agent-auth policy file.",
+            "detail": f"Filling is off for {origin}. To allow it, open the agent-auth app on your phone: the computer, "
+            f"then Sites, then Allow filling on a site, and enter {origin}. (Or add fill_in_browser = true under "
+            f'[site."{origin}"] in the policy file.)',
             "accounts": [],
         }
     # Only what policy allows here is offered: the extension asks for what it

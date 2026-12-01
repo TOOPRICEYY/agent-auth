@@ -10,6 +10,8 @@ path; the audit log names origin, account, kinds and source.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from agent_auth.vault.importers import Entry, Parsed
 
 
@@ -76,6 +78,13 @@ def import_entries(vault, audit, entries: list[Entry], *, replace: bool, source:
     """
     have, have_passkeys = stored_index(vault)
     counts = {"password": 0, "totp": 0, "passkey": 0, "skipped": 0}
+    batch = getattr(vault, "batch", None)
+    with batch() if batch else nullcontext():
+        _store(vault, audit, entries, have, have_passkeys, counts, replace=replace, source=source)
+    return counts
+
+
+def _store(vault, audit, entries, have, have_passkeys, counts, *, replace: bool, source: str) -> None:
     for entry in entries:
         done = []
         for kind, value in (("password", entry.password), ("totp", entry.totp)):
@@ -98,4 +107,3 @@ def import_entries(vault, audit, entries: list[Entry], *, replace: bool, source:
             counts[kind] += 1
         if done:
             audit.append("vault.imported", origin=entry.origin, account=entry.label, kinds=sorted(set(done)), source=source)
-    return counts
