@@ -98,8 +98,11 @@ def status_get(broker, args: dict, ctx: Ctx) -> dict:
         isolation = "separate-user" if separate.load() is not None else "same-user"
     except Exception:
         isolation = "same-user"
+    import socket
+
     return {
         "broker_id": broker.broker_id,
+        "computer": socket.gethostname().removesuffix(".local"),
         "version": version,
         "isolation": isolation,
         "transport_key": ctx.api.transport_key,
@@ -144,11 +147,16 @@ def devices_unpair(broker, args: dict, ctx: Ctx) -> dict:
     target = broker.devices.get(device_id)
     if target is None:
         raise AdminError("not_found", "no such device")
-    holders = [d for d in broker.devices.list() if d.enc_public_key]
-    if target.enc_public_key and len(holders) == 1:
-        # The vault's item keys are sealed only to paired devices. Removing the
-        # last one would make every stored login unopenable, forever.
-        raise AdminError("last_key_holder", "this is the only device holding the vault keys; pair another first")
+    # Each vault item's key is sealed to specific devices. Removing the last
+    # one that can open an item would make that login unopenable, forever.
+    orphaned_without = getattr(broker.vault, "orphaned_without", None)
+    stranded = orphaned_without(device_id) if orphaned_without else []
+    if stranded:
+        names = ", ".join(f"{o} ({label})" for o, label in stranded[:5]) + (" and more" if len(stranded) > 5 else "")
+        raise AdminError(
+            "last_key_holder",
+            f"only this device can unlock {len(stranded)} saved login(s): {names}. Give another device the keys first.",
+        )
     broker.devices.remove(device_id)
     ctx.api.end_sessions(device_id)
     broker.audit.append("device.removed", device_id=device_id, name=target.name, by=ctx.device_id)

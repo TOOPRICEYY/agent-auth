@@ -10,6 +10,8 @@ export interface Pairing {
   brokerId: string;
   brokerPublicKey: string;
   pairedAt: number;
+  /** The computer's name as its broker reports it (status.get), or one set on this phone. */
+  computerName?: string;
 }
 
 // Each pairing is its own entry, with an index beside them: secure storage

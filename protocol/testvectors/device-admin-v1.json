@@ -1,0 +1,61 @@
+{
+  "note": "Written by apps/mobile admin.test.ts with GEN_VECTORS=1; checked by tests/test_admin_vectors.py. Fixed, public test keys.",
+  "device_public_key": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+  "read_public_key": "BN3Np_8q6KtLDFfeYZbZIjnXqzuz1lxJYP20htj2FVaw3Y7VypzV3Ofy4MsdneHNYaxjg6bIRnTTXKHIkuAmC-U",
+  "read_secret": "KSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0g",
+  "reply_secret": "UVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3A",
+  "now": 1800000000,
+  "session_open": {
+    "call": {
+      "v": 1,
+      "kind": "admin_call",
+      "id": "BwgJCgsMDQ4PEBESExQVFhcY",
+      "broker_id": "brk_test",
+      "device_id": "dev_test",
+      "issued_at": 1800000000,
+      "expires_at": 1800000060,
+      "reply_key": "BL5Xe1szuMPc-oGFhZPYSTggPni6EPh_t1N27qk31Vkq9SvcZBxDreqeNC_8b9v-XIY8n27TBHGZmh0B7PVAZb4",
+      "op": "session.open",
+      "args": {
+        "read_key": "BN3Np_8q6KtLDFfeYZbZIjnXqzuz1lxJYP20htj2FVaw3Y7VypzV3Ofy4MsdneHNYaxjg6bIRnTTXKHIkuAmC-U",
+        "ttl_s": 600
+      }
+    },
+    "sig": "ZyDbun1jjKNsNT32aPlqm469LyHWY1mPY21CJkTNPqhiwQZYAXgDmAlStVyv7o-2yU2cgj5NWY668mW7uuojRg"
+  },
+  "read": {
+    "call": {
+      "v": 1,
+      "kind": "admin_call",
+      "id": "GRobHB0eHyAhIiMkJSYnKCkq",
+      "broker_id": "brk_test",
+      "device_id": "dev_test",
+      "issued_at": 1800000000,
+      "expires_at": 1800000060,
+      "reply_key": "BN3Np_8q6KtLDFfeYZbZIjnXqzuz1lxJYP20htj2FVaw3Y7VypzV3Ofy4MsdneHNYaxjg6bIRnTTXKHIkuAmC-U",
+      "session": "SESSION",
+      "payload": {
+        "epk": "BD5gMWwGdCxVacoc8TA1LP36kWpNaLsK8wr4I95smHkGE7B23p1hoBFgTafZtMP7Os84PnFLMKmTH3qeumrsZSI",
+        "ct": "S0xNTk9QUVJTVFVWXrCsuBXCf2VTCk7esUoT_GEXZjyxoWQU6eEf2fxWNkJj0SK4Geym1ct0IAh9yfs"
+      }
+    },
+    "sig": "DtvQVAs5UIFg9rpocecJr8IY-3-X7zByOJS-MgdhAlUqJ046R4hV-rWjJAcrMkMKO7n8RKrUNZLchw_dZeGoLA"
+  },
+  "write": {
+    "call": {
+      "v": 1,
+      "kind": "admin_call",
+      "id": "V1hZWltcXV5fYGFiY2RlZmdo",
+      "broker_id": "brk_test",
+      "device_id": "dev_test",
+      "issued_at": 1800000000,
+      "expires_at": 1800000060,
+      "reply_key": "BL5Xe1szuMPc-oGFhZPYSTggPni6EPh_t1N27qk31Vkq9SvcZBxDreqeNC_8b9v-XIY8n27TBHGZmh0B7PVAZb4",
+      "payload": {
+        "epk": "BBv80xJFXXlGHtJ8XTmLD7nL8lmPSR2Q8qclNw0GAI6JAhXS6KDD-hrDTWitT3Bwu1u_SVgC4RYhZgZcO6-jtrA",
+        "ct": "iYqLjI2Oj5CRkpOU5B5XdvB1E-zlqxLFIlEoiI2hhq1oqOgDZfpwH4Xr2GFQoTIuZ3wv3a3J_2Si9J1o9sErwqUSVFao_1UTIykJwF59p9r7sHBwR_UGHMI4SQB_v5bdzPSxGyVHDNVCSqsSud77Ys05MA"
+      }
+    },
+    "sig": "XtBACiYYsBS95XxCH6osQlA3C7PXoThDyCs8hrL8Mo9k-pjepfC1dHVKroUhdxgmmYe_RfP67ROthlWHB7IAXw"
+  }
+}

@@ -1,0 +1,99 @@
+/** Shapes of admin op results (protocol/ADMIN.md). Labels and metadata only. */
+
+export interface Lockout {
+  locked: boolean;
+  until: number;
+  by: string;
+}
+
+export interface Status {
+  broker_id: string;
+  computer: string;
+  version: string;
+  isolation: string;
+  lockout: Lockout;
+  relay: { configured: boolean; url: string };
+  devices: number;
+  accounts: number;
+  standing_grants: number;
+  audit: { intact: boolean; entries: number };
+  ops: string[];
+}
+
+export interface DeviceRow {
+  device_id: string;
+  name: string;
+  kind: "phone" | "mac";
+  paired_at: number;
+  same_computer: boolean;
+  holds_vault_keys: boolean;
+  is_you: boolean;
+}
+
+export interface GrantRow {
+  origin: string;
+  account: string;
+  methods: string[];
+  device_id: string;
+  seconds_left: number;
+}
+
+export interface AgentSession {
+  name: string;
+  url: string;
+  last_used: string;
+  open: boolean;
+  signing_in: boolean;
+}
+
+export interface AuditEntry {
+  index: number;
+  hash: string;
+  ts: number;
+  event: string;
+  [field: string]: unknown;
+}
+
+/** vault.list (Mac thread). */
+export interface AccountRow {
+  origin: string;
+  label: string;
+  methods: string[];
+  approvers: string[];
+}
+
+/** A site's rules as they apply (policy.get `effective`). */
+export interface SitePolicyRow {
+  approval: "always" | "grant" | "never";
+  max_grant_ttl_s: number;
+  methods: string[];
+  approvers: string[];
+  same_machine: boolean;
+  blocked: boolean;
+  fill_in_browser?: boolean;
+  agent_fill?: boolean;
+}
+
+export interface SiteView {
+  origin: string;
+  written: Record<string, unknown>;
+  effective: SitePolicyRow;
+  /** True when the site has its own rules; false when it follows the defaults. */
+  custom: boolean;
+}
+
+/** policy.get. Changes go through policy.set_site {origin, set, unset}. */
+export interface PolicyView {
+  default: { written: Record<string, unknown>; effective: SitePolicyRow };
+  sites: SiteView[];
+  blocked: string[];
+  methods: string[];
+}
+
+/** status.health (Mac thread): a doctor view. */
+export interface Health {
+  relay: { configured: boolean; url: string; up?: boolean; push?: unknown; problem?: string; installed_here?: boolean };
+  tailscale: { found: boolean; funnel?: boolean };
+  daemon: { pid: number; browser: string | null; open_sessions: number };
+  waiting_approvals: number;
+}

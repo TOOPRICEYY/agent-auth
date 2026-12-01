@@ -343,6 +343,19 @@ class LocalVault:
             if holder in item["keys"] and new_device not in item["keys"] and self.eligible(new_device, item["origin"])
         ]
 
+    def orphaned_without(self, device_id: str) -> list[tuple[str, str]]:
+        """(origin, label) of items that no paired device other than `device_id` can unlock.
+
+        Holding an encryption key is not the same as holding the vault keys: a
+        device paired later has one before any key transfer, and policy can
+        seal a site's items to one approver only. So this looks at each item's
+        actual recipients.
+        """
+        others = {d.device_id for d in self._devices.list()} - {device_id}
+        return sorted(
+            {(item["origin"], item["label"]) for item in self._read()["items"].values() if not (set(item["keys"]) & others)}
+        )
+
     def add_keys(self, device_id: str, boxes: dict[str, dict]) -> int:
         """Record sealed keys for another phone. Returns how many items gained one."""
         added = 0
