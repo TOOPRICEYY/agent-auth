@@ -132,6 +132,19 @@ Identical to the phone: `apps/mobile/src/approvals/` and
    to the request's `reply_key`, sign the decision.
 4. A deny also requires the signature, so it also requires Touch ID.
 
+## Enclave-mode passkeys
+
+With `agent-auth passkey add --enclave <this Mac>`, the agent's passkey for a
+site is made in this Mac's Secure Enclave (`EnclavePasskeys.swift`), with the
+same Touch ID requirement as the approver keys. Approving a sign-in signs the
+site's challenge with it and the answer in one touch, since both use the same
+authentication. The checks (the clientDataJSON must name the origin shown, the
+site id must belong to it, the authenticator data is built here) are in
+`ApproverCore/WebAuthn.swift` and pinned to the phone's and the broker's by
+the shared vectors. The keychain keeps the Enclave handle per key and the list
+of sites. There is no delete button for these yet; erasing the app's keychain
+items removes them. Not yet run on a Mac.
+
 ## Getting vault keys
 
 The Mac is a "new device" in the key transfer of

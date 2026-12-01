@@ -15,7 +15,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 PROTOCOL_VERSION = 1
 
@@ -68,6 +68,50 @@ class AgentInfo(BaseModel):
     session: str = Field(description="agent-auth session name the request belongs to.")
 
 
+class WebAuthnOp(str, Enum):
+    CREATE = "create"  # make a new passkey on the approver
+    GET = "get"  # sign in with one it already holds
+
+
+class WebAuthnRequest(BaseModel):
+    """A passkey ceremony for an approver to perform itself (enclave mode).
+
+    The approver holds the private key, so it must be told exactly what to
+    sign. It does not take the broker's word for any of it: it checks that
+    `client_data_json` names the origin shown on its screen and that `rp_id`
+    belongs to that origin, and it builds the authenticator data (which names
+    the site the signature is for) itself.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    op: WebAuthnOp
+    device_id: str = Field(description="The approver that holds (get) or will create (create) the key.")
+    rp_id: str = Field(description="The site's relying-party id: the origin's host or a parent domain of it.")
+    client_data_json: str = Field(description="base64url of the exact clientDataJSON bytes the page will receive.")
+    credential_ids: list[str] = Field(
+        default_factory=list, description="get: which of that approver's keys may answer (base64url)."
+    )
+    user_name: str = Field(default="", description="create: the account name the site gave, for the approver's list.")
+
+
+class WebAuthnResult(BaseModel):
+    """What the approver produced. The broker checks it before the page sees it."""
+
+    model_config = ConfigDict(extra="forbid")
+    credential_id: str = Field(description="base64url")
+    authenticator_data: str = Field(description="base64url, built by the approver.")
+    signature: str = Field(default="", description="get: base64url DER ECDSA over authData || SHA-256(clientDataJSON).")
+    public_key: str = Field(default="", description="create: the new key, uncompressed P-256 point, base64url.")
+
+
+def _omit_absent_webauthn(data: dict) -> dict:
+    # Absent, not null, when unused: older approver apps sign and hash the
+    # messages without this field, and those bytes must not change.
+    if data.get("webauthn") is None:
+        data.pop("webauthn", None)
+    return data
+
+
 class ApprovalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -90,6 +134,13 @@ class ApprovalRequest(BaseModel):
     keys: list[WrappedKey] = Field(
         default_factory=list, description="Vault keys this login needs, each sealed to a paired phone."
     )
+    webauthn: WebAuthnRequest | None = Field(
+        default=None, description="Enclave mode only: a passkey ceremony the approver performs. Absent otherwise."
+    )
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        return _omit_absent_webauthn(handler(self))
 
 
 class SignedRequest(BaseModel):
@@ -116,6 +167,13 @@ class Decision(BaseModel):
     decided_at: int
     keys: list[ReleasedKey] = Field(default_factory=list, description="Vault keys, re-sealed to request.reply_key.")
     otp: SealedText | None = Field(default=None, description="One-time code, sealed to request.reply_key.")
+    webauthn: WebAuthnResult | None = Field(
+        default=None, description="Enclave mode only: the approver's answer to request.webauthn. Absent otherwise."
+    )
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        return _omit_absent_webauthn(handler(self))
 
 
 class SignedDecision(BaseModel):
@@ -236,6 +294,9 @@ class Grant(BaseModel):
     # Item keys the phone released for this grant. Memory only, gone when the
     # grant is: this is the whole of what an approval hands to the computer.
     keys: dict[str, bytes] = Field(default_factory=dict, repr=False)
+    # Enclave mode: the signature or new key the approver made for this one
+    # ceremony. Useless for any other challenge, so not a secret.
+    webauthn: WebAuthnResult | None = None
 
     def covers(self, origin: str, account: str, method: Method, now: int) -> bool:
         return (

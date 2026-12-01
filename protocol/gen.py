@@ -11,6 +11,7 @@ The phone-side vector (testvectors/device-v1.json) is written by
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth import pairing, sealed
 from agent_auth.approvals import signing
-from agent_auth.approvals.canonical import b64u_encode, canonical_bytes, sha256_b64u
+from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_bytes, sha256_b64u
 from agent_auth.approvals.models import (
     AgentInfo,
     ApprovalRequest,
@@ -30,8 +31,11 @@ from agent_auth.approvals.models import (
     SignedTransferRequest,
     TransferItem,
     TransferRequest,
+    WebAuthnOp,
+    WebAuthnRequest,
     WrappedKey,
 )
+from agent_auth import webauthn as wa
 
 HERE = Path(__file__).parent
 TEST_KEY = ec.derive_private_key(0x1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF, ec.SECP256R1())
@@ -132,8 +136,82 @@ def main() -> None:
             "new_device_card": "agentauth://device#" + b64u_encode(json.dumps(card, separators=(",", ":")).encode()),
         },
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
+        "webauthn": _webauthn_vectors(),
     }
     (HERE / "testvectors" / "broker-v1.json").write_text(json.dumps(vector, indent=2, ensure_ascii=False) + "\n")
+
+
+def _webauthn_vectors() -> dict:
+    """Enclave-mode ceremonies, and what an approver must build (or refuse) for each.
+
+    The approver's own passkey key is fixed here (PASSKEY_RAW) only so every
+    implementation can produce byte-identical authenticator data.
+    """
+    passkey_raw, passkey = _fixed(11)
+    point = signing.public_key_b64u(passkey)
+    credential_id = bytes(range(200, 232))
+    challenge = b64u_encode(bytes(range(32)))
+
+    def ceremony(op: WebAuthnOp, *, origin: str = ORIGIN, rp_id: str = "github.com", device_id: str = "dev_test",
+                 client_data: bytes | None = None, ids: list[str] | None = None, rid: str = "req_wa_get") -> dict:
+        kind = "webauthn." + op.value
+        request = ApprovalRequest(
+            id=rid,
+            broker_id="brk_test",
+            created_at=1_800_000_000,
+            expires_at=1_800_000_120,
+            origin=origin,
+            account=ACCOUNT,
+            methods=[Method.PASSKEY],
+            agent=AgentInfo(client="claude-code", session="demo"),
+            reply_key=signing.public_key_b64u(REPLY),
+            webauthn=WebAuthnRequest(
+                op=op,
+                device_id=device_id,
+                rp_id=rp_id,
+                client_data_json=b64u_encode(client_data or wa.client_data_json(kind, challenge, ORIGIN)),
+                credential_ids=ids if ids is not None else ([b64u_encode(credential_id)] if op is WebAuthnOp.GET else []),
+                user_name="gabriel" if op is WebAuthnOp.CREATE else "",
+            ),
+        ).model_dump(mode="json")
+        return {"request": request, "sig": signing.sign(TEST_KEY, request)}
+
+    get = ceremony(WebAuthnOp.GET)
+    create = ceremony(WebAuthnOp.CREATE, rid="req_wa_create")
+    get_auth = wa.auth_data("github.com", wa.UP | wa.UV, 0)
+    get_cdj = b64u_decode(get["request"]["webauthn"]["client_data_json"])
+    create_auth = wa.auth_data("github.com", wa.UP | wa.UV | wa.AT, 0, wa.attested_credential(credential_id, b64u_decode(point)))
+    bad_cdj = lambda **kw: json.dumps(  # noqa: E731
+        {"type": "webauthn.get", "challenge": challenge, "origin": ORIGIN, "crossOrigin": False} | kw,
+        separators=(",", ":"),
+    ).encode()
+    return {
+        "note": "passkey_secret is a fixed, public test key standing in for one held in a Secure Enclave.",
+        "passkey_secret": b64u_encode(passkey_raw),
+        "passkey_public_key": point,
+        "credential_id": b64u_encode(credential_id),
+        "stored": {"credential_id": b64u_encode(credential_id), "rp_id": "github.com", "origin": ORIGIN},
+        "get": get | {
+            "authenticator_data": b64u_encode(get_auth),
+            "message": b64u_encode(get_auth + hashlib.sha256(get_cdj).digest()),
+        },
+        "create": create | {"authenticator_data": b64u_encode(create_auth)},
+        # Each must be refused by an approver before it touches a key.
+        "refuse": {
+            "origin_differs": ceremony(WebAuthnOp.GET, client_data=bad_cdj(origin="https://github.com.evil.example")),
+            "wrong_type": ceremony(WebAuthnOp.GET, client_data=bad_cdj(type="webauthn.create")),
+            "cross_origin": ceremony(WebAuthnOp.GET, client_data=bad_cdj(crossOrigin=True)),
+            "rp_id_foreign": ceremony(WebAuthnOp.GET, rp_id="evil.example"),
+            "rp_id_suffix_trick": ceremony(WebAuthnOp.GET, rp_id="hub.com"),
+            "other_device": ceremony(WebAuthnOp.GET, device_id="dev_other"),
+            "not_held": ceremony(WebAuthnOp.GET, ids=["AAAAAAAAAAAAAAAAAAAAAA"]),
+            "insecure_origin": ceremony(
+                WebAuthnOp.GET, origin="http://github.com",
+                client_data=bad_cdj(origin="http://github.com"),
+            ),
+            "short_challenge": ceremony(WebAuthnOp.GET, client_data=bad_cdj(challenge="AAAA")),
+        },
+    }
 
 
 if __name__ == "__main__":

@@ -37,6 +37,11 @@ async function register() {
       pubKeyCredParams: [{type: "public-key", alg: -7}],
       authenticatorSelection: {residentKey: "required", userVerification: "required"},
     }});
+    window.registration = {
+      id: cred.id, isCredential: cred instanceof PublicKeyCredential, publicKey: b64(cred.response.getPublicKey()),
+      attestationObject: b64(cred.response.attestationObject), clientDataJSON: b64(cred.response.clientDataJSON),
+      json: cred.toJSON(),
+    };
     document.title = "registered";
   } catch (e) { document.title = "error:" + e.name; }
 }
@@ -46,6 +51,7 @@ async function login() {
     window.assertion = {
       id: a.id, authData: b64(a.response.authenticatorData), signature: b64(a.response.signature),
       clientDataJSON: b64(a.response.clientDataJSON), userHandle: b64(a.response.userHandle),
+      isCredential: a instanceof PublicKeyCredential, json: a.toJSON(),
     };
     document.title = "asserted";
   } catch (e) { document.title = "error:" + e.name; }

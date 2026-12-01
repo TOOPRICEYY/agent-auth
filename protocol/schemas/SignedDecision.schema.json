@@ -58,6 +58,18 @@
         },
         "verdict": {
           "$ref": "#/$defs/Verdict"
+        },
+        "webauthn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebAuthnResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Enclave mode only: the approver's answer to request.webauthn. Absent otherwise."
         }
       },
       "required": [
@@ -129,6 +141,40 @@
       ],
       "title": "Verdict",
       "type": "string"
+    },
+    "WebAuthnResult": {
+      "additionalProperties": false,
+      "description": "What the approver produced. The broker checks it before the page sees it.",
+      "properties": {
+        "authenticator_data": {
+          "description": "base64url, built by the approver.",
+          "title": "Authenticator Data",
+          "type": "string"
+        },
+        "credential_id": {
+          "description": "base64url",
+          "title": "Credential Id",
+          "type": "string"
+        },
+        "public_key": {
+          "default": "",
+          "description": "create: the new key, uncompressed P-256 point, base64url.",
+          "title": "Public Key",
+          "type": "string"
+        },
+        "signature": {
+          "default": "",
+          "description": "get: base64url DER ECDSA over authData || SHA-256(clientDataJSON).",
+          "title": "Signature",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential_id",
+        "authenticator_data"
+      ],
+      "title": "WebAuthnResult",
+      "type": "object"
     }
   },
   "additionalProperties": false,
