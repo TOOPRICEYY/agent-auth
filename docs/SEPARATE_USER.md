@@ -101,6 +101,20 @@ it root through the script.
 a shell has already run as you, look at `devices` afterwards for approvers you
 do not recognise, or start clean and pair again.
 
+### Starting the broker
+
+On macOS the installer also runs the broker at boot, as a LaunchDaemon
+(`com.agentauth.broker`) that drops to `_agentauth` and is restarted if it
+stops. Without it the broker starts only when an agent first calls it, and
+until then a paired phone finds nobody at this computer: no approvals, no
+status. Its log is `/var/db/agent-auth/.agent-auth/daemon.log`, which the
+broker opens itself. Re-running the installer stops it, replaces the code, and
+starts it again; `--uninstall` removes it.
+
+On Linux the broker is still started on demand through the sudoers rule,
+because the hand-off window needs your display, which a boot service does not
+have.
+
 ### The relay
 
 The installer also sets up the relay, the mailbox the phone and the broker
