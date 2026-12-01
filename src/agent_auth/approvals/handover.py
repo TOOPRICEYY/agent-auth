@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel
+from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable, check_browser
 from agent_auth.approvals.models import (
@@ -221,8 +221,10 @@ class Handovers:
         clock: Callable[[], float] = time.time,
         on_never: Callable[[str], None] | None = None,
         locked: Callable[[], bool] | None = None,
+        budget=None,
     ):
         self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
+        self._budget = budget  # how often the phone may be rung at all (agent_auth.policy.budget)
         self._broker_id = broker_id
         self._key = key
         self._devices = devices
@@ -267,6 +269,9 @@ class Handovers:
             raise FillDenied(f"denied a moment ago; ask again in {until - now}s")
         if self._busy:
             raise FillUnavailable("another sign-in is waiting for the phone; answer or deny that one first")
+        if self._budget is not None and (why := self._budget.spend(origin)):
+            self._audit.append("handover.over_budget", origin=origin)
+            raise FillUnavailable(f"{why}. Do not retry; tell the user.")
         self._busy = True
         pending = build_request(
             broker_id=self._broker_id, key=self._key, origin=origin, account=account, methods=methods,
@@ -311,7 +316,12 @@ class Handovers:
                 for task in waits:
                     task.cancel()
             self._audit.append("handover.timeout", request_id=request.id)
+            if self._budget is not None:
+                self._budget.unanswered(origin)
             raise FillUnavailable("nobody answered on the phone in time")
+        except MalformedAnswer as e:
+            self._audit.append("handover.rejected", request_id=request.id, why=str(e))
+            raise FillRejected(str(e)) from e
         except FillRejected as e:
             self._audit.append("handover.rejected", request_id=request.id, why=str(e))
             raise

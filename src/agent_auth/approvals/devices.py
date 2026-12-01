@@ -61,6 +61,9 @@ class Device:
     # A name set later from an approver app. Not part of the endorsement, so
     # renaming never undoes the signature that makes this device count.
     nickname: str = ""
+    # When it was removed. A removed device's signature keeps vouching for the
+    # devices it signed for before then, and for none after.
+    removed_at: int = 0
 
     @property
     def label(self) -> str:
@@ -114,9 +117,9 @@ class DeviceRegistry:
         return devices
 
     def _save(self, devices: dict[str, Device]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps([asdict(d) for d in devices.values()], indent=2))
-        self._path.chmod(0o600)
+        from agent_auth.files import write_private
+
+        write_private(self._path, json.dumps([asdict(d) for d in devices.values()], indent=2).encode())
 
     # -- who counts ---------------------------------------------------------
 
@@ -132,6 +135,13 @@ class DeviceRegistry:
             return False
         signed = endorsement(device, device.endorser_id, device.endorsed_at)
         if not signing.verify(endorser.public_key, signed, device.endorsement_sig):
+            return False
+        if endorser.removed and endorser.removed_at and device.endorsed_at > endorser.removed_at:
+            # Signed for after the signer was removed: a removed (lost, stolen)
+            # device does not get to add approvers. The date is the signer's
+            # own word, so this stops the honest mistake and the lazy attack,
+            # not a holder of that key who also rewrites this file; nothing
+            # kept in the file can stop that one (see the module note).
             return False
         return DeviceRegistry._stands(endorser, devices, depth + 1)
 
@@ -152,6 +162,21 @@ class DeviceRegistry:
 
     def get(self, device_id: str) -> Device | None:
         return self._trusted().get(device_id)
+
+    def owner_id(self) -> str:
+        """The one approver that may widen what the broker allows (admin_api: owner-only ops).
+
+        The first approver paired. If that one has been removed, the standing
+        approver paired longest ago takes its place, so the role is never
+        left with nobody.
+        """
+        trusted = self._trusted()
+        for d in trusted.values():
+            if d.root:
+                return d.device_id
+        if not trusted:
+            return ""
+        return min(trusted.values(), key=lambda d: (d.paired_at, d.device_id)).device_id
 
     def known(self, device_id: str) -> Device | None:
         """Any record with this id, counted or not. For display and for the device being signed for."""
@@ -236,7 +261,8 @@ class DeviceRegistry:
         # a removed device's record still carries the signature its own
         # descendants trace through.
         if device.root or any(d.endorser_id == device_id for d in devices.values()):
-            devices[device_id] = replace(device, removed=True)  # others still trace through it
+            # Others still trace through it, for what it signed before now.
+            devices[device_id] = replace(device, removed=True, removed_at=int(time.time()))
         else:
             del devices[device_id]
         self._save(devices)

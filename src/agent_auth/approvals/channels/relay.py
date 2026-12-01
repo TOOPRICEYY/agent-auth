@@ -11,6 +11,7 @@ from __future__ import annotations
 import httpx
 from pydantic import BaseModel
 
+from agent_auth.approvals.channels.base import MalformedAnswer
 from agent_auth.approvals.models import SignedDecision, SignedRequest
 
 
@@ -24,6 +25,9 @@ class RelayChannel:
             base_url=base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {broker_token}"},
             timeout=40.0,
+            # No proxy from the environment: requests, sealed keys and the
+            # relay token go to the relay named in relay.json and nowhere else.
+            trust_env=False,
         )
 
     async def deliver(self, signed_request: SignedRequest) -> None:
@@ -47,7 +51,13 @@ class RelayChannel:
                 params={"wait": int(hold)},
             )
             if r.status_code == 200:
-                return model.model_validate(r.json()["envelope"])
+                try:
+                    return model.model_validate(r.json()["envelope"])
+                except (ValueError, KeyError, TypeError) as e:
+                    # Anything holding the mailbox's device token can post
+                    # here. What is not a decision is a refusal with a reason,
+                    # not a crash in whoever was waiting.
+                    raise MalformedAnswer("what came back from the relay is not a decision") from e
             if r.status_code != 204:
                 r.raise_for_status()
             remaining -= hold

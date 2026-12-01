@@ -23,6 +23,7 @@ from agent_auth.approvals.service import ApprovalService
 from agent_auth.auth.webauthn import WebAuthnError, assertion, credential_id_b64u
 from agent_auth.policy.engine import PolicyEngine
 from agent_auth.vault.base import PasskeyCredential, Secret
+from conftest import both_roles
 from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, _policy, extension, vault  # noqa: F401
 
 RP_ID = "example.com"
@@ -100,7 +101,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault):
     load()
     monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=daemon.app), base_url=f"http://127.0.0.1:{PORT}",
-                                 headers=agent_auth.auth_headers()) as client:
+                                 auth=both_roles()) as client:
         r.http = client
 
         async def wish(**body):

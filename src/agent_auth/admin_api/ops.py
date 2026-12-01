@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from agent_auth.admin_api.core import ADMIN_OPS_VERSION, AdminError, Ctx, Scope, op
+from agent_auth.admin_api.core import ADMIN_OPS_VERSION, AdminError, Ctx, Scope, op, require_owner
 from agent_auth.approvals.devices import Device
 
 AUDIT_PAGE_MAX = 200
@@ -34,8 +34,9 @@ def _str(args: dict, key: str, max_len: int = 200) -> str:
     return value.strip()
 
 
-def _device_row(d: Device, me: str, *, pending: bool = False) -> dict:
+def _device_row(d: Device, me: str, *, pending: bool = False, owner: str = "") -> dict:
     return {
+        "is_owner": bool(owner) and d.device_id == owner,
         "device_id": d.device_id,
         "name": d.label,
         "pending": pending,
@@ -108,6 +109,7 @@ def status_get(broker, args: dict, ctx: Ctx) -> dict:
         "isolation": isolation,
         "transport_key": ctx.api.transport_key,
         "lockout": lockout,
+        "you_are_owner": ctx.device_id == broker.devices.owner_id(),
         "relay": {"configured": bool(relay), "url": relay.get("base_url", "")},
         "devices": len(broker.devices.list()),
         "accounts": len(broker.vault.accounts()),
@@ -131,7 +133,8 @@ def devices_list(broker, args: dict, ctx: Ctx) -> dict:
     # Waiting devices are listed so they can be seen and removed. They are
     # confirmed only by scanning their code on a phone that counts (#11), never
     # from this list: a tap here would let whoever wrote the record ask for it.
-    rows = [_device_row(d, ctx.device_id) for d in broker.devices.list()]
+    owner = broker.devices.owner_id()
+    rows = [_device_row(d, ctx.device_id, owner=owner) for d in broker.devices.list()]
     pending = getattr(broker.devices, "pending", lambda: [])()
     return {"devices": rows + [_device_row(d, ctx.device_id, pending=True) for d in pending]}
 
@@ -153,6 +156,10 @@ def devices_unpair(broker, args: dict, ctx: Ctx) -> dict:
     target = broker.devices.get(device_id) or getattr(broker.devices, "known", lambda _: None)(device_id)
     if target is None or getattr(target, "removed", False):
         raise AdminError("not_found", "no such device")
+    if device_id != ctx.device_id:
+        # Anyone may take themselves off. Taking another approver off decides
+        # who is left to approve, so it is the owner's call.
+        require_owner(broker, ctx, "remove another approver")
     # Each vault item's key is sealed to specific devices. Removing the last
     # one that can open an item would make that login unopenable, forever.
     orphaned_without = getattr(broker.vault, "orphaned_without", None)
@@ -248,7 +255,7 @@ def security_lockout(broker, args: dict, ctx: Ctx) -> dict:
     return {"lockout": broker.lockout.state(), "grants_revoked": revoked}
 
 
-@op("security.unlock", Scope.WRITE, summary="Lift a lockout early")
+@op("security.unlock", Scope.WRITE, owner=True, summary="Lift a lockout early")
 def security_unlock(broker, args: dict, ctx: Ctx) -> dict:
     if broker.lockout is None:
         raise AdminError("unavailable", "this broker has no lockout file")

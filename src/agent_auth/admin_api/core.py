@@ -97,18 +97,31 @@ class Op:
     handler: Handler
     kinds: frozenset[str] | None = None  # device kinds allowed; None = any
     summary: str = ""
+    # Only the owner (DeviceRegistry.owner_id) may run it. For ops that widen
+    # what the broker allows: any approver may tighten, lock and revoke, but a
+    # second phone or a Mac paired later does not get to add approvers, lift
+    # a lockout or relax a site's rules on its own.
+    owner: bool = False
 
 
 REGISTRY: dict[str, Op] = {}
 
 
-def op(name: str, scope: Scope, *, kinds: tuple[str, ...] | None = None, summary: str = ""):
+def require_owner(broker, ctx: "Ctx", what: str) -> None:
+    """Refuse unless the caller is the owner. For ops where it depends on the arguments."""
+    if ctx.device_id != broker.devices.owner_id():
+        raise AdminError("owner_only", f"only the first approver paired with this computer can {what}")
+
+
+def op(name: str, scope: Scope, *, kinds: tuple[str, ...] | None = None, summary: str = "", owner: bool = False):
     """Register a handler: handler(broker, args, ctx) -> dict. Raise AdminError to refuse."""
 
     def wrap(fn: Handler) -> Handler:
         if name in REGISTRY:
             raise RuntimeError(f"admin op {name!r} registered twice")
-        REGISTRY[name] = Op(name, scope, fn, frozenset(kinds) if kinds else None, summary or (fn.__doc__ or "").strip().split("\n")[0])
+        REGISTRY[name] = Op(
+            name, scope, fn, frozenset(kinds) if kinds else None, summary or (fn.__doc__ or "").strip().split("\n")[0], owner
+        )
         return fn
 
     return wrap
@@ -198,6 +211,11 @@ class AdminAPI:
             raise AdminError("needs_presence", f"{op_name} changes something; sign it with the device key")
         if admin_op.kinds is not None and device.kind not in admin_op.kinds:
             raise AdminError("wrong_kind", f"{op_name} is not allowed from a {device.kind}")
+        if admin_op.owner and device.device_id != self.broker.devices.owner_id():
+            raise AdminError(
+                "owner_only",
+                f"{op_name} can only be done from the first approver paired with this computer",
+            )
         return Ctx(device, transport, call.id, call.session, self), admin_op, args
 
     def _open(self, call: AdminCall) -> tuple[str, dict]:

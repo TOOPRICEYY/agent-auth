@@ -26,7 +26,7 @@ from typing import BinaryIO
 
 import httpx
 
-from agent_auth import BASE, HOME, auth_headers
+from agent_auth import BASE, HOME, browser_headers
 
 HOST_NAME = "com.agentauth.fill"
 # The extension's ID follows from the public key in its manifest.json, so it
@@ -138,7 +138,7 @@ def main(argv: list[str]) -> int:
         ensure_daemon()
     except Exception:
         pass  # the first request reports it
-    with httpx.Client(base_url=BASE, timeout=30.0, headers=auth_headers(), trust_env=False) as http:
+    with httpx.Client(base_url=BASE, timeout=30.0, headers=browser_headers(), trust_env=False) as http:
         while True:
             try:
                 message = read_message(stdin)

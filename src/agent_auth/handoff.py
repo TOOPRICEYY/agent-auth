@@ -286,8 +286,13 @@ async def run(
     request = signed.request
     log = audit.append if audit is not None else (lambda *a, **k: None)
     await channel.deliver(signed)
+    from agent_auth.approvals.channels.base import MalformedAnswer
+
     try:
         answer = await channel.wait(request.id, REQUEST_TTL_S, SignedHandoffDecision)
+    except MalformedAnswer as e:
+        log("handoff.rejected", request_id=request.id, origin=request.origin, why=str(e))
+        return "rejected"
     finally:
         await channel.cancel(request.id)
     if answer is None:

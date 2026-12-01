@@ -49,6 +49,8 @@ Site keys are URLs and are reduced to their origin, so
 | `approvers` | non-empty list from `"phone"`, `"mac"` | both | Which kinds of approver are accepted. Vault keys for this site are not sealed to the other kinds at all |
 | `same_machine` | `true`, `false` | `false` | Whether an approver running on the same computer as the agent is accepted. See below |
 | `passkey_button` | text, up to 80 characters | none | The label of the button that starts a passkey sign-in, for sites the built-in patterns do not recognise |
+| `login_url` | an `https://` address on that site | none | The page the broker signs in on. Set, the broker goes there itself and the address the agent gave is not used for signing in. Per site only, never under `[default]`. See below |
+| `manual_fill` | `true`, `false` | `true` | Where `fill_in_browser` is on: whether a fill may be started from the extension's own menu. See below |
 
 **Timed grants.** While a grant is live, the released vault keys stay in the
 daemon's memory, and any login to that site and account by any agent session
@@ -78,6 +80,32 @@ The agent may also ask for your Chrome to be signed in by session hand-over,
 where no password enters that browser; `agent_session = false` turns that off.
 See [CHROME_EXTENSION.md](CHROME_EXTENSION.md).
 
+**Which page a password is typed into.** An approval names a site and an
+account. The address comes from the agent. On most sites that is harmless: the
+only password box is the login form. On a site that also serves other people's
+pages (a forum, a code host, a site builder) one of those pages could carry a
+password box of its own. `login_url` takes the choice away from the agent for
+that site. Without it, the broker opens the address the agent gave, and when
+that is not the site's front page the request on your phone starts with the
+path in square brackets, for example `[page /~someone/form]`.
+
+**Fills from the extension's menu.** A fill started from the menu is shown on
+the phone as "Started from the extension menu in Chrome". The broker cannot
+tell a person's click from a program driving that Chrome. On a computer the
+agent drives unattended, set `manual_fill = false` (for a site or under
+`[default]`): then the only fills that reach the phone are ones the agent
+asked for, labelled as the agent's.
+
+**Edits take effect at once.** The daemon re-reads this file when it changes.
+If the new file has a mistake, the daemon refuses the agent's calls and says
+what is wrong until the file is fixed; it does not carry on with the old rules.
+
+**How often the phone can ring.** Whatever the policy, the broker sends at
+most 8 requests to your approvers in any ten minutes and 30 in any hour,
+counting logins, fills, hand-overs and hand-offs together, and a request
+nobody answered makes that site wait five minutes. The count is kept in
+`prompts.json` and survives a restart.
+
 **What policy cannot protect against.** An agent with a shell as your OS user
 can edit this file. See [THREAT_MODEL.md](THREAT_MODEL.md).
 
@@ -87,9 +115,9 @@ Broker (the `agent-auth` command, the MCP server and the daemon):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENT_AUTH_HOME` | `~/.agent-auth` | Where all state lives |
+| `AGENT_AUTH_HOME` | `~/.agent-auth` | Where all state lives. Ignored by the broker's own account in separate-user mode, which always uses its own home |
 | `AGENT_AUTH_PORT` | `19876` | Daemon port on `127.0.0.1` |
-| `AGENT_AUTH_CHANNEL` | try `chrome`, then `msedge`, then bundled Chromium | Browser for session profiles: `chrome`, `msedge`, `chromium` (Playwright's own) |
+| `AGENT_AUTH_CHANNEL` | try `chrome`, then `msedge`, then bundled Chromium | Browser for session profiles: `chrome`, `msedge`, `chromium` (Playwright's own). In separate-user mode an installed browser is used only if root alone can change it |
 | `AGENT_AUTH_CDP` | unset | Attach to a browser you started with `--remote-debugging-port`, e.g. `http://127.0.0.1:9222`. All sessions then share that browser. See the [guide](GUIDE.md#attaching-a-browser-you-started) |
 | `AGENT_AUTH_SYNC_BIND` | the machine's Tailscale IPv4 address | Address for the sync listener. Must be a tailnet or loopback address; anything else is refused |
 
@@ -113,6 +141,8 @@ That keeps out other OS users. It does not keep out programs running as you.
 | `broker.json`, `broker_key.pem` | Broker id and the key that signs approval requests (plaintext PEM for now) | Yes. See the threat model |
 | `relay.json` | Relay URL, mailbox id, broker token | Yes: lets the holder post requests to your phone |
 | `daemon.token` | Bearer token for the local daemon API | Yes: lets the holder drive your sessions |
+| `browser.token` | Bearer token for the calls the Chrome extension makes (collecting an approved fill or session). The agent's token does not open them | Yes |
+| `prompts.json` | When the approvers were last asked, for the limit on how often the phone can ring | No |
 | `profiles/<name>/` | Each session's browser profile, cookies included | Yes: signed-in sessions |
 | `meta.json` | Session names, last URL, timestamps | Low |
 | `audit.jsonl` | Hash-chained event log, no secrets | Reveals activity |

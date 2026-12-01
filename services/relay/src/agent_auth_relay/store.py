@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MAX_PENDING = 10
+MAX_PUSH_TARGETS = 8
 # Large enough for a key transfer, which carries one sealed key per vault item.
 MAX_ENVELOPE_BYTES = 512 * 1024
 # Hand-off streams (src/agent_auth/handoff.py). The relay sees only ciphertext.
@@ -64,6 +65,9 @@ class Mailbox:
     device_hash: str
     push_provider: str | None = None
     push_target: str | None = None
+    # Every approver's address, newest last. The two fields above are the
+    # latest one, kept for state files and code from before there were several.
+    push_targets: list[tuple[str, str]] = field(default_factory=list)
     requests: dict[str, PendingRequest] = field(default_factory=dict)
     pairing: dict | None = None
     paired: asyncio.Event = field(default_factory=asyncio.Event)
@@ -76,6 +80,13 @@ class Mailbox:
         if hmac.compare_digest(h, self.device_hash):
             return "device"
         return None
+
+    def add_push_target(self, provider: str, target: str) -> None:
+        """Register one approver's push address. A second phone adds to the list; it does not replace the first."""
+        entry = (provider, target)
+        self.push_targets = [t for t in self.push_targets if t != entry] + [entry]
+        del self.push_targets[:-MAX_PUSH_TARGETS]
+        self.push_provider, self.push_target = provider, target
 
     def sweep(self) -> None:
         now = time.time()
@@ -97,6 +108,10 @@ class Store:
         if path is not None and path.exists():
             for raw in json.loads(path.read_text())["mailboxes"]:
                 box = Mailbox(raw["id"], raw["broker_hash"], raw["device_hash"], raw.get("push_provider"), raw.get("push_target"))
+                listed = [(str(p), str(t)) for p, t in raw.get("push_targets", [])]
+                if not listed and box.push_provider and box.push_target:
+                    listed = [(box.push_provider, box.push_target)]  # a file from before there were several
+                box.push_targets = listed[-MAX_PUSH_TARGETS:]
                 self._boxes[box.id] = box
 
     def create(self) -> tuple[Mailbox, str, str]:
@@ -123,6 +138,7 @@ class Store:
                         "device_hash": b.device_hash,
                         "push_provider": b.push_provider,
                         "push_target": b.push_target,
+                        "push_targets": [list(t) for t in b.push_targets],
                     }
                     for b in self._boxes.values()
                 ]

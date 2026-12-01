@@ -341,7 +341,8 @@ def daemon_client(tmp_path, monkeypatch, devices, audit, phone, vault, extension
         policy=policy, vault=vault, fills=desk(devices, audit, channel), audit=audit, devices=devices
     )
     monkeypatch.setattr(daemon, "_broker", lambda: broker)
-    client = TestClient(daemon.app, base_url=f"http://127.0.0.1:{PORT}", headers=agent_auth.auth_headers())
+    # Every call here is one the extension makes, so the extension's token.
+    client = TestClient(daemon.app, base_url=f"http://127.0.0.1:{PORT}", headers=agent_auth.browser_headers())
     return client, channel
 
 

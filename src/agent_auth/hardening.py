@@ -13,7 +13,7 @@ import sys
 
 import re
 
-from agent_auth import PORT, admin_token, daemon_token
+from agent_auth import PORT, admin_token, browser_token, daemon_token
 
 _PR_SET_DUMPABLE = 4
 
@@ -56,7 +56,26 @@ def needs_admin(method: str, path: str) -> bool:
     return any(method.upper() == m and pattern.match(path) for m, pattern in _ADMIN)
 
 
-def check_request(host: str | None, authorization: str | None, *, admin: bool = False, signed_call: bool = False) -> str | None:
+# The Chrome extension's own calls (see agent_auth.browser_token). The two the
+# agent makes, to ask, are not among them.
+_BROWSER = re.compile(r"^/browser/(accounts|fill|session|passkey|agent-fill/next|agent-fill/done)$")
+
+
+def needs_browser(path: str) -> bool:
+    return _BROWSER.match(path) is not None
+
+
+def _browser_token_installed() -> bool:
+    """False only on a separate-user install made before the extension had a token of its own."""
+    from agent_auth import separate
+
+    installed = separate.load()
+    return installed is None or (separate.CONFIG_DIR / "browser.token").exists()
+
+
+def check_request(
+    host: str | None, authorization: str | None, *, admin: bool = False, signed_call: bool = False, browser: bool = False
+) -> str | None:
     """Return None if the request may proceed, else a reason.
 
     Host check: defeats DNS rebinding, where a web page's own domain is
@@ -70,6 +89,10 @@ def check_request(host: str | None, authorization: str | None, *, admin: bool = 
     if signed_call:
         return None  # authenticated by the device signature inside the call, not by a token
     given = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
+    if browser and _browser_token_installed():
+        if not hmac.compare_digest(given.encode(), browser_token().encode()):
+            return "this call is the Chrome extension's; the agent's token does not open it"
+        return None
     expected = admin_token() if admin else daemon_token()
     if not hmac.compare_digest(given.encode(), expected.encode()):
         return "this call needs the administrator token" if admin else "missing or wrong daemon token"
