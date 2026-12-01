@@ -3,11 +3,12 @@
 A menu bar app that lets a Mac approve sign-in requests, beside the phone.
 The design and its reasons are in [`docs/MAC_APPROVER.md`](../../docs/MAC_APPROVER.md).
 
-**Status: written without a Mac.** The code was written where there is no
-Swift compiler. `ApproverCore` (wire formats, sealed boxes, request checks) is
-covered by tests against the same vectors the broker and the phone app use.
-The Secure Enclave and window code has to be proven on real hardware: run the
-self-test below before trusting it.
+**Status.** On a real Mac mini (Swift 6.4.2) it builds clean, its 19 tests
+pass (`ApproverCore` against the same vectors the broker and the phone app
+use), the Secure Enclave self-test passes with one password prompt (that Mac
+has no Touch ID), and a Developer ID signed, hardened-runtime, sandboxed build
+works. Pairing with a broker and approving a real request have not been tried
+yet. Run the self-test below on your own Mac before trusting it.
 
 ## Build and check
 

@@ -13,7 +13,8 @@ other MCP client.
 > protocol and the password, TOTP and passkey paths are implemented and tested.
 > The iOS approval app is in internal TestFlight testing and is not publicly
 > available yet; to use phone approvals today you build the app yourself. The
-> Mac approver app (`apps/mac`) is written but not yet proven on a real Mac. There is no installer. Read
+> Mac approver app (`apps/mac`) builds and passes its Secure Enclave self-test
+> on a real Mac, but pairing and approving with it have not been tried yet. There is no installer. Read
 > [Security model](#security-model-in-one-screen) before you store anything
 > you care about. The full status table is in
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-real-and-what-is-a-stub).
@@ -45,14 +46,6 @@ so the computer cannot read its own vault without an approval. Design and
 rationale: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install
-
-> **Until the open pull requests are merged, the default branch of this
-> repository is still upstream's code**, without the approval, vault or
-> hardening work, and with the browser mode described below as harmful. The
-> commands below install the default branch. To run the work in progress, add
-> `#<branch>` to the repository, for example
-> `github:TOOPRICEYY/agent-auth#fix/live-chrome` (or `@fix/live-chrome` in a
-> `git+https://` URL).
 
 Needs [Node](https://nodejs.org) 18+ (for `npx`). The first run installs
 [uv](https://docs.astral.sh/uv/) (a Python runner) if it is missing, then
@@ -252,7 +245,7 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `policy.toml`, environment variables, files under `~/.agent-auth` |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design choices and why, and the real-versus-stub table |
-| [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md) and not yet proven on hardware |
+| [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md); pairing and approval not yet tried on a device |
 | [protocol/README.md](protocol/README.md) | The signed wire messages and test vectors |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developing, testing, and the rules for security-sensitive changes |
 | [SECURITY.md](SECURITY.md) | Reporting a vulnerability |
@@ -266,7 +259,7 @@ src/agent_auth/      broker daemon, MCP server and CLI (Python)
   vault/ policy/ audit/ sync/
 services/relay/      mailbox + push doorbell between broker and phone (Python)
 apps/mobile/         approval app (Expo / React Native)
-apps/mac/            Mac menu-bar approver (Swift, Secure Enclave); unproven on hardware
+apps/mac/            Mac menu-bar approver (Swift, Secure Enclave)
 protocol/            JSON Schemas and cross-language test vectors
 docs/                guide, configuration, threat model, architecture
 ```
