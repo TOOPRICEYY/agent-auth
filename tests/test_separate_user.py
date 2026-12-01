@@ -82,3 +82,15 @@ def test_the_agents_token_does_not_open_an_admin_call(client):
     # And the admin token is not accepted for ordinary calls either: one token, one job.
     assert client.get("/health", headers=agent_auth.admin_headers()).status_code == 401
     assert client.get("/health", headers=agent_auth.auth_headers()).status_code == 200
+
+
+def test_doctor_sudo_checks_ignore_a_recently_typed_password(monkeypatch):
+    # A cached sudo password from a moment ago must not read as "no password needed".
+    import subprocess
+
+    from agent_auth import doctor
+
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: seen.append(argv) or subprocess.CompletedProcess(argv, 1))
+    doctor._sudo("true")
+    assert seen[0][:3] == ["sudo", "-n", "-k"]
