@@ -484,18 +484,20 @@ async def browser_accounts(url: str):
             "in the agent-auth policy file.",
             "accounts": [],
         }
-    return {
-        "origin": origin,
-        "enabled": True,
-        "accounts": [
-            {
-                "label": a.label,
-                "methods": [m for m, have in (("password", a.has_password), ("totp", a.has_totp)) if have]
-                + (["otp"] if site.allows(Method.OTP) else []),
-            }
-            for a in _broker().vault.accounts(origin)
-        ],
-    }
+    # Only what policy allows here is offered: the extension asks for what it
+    # is shown, and a request naming a method the site forbids is refused whole.
+    stored = ((Method.PASSWORD, "has_password"), (Method.TOTP, "has_totp"))
+    otp = ["otp"] if site.allows(Method.OTP) else []
+    accounts = [
+        {"label": a.label, "methods": [m.value for m, have in stored if getattr(a, have) and site.allows(m)] + otp}
+        for a in _broker().vault.accounts(origin)
+    ]
+    accounts = [a for a in accounts if a["methods"]]
+    if not accounts and otp:
+        # A code typed on the phone needs nothing from the vault, so it can be
+        # offered on a site with no stored login.
+        accounts = [{"label": "code only", "methods": otp}]
+    return {"origin": origin, "enabled": True, "accounts": accounts}
 
 
 class FillIn(BaseModel):

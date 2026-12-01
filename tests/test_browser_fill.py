@@ -476,3 +476,26 @@ def test_phone_vector_fill_is_accepted_and_opens_in_the_browser(tmp_path):
     browser.pin = b64u_decode(card["pin"])
     assert card["enc_public_key"] == signed.request.browser.enc_public_key == signing.public_key_b64u(browser.key)
     assert browser.open(signed.request, decision, broker["fill"]["items"])["password"] == broker["fill"]["login"]
+
+
+def test_only_what_policy_allows_is_offered_so_what_is_offered_can_be_asked_for(daemon_client, tmp_path):
+    client, _ = daemon_client
+    from agent_auth import daemon
+
+    broker = daemon._broker()
+    broker.policy = PolicyEngine.load(
+        _policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = true\nmethods = ["password"]\n')
+    )
+    listed = client.get("/browser/accounts", params={"url": f"{ORIGIN}/login"}).json()
+    # The account also holds an authenticator seed, which this site may not use.
+    assert listed["accounts"] == [{"label": "work", "methods": ["password"]}]
+
+
+def test_a_code_from_the_phone_is_offered_where_no_login_is_stored(daemon_client, tmp_path):
+    client, _ = daemon_client
+    from agent_auth import daemon
+
+    other = "https://codes.example"
+    daemon._broker().policy = PolicyEngine.load(_policy(tmp_path, f'[site."{other}"]\nfill_in_browser = true\n'))
+    listed = client.get("/browser/accounts", params={"url": f"{other}/verify"}).json()
+    assert listed["accounts"] == [{"label": "code only", "methods": ["otp"]}]

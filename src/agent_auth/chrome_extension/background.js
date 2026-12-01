@@ -124,6 +124,15 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (held?.tabId === tabId) dropHeld();
 });
 
+// What is held belongs to one visit to one site. When the tab starts loading
+// something, look where it is now; anywhere else (or somewhere this extension
+// can no longer see) ends it, even if the tab later comes back.
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+  if (held?.tabId !== tabId || !(change.url || change.status === "loading")) return;
+  const now = await originOf(tabId);
+  if (held?.tabId === tabId && now?.origin !== held.origin) dropHeld();
+});
+
 /** The code to type now, from the ones computed at approval time. */
 const codeNow = (h) => h.otp ?? h.codes?.find((c) => Date.now() < c.until)?.code;
 

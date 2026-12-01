@@ -422,6 +422,16 @@ def test_on_a_username_first_sign_in_the_password_waits_for_its_page(rig):
     assert rig.send({"type": "progress", "tabId": tab})["held"] is None
 
 
+def test_a_waiting_password_does_not_survive_a_visit_elsewhere_even_unobserved(rig):
+    # Leave and come back without the popup being opened in between: nobody
+    # asks the extension anything while the tab is on the other site.
+    tab = username_only_page(rig)
+    rig.page.goto(f"{rig.other_origin}/login")
+    rig.page.goto(f"{rig.site.origin}/login")
+    until(lambda: "run out" in (rig.send({"type": "fillHeld", "tabId": tab}).get("error") or ""), what="the held password to be dropped")
+    assert rig.page.input_value("input[name=password]") == ""
+
+
 def test_a_waiting_password_is_dropped_when_the_tab_leaves_the_site(rig):
     tab = username_only_page(rig)
     rig.page.goto(f"{rig.other_origin}/login")
