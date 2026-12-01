@@ -43,7 +43,8 @@ from urllib.parse import urlsplit
 
 from agent_auth.approvals.models import Method
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
-from agent_auth.vault.base import PasskeyCredential, Secret
+from agent_auth.auth.webauthn_bridge import WebAuthnBridge
+from agent_auth.vault.base import EnclavePasskey, PasskeyCredential, Secret
 
 # Deliberately narrow: "Add a passkey" must never match, or we would enrol instead of sign in.
 # Buttons that start a passkey sign-in. Deliberately excludes registration
@@ -154,13 +155,29 @@ class PasskeyMethod:
     def available(self, ctx: AuthContext) -> bool:
         return any(rp_id_matches(rp, ctx.origin) for rp in ctx.account.passkey_rp_ids)
 
+    def asks_own_approval(self, ctx: AuthContext) -> bool:
+        """Enclave mode: the approval has to carry the page's challenge, so it comes mid-step."""
+        return bool(self._enclave(ctx))
+
+    @staticmethod
+    def _enclave(ctx: AuthContext) -> list[EnclavePasskey]:
+        held = getattr(ctx.vault, "enclave_passkeys", None)
+        if held is None:
+            return []
+        return [p for p in held(ctx.origin, ctx.account.label) if rp_id_matches(p.rp_id, ctx.origin)]
+
     async def perform(self, ctx: AuthContext, challenge: Challenge) -> StepResult:
+        # Same rule as for a password: act only on the exact origin the credential belongs to.
+        ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+        enclave = self._enclave(ctx)
+        if enclave:
+            # A key on an approver is preferred to one in the vault: choosing
+            # enclave mode for a site is a statement about where its key may be.
+            return await self._perform_enclave(ctx, enclave)
+
         creds = [c for c in ctx.secrets.passkeys if rp_id_matches(c.rp_id, ctx.origin)]
         if not creds:
             return StepResult(StepStatus.NEEDS_HUMAN, "no agent passkey enrolled for this site")
-
-        # Same rule as for a password: act only on the exact origin the credential belongs to.
-        ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
 
         async with VirtualAuthenticator(ctx.page) as authenticator:
             for cred in creds:
@@ -176,23 +193,7 @@ class PasskeyMethod:
             for cred in creds:
                 ctx.vault.bump_sign_count(cred.credential_id, cred.sign_count + 1)
 
-            # Many passkey pages want the account name first. It is not a
-            # secret, and it was recorded when the passkey was enrolled.
-            name = next((c.user_name for c in creds if c.user_name), "")
-            field = ctx.page.locator(_NAME_FIELD).first
-            if name and await ctx.page.locator(_NAME_FIELD).count() > 0 and not await field.input_value():
-                await field.fill(name)
-
-            # Sites differ in how the ceremony starts. Some call
-            # navigator.credentials.get() on load (conditional UI); most need a
-            # click. The site's own recipe wins, then the common wordings.
-            recipe = ctx.policy.for_origin(ctx.origin).passkey_button
-            pattern = re.compile(rf"^\s*{re.escape(recipe)}\s*$", re.I) if recipe else _PASSKEY_BUTTON
-            for role in ("button", "link"):
-                target = ctx.page.get_by_role(role, name=pattern)
-                if await target.count() > 0:
-                    await target.first.click()
-                    break
+            await _start_ceremony(ctx, next((c.user_name for c in creds if c.user_name), ""))
 
             # The authenticator's counter going up is the proof that the
             # browser actually asked it to sign. Without that, nothing happened
@@ -213,28 +214,83 @@ class PasskeyMethod:
                     if after.sign_count > before.get(after.credential_id, 0):
                         ctx.vault.bump_sign_count(after.credential_id, after.sign_count)
             if used:
-                # The site now checks the signature and moves on, which can
-                # take seconds. Looking again too soon finds the same login
-                # form and signs a second time, so wait until the page has
-                # actually left the form (or give up waiting and let the
-                # caller look).
-                waited = 0
-                while waited < ACCEPT_WAIT_MS:
-                    await ctx.page.wait_for_timeout(250)
-                    waited += 250
-                    try:
-                        if ctx.page.url != started_at or await ctx.page.locator(_NAME_FIELD).count() == 0:
-                            break
-                    except Exception:  # navigating right now, which is the point
-                        break
+                await _await_acceptance(ctx, started_at)
 
         if not used:
-            return StepResult(
-                StepStatus.NEEDS_HUMAN,
-                "could not start a passkey sign-in on this page; if the site uses an unusual button, "
-                "set passkey_button for it in policy.toml",
-            )
+            return StepResult(StepStatus.NEEDS_HUMAN, _NO_CEREMONY)
         return StepResult(StepStatus.ADVANCED, "answered passkey challenge")
+
+    async def _perform_enclave(self, ctx: AuthContext, passkeys: list[EnclavePasskey]) -> StepResult:
+        from agent_auth.auth.enclave_passkey import EnclaveRefused, answer_get
+
+        if ctx.approvals is None:
+            return StepResult(StepStatus.NEEDS_HUMAN, "this passkey is held on an approver, which was not reachable")
+        started_at = ctx.page.url
+        async with WebAuthnBridge(ctx.page) as bridge:
+            await _start_ceremony(ctx, next((p.user_name for p in passkeys if p.user_name), ""))
+            call = await bridge.next_call(ASSERTION_WAIT_MS / 1000, "get")
+            if call is None:
+                return StepResult(StepStatus.NEEDS_HUMAN, _NO_CEREMONY)
+            try:
+                await answer_get(
+                    bridge,
+                    call,
+                    origin=ctx.origin,
+                    account=ctx.account.label,
+                    passkeys=passkeys,
+                    approvals=ctx.approvals,
+                    agent=ctx.agent,
+                    reason=ctx.reason,
+                )
+            except EnclaveRefused as e:
+                return StepResult(StepStatus.FAILED, str(e))
+            # ApprovalError (denied, timed out, rejected) goes up to the
+            # orchestrator, which reports it like any other refused approval.
+            await _await_acceptance(ctx, started_at)
+        return StepResult(StepStatus.ADVANCED, "answered passkey challenge with the approver's key")
+
+
+_NO_CEREMONY = (
+    "could not start a passkey sign-in on this page; if the site uses an unusual button, "
+    "set passkey_button for it in policy.toml"
+)
+
+
+async def _start_ceremony(ctx: AuthContext, name: str) -> None:
+    """Fill the account name if the page wants one, then press the passkey button."""
+    # Many passkey pages want the account name first. It is not a
+    # secret, and it was recorded when the passkey was enrolled.
+    field = ctx.page.locator(_NAME_FIELD).first
+    if name and await ctx.page.locator(_NAME_FIELD).count() > 0 and not await field.input_value():
+        await field.fill(name)
+
+    # Sites differ in how the ceremony starts. Some call
+    # navigator.credentials.get() on load (conditional UI); most need a
+    # click. The site's own recipe wins, then the common wordings.
+    recipe = ctx.policy.for_origin(ctx.origin).passkey_button
+    pattern = re.compile(rf"^\s*{re.escape(recipe)}\s*$", re.I) if recipe else _PASSKEY_BUTTON
+    for role in ("button", "link"):
+        target = ctx.page.get_by_role(role, name=pattern)
+        if await target.count() > 0:
+            await target.first.click()
+            break
+
+
+async def _await_acceptance(ctx: AuthContext, started_at: str) -> None:
+    """Wait until the page has left the login form, or give up and let the caller look.
+
+    The site now checks the signature and moves on, which can take seconds.
+    Looking again too soon finds the same login form and signs a second time.
+    """
+    waited = 0
+    while waited < ACCEPT_WAIT_MS:
+        await ctx.page.wait_for_timeout(250)
+        waited += 250
+        try:
+            if ctx.page.url != started_at or await ctx.page.locator(_NAME_FIELD).count() == 0:
+                break
+        except Exception:  # navigating right now, which is the point
+            break
 
 
 async def enroll(page: Any, *, wait_ms: int = 120_000) -> PasskeyCredential | None:

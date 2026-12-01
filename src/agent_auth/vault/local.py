@@ -11,6 +11,11 @@ has your home directory.
                      keys: { device_id: SealedBox(item_key) to that phone } } }
     deleted: { id: unix_time }
 
+An "enclave_passkey" item is different: its private key never left the
+approver that made it, so there is nothing to encrypt. `ct` is empty, `keys` is
+empty, and `meta` holds the public facts (rp_id, credential_id, user_handle,
+user_name, holder, public_key) the broker needs to ask that approver to sign.
+
 Each item has its own random 256-bit key. That key is written nowhere except
 inside sealed boxes addressed to paired phones (see agent_auth/sealed.py). So:
 
@@ -53,6 +58,7 @@ from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import Method, WrappedKey
 from agent_auth.vault.base import (
     Account,
+    EnclavePasskey,
     PasskeyCredential,
     PasswordLogin,
     Secret,
@@ -67,6 +73,8 @@ except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
 _KIND = {Method.PASSWORD: "password", Method.TOTP: "totp", Method.PASSKEY: "passkey"}
+ENCLAVE = "enclave_passkey"
+_ENCLAVE_META = {"rp_id", "credential_id", "user_handle", "user_name", "holder", "public_key"}
 
 
 _ID = re.compile(r"^itm_[A-Za-z0-9_-]{8,64}$")
@@ -104,10 +112,17 @@ def validate(data: object) -> dict:
         need(isinstance(item_id, str) and bool(_ID.match(item_id)) and isinstance(item, dict), "item id")
         need(set(item) == {"origin", "label", "kind", "created", "meta", "ct", "keys"}, "item fields")
         need(all(isinstance(item[k], str) and len(item[k]) <= 512 for k in ("origin", "label")), "item labels")
-        need(item["kind"] in _KIND.values() and is_int(item["created"]), "item kind")
-        need(isinstance(item["ct"], str) and bool(_B64U.match(item["ct"])), "item ciphertext")
+        need((item["kind"] in _KIND.values() or item["kind"] == ENCLAVE) and is_int(item["created"]), "item kind")
         meta, keys = item["meta"], item["keys"]
         need(isinstance(meta, dict) and isinstance(keys, dict) and len(keys) <= 64, "item sections")
+        if item["kind"] == ENCLAVE:
+            # Public data only: a held-elsewhere key has no ciphertext and no item key.
+            need(item["ct"] == "" and keys == {}, "enclave passkey holds no secret")
+            need(set(meta) == _ENCLAVE_META and all(isinstance(v, str) and len(v) <= 1024 for v in meta.values()), "enclave meta")
+            need(bool(_DEVICE.match(meta["holder"])), "enclave holder")
+            need(all(_B64U.match(meta[k]) for k in ("credential_id", "user_handle", "public_key")), "enclave ids")
+            continue
+        need(isinstance(item["ct"], str) and bool(_B64U.match(item["ct"])), "item ciphertext")
         need(set(meta) <= {"rp_id", "credential_id", "sign_count"}, "item meta fields")
         need(all(isinstance(meta[k], str) and len(meta[k]) <= 1024 for k in ("rp_id", "credential_id") if k in meta), "item meta")
         need("sign_count" not in meta or is_int(meta["sign_count"]), "passkey counter")
@@ -269,6 +284,33 @@ class LocalVault:
         meta = {"rp_id": credential.rp_id, "credential_id": credential.credential_id, "sign_count": credential.sign_count}
         self._put(origin, label, "passkey", secret, meta, replace=False)
 
+    def save_enclave_passkey(self, origin: str, label: str, passkey: EnclavePasskey) -> None:
+        """Record a passkey an approver made and keeps. Nothing secret is written."""
+        item = {
+            "origin": origin,
+            "label": label,
+            "kind": ENCLAVE,
+            "created": int(time.time()),
+            "meta": {
+                "rp_id": passkey.rp_id,
+                "credential_id": passkey.credential_id,
+                "user_handle": passkey.user_handle,
+                "user_name": passkey.user_name,
+                "holder": passkey.holder,
+                "public_key": passkey.public_key,
+            },
+            "ct": "",
+            "keys": {},
+        }
+        with self._edit() as data:
+            data["items"]["itm_" + secrets.token_urlsafe(12)] = item
+
+    def enclave_passkeys(self, origin: str, label: str) -> list[EnclavePasskey]:
+        return [
+            EnclavePasskey(**item["meta"])
+            for _, item in self._select(self._read(), origin, label, {ENCLAVE})
+        ]
+
     def bump_sign_count(self, credential_id: str, sign_count: int) -> None:
         with self._edit() as data:
             for item in data["items"].values():
@@ -277,7 +319,9 @@ class LocalVault:
 
     def remove(self, origin: str, label: str, kind: str | None = None) -> int:
         with self._edit() as data:
-            doomed = self._select(data, origin, label, {kind} if kind else None)
+            # "passkey" means the agent's passkey wherever its key lives.
+            kinds = ({kind, ENCLAVE} if kind == "passkey" else {kind}) if kind else None
+            doomed = self._select(data, origin, label, kinds)
             for item_id, _ in doomed:
                 del data["items"][item_id]
                 data["deleted"][item_id] = int(time.time())
@@ -327,7 +371,7 @@ class LocalVault:
                 label=label,
                 has_password=any(i["kind"] == "password" for i in items),
                 has_totp=any(i["kind"] == "totp" for i in items),
-                passkey_rp_ids=tuple(sorted({i["meta"]["rp_id"] for i in items if i["kind"] == "passkey"})),
+                passkey_rp_ids=tuple(sorted({i["meta"]["rp_id"] for i in items if i["kind"] in ("passkey", ENCLAVE)})),
             )
             for (o, label), items in sorted(grouped.items())
         ]

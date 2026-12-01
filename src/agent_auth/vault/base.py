@@ -73,6 +73,23 @@ class PasskeyCredential:
     extra: dict = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class EnclavePasskey:
+    """A passkey whose private key lives in one approver's Secure Enclave (enclave mode).
+
+    Nothing here is secret: the broker keeps only what it needs to ask that
+    approver for a signature and to check the answer. Using it always needs
+    that approver, online, and a biometric there.
+    """
+
+    credential_id: str  # base64url
+    rp_id: str
+    user_handle: str  # base64url, the site's id for the account
+    holder: str  # device_id of the approver holding the key
+    public_key: str  # uncompressed P-256 point, base64url
+    user_name: str = ""
+
+
 @dataclass
 class Unlocked:
     """The secrets one approval made readable. Lives in memory, for one login or one grant."""
@@ -106,5 +123,11 @@ class Vault(Protocol):
         ...
 
     def save_passkey(self, origin: str, label: str, credential: PasskeyCredential) -> None: ...
+
+    def save_enclave_passkey(self, origin: str, label: str, passkey: EnclavePasskey) -> None: ...
+
+    def enclave_passkeys(self, origin: str, label: str) -> list[EnclavePasskey]:
+        """Passkeys for this account held on approvers. Public data, readable without approval."""
+        ...
 
     def bump_sign_count(self, credential_id: str, sign_count: int) -> None: ...
