@@ -297,6 +297,27 @@ async def test_a_deny_quiets_that_account_for_a_minute(devices, audit, phone, va
     assert len(channel.delivered) == 2
 
 
+async def test_a_lockout_stops_a_fill_even_one_already_on_the_phone(devices, audit, phone, vault, extension):
+    locked = [False]
+    channel = Channel(lambda signed: phone_decide_fill(phone, signed, extension.pin))
+    fills = BrowserFills(
+        broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[channel], audit=audit, may_approve=ANYONE,
+        locked=lambda: locked[0],
+    )
+    args = dict(origin=ORIGIN, account="work", methods=[Method.PASSWORD], keys=vault.key_requests(ORIGIN, "work", [Method.PASSWORD]))
+
+    channel.release.clear()
+    waiting = asyncio.create_task(fills.fill(browser=extension.ask(), **args))
+    await asyncio.sleep(0.01)
+    locked[0] = True  # set from an approver app while the phone was being asked
+    channel.release.set()
+    with pytest.raises(FillDenied, match="locked"):
+        await waiting  # the approval that came back is not passed on to Chrome
+    with pytest.raises(FillDenied, match="locked"):
+        await fills.fill(browser=extension.ask(), **args)
+    assert len(channel.delivered) == 1  # and nothing new rings the phone
+
+
 async def test_only_passwords_and_codes_can_be_filled(devices, audit, phone, extension):
     fills = desk(devices, audit, Channel(lambda signed: None))
     for methods in ([Method.PASSKEY], [Method.SESSION], [Method.PASSWORD, Method.HUMAN], []):

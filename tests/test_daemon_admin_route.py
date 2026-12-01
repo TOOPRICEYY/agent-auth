@@ -80,3 +80,45 @@ def test_lockout_stops_the_whole_agent_api_but_not_the_admin_route(rig):
     assert client.get("/health", headers=headers).status_code == 200
     signed = app.call("session.open", {"read_key": signing.public_key_b64u(app.read_key)}, clear=True)
     assert post_call(client, signed).status_code == 200
+
+
+async def test_the_admin_channel_follows_pairing_without_a_restart(tmp_path, monkeypatch):
+    import asyncio
+
+    from agent_auth import daemon, state
+    from agent_auth.admin_api import relay_transport
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(agent_auth, "HOME", home)
+    monkeypatch.setattr(daemon, "HOME", home)
+    agent_auth.ensure_home()
+    monkeypatch.setattr(daemon, "_broker_state", state.load_broker(home))
+    monkeypatch.setattr(daemon, "ADMIN_RELAY_CHECK_S", 0.01)
+    serving, stopped = [], []
+
+    async def serve(api, base_url, mailbox_id, token):
+        serving.append(mailbox_id)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(mailbox_id)
+            raise
+
+    monkeypatch.setattr(relay_transport, "serve", serve)
+    follow = asyncio.create_task(daemon._follow_admin_relay())
+    try:
+        await asyncio.sleep(0.05)
+        assert serving == []  # nothing paired yet
+        state.save_relay_config(home, {"base_url": "https://r.example", "mailbox_id": "mb_1", "broker_token": "t"})
+        await asyncio.sleep(0.05)
+        assert serving == ["mb_1"]  # the phone paired after start is served
+        state.save_relay_config(
+            home, {"base_url": "https://r.example", "local_url": "http://127.0.0.1:8787", "mailbox_id": "mb_2", "broker_token": "t"}
+        )
+        await asyncio.sleep(0.05)
+        assert serving == ["mb_1", "mb_2"] and stopped == ["mb_1"]  # a new mailbox replaces the old
+    finally:
+        follow.cancel()
+        await asyncio.gather(follow, return_exceptions=True)
+        await asyncio.sleep(0.01)  # let the last consumer see its cancellation
+    assert stopped == ["mb_1", "mb_2"]

@@ -220,7 +220,9 @@ class Handovers:
         may_approve: Callable[[Device, str], bool],
         clock: Callable[[], float] = time.time,
         on_never: Callable[[str], None] | None = None,
+        locked: Callable[[], bool] | None = None,
     ):
+        self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
         self._broker_id = broker_id
         self._key = key
         self._devices = devices
@@ -254,6 +256,8 @@ class Handovers:
         channels = self._channels
         if not channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
+        if self._locked():
+            raise FillDenied("agent-auth is locked from an approver app")
         if not methods or set(methods) - SESSION_METHODS:
             raise FillRejected("a hand-over signs in with a password, an authenticator code or a passkey only")
         check_browser(browser)
@@ -294,6 +298,11 @@ class Handovers:
                         if never and self._on_never:
                             self._on_never(origin)
                         raise
+                    if self._locked():
+                        # Locked while the phone was asked: nothing is released, as for a login.
+                        grant.keys.clear()
+                        self._audit.append("handover.locked_out", request_id=request.id, origin=origin)
+                        raise FillDenied("agent-auth was locked from an approver app while this was waiting")
                     self._audit.append(
                         "handover.approved", request_id=request.id, origin=origin, account=account, device=grant.device_id
                     )

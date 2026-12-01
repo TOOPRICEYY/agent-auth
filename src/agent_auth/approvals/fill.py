@@ -204,7 +204,9 @@ class BrowserFills:
         may_approve: Callable[[Device, str], bool],
         clock: Callable[[], float] = time.time,
         on_never: Callable[[str], None] | None = None,
+        locked: Callable[[], bool] | None = None,
     ):
+        self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
         self._on_never = on_never  # the owner said: the agent may not ask on this site again
         self._broker_id = broker_id
         self._key = key
@@ -237,6 +239,8 @@ class BrowserFills:
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
+        if self._locked():
+            raise FillDenied("agent-auth is locked from an approver app")
         if set(methods) - FILL_METHODS or not methods:
             raise FillRejected("only a password, an authenticator code or a code from the phone can be filled")
         check_browser(browser)
@@ -295,6 +299,10 @@ class BrowserFills:
                         if never and self._on_never:
                             self._on_never(origin)
                         raise
+                    if self._locked():
+                        # Locked while the phone was asked: nothing is released, as for a login.
+                        self._audit.append("fill.locked_out", request_id=request.id, origin=origin)
+                        raise FillDenied("agent-auth was locked from an approver app while this was waiting")
                     self._audit.append(
                         "fill.approved",
                         request_id=request.id,

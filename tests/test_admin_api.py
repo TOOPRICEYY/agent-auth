@@ -116,6 +116,37 @@ def test_replay_refused(rig):
     assert run(api, app, signed)["error"]["code"] == "replay"
 
 
+def test_the_same_call_arriving_twice_at_once_runs_once(rig):
+    """The loopback route and the relay consumer run calls in worker threads; a copy racing the original is still a replay."""
+    import threading
+
+    broker, api, app = rig
+    ids = [secrets.token_urlsafe(8) for _ in range(25)]
+    for _ in range(5):
+        start, admitted = threading.Barrier(8), []
+
+        def admit(call_id):
+            start.wait()
+            try:
+                api._use_nonce(call_id, int(time.time()) + 60)
+                admitted.append(call_id)
+            except AdminError:
+                pass
+
+        same = ids.pop()
+        threads = [threading.Thread(target=admit, args=(same,)) for _ in range(4)]
+        threads += [threading.Thread(target=admit, args=(ids.pop(),)) for _ in range(4)]  # distinct calls at the same moment
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert admitted.count(same) == 1 and len(admitted) == 5
+    # Every admitted call is still remembered: no write lost another's record.
+    for call_id in json.loads((broker.home / "admin_seen.json").read_text()):
+        with pytest.raises(AdminError):
+            api._use_nonce(call_id, int(time.time()) + 60)
+
+
 def test_stale_and_wrong_broker(rig):
     broker, api, app = rig
     app.open_session(api)

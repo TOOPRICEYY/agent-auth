@@ -126,6 +126,26 @@ async def test_one_at_a_time_quiet_after_a_deny_and_never_closes_the_site(device
     assert "handover.requested" in events and "handover.denied" in events
 
 
+async def test_a_lockout_stops_a_hand_over_even_one_already_on_the_phone(devices, audit, phone, vault, extension):
+    locked = [False]
+    channel = Channel(lambda signed: phone_decide_session(phone, signed, extension.pin))
+    desk = handover.Handovers(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[channel], audit=audit,
+                              may_approve=ANYONE, locked=lambda: locked[0])
+    args = dict(origin=ORIGIN, account="work", methods=METHODS, keys=vault.key_requests(ORIGIN, "work", METHODS))
+
+    channel.release.clear()
+    waiting = asyncio.create_task(desk.approve(browser=extension.ask(), **args))
+    await asyncio.sleep(0.01)
+    locked[0] = True
+    channel.release.set()
+    with pytest.raises(FillDenied, match="locked"):
+        await asyncio.wait_for(waiting, 5)  # nothing is signed in with the keys the phone released
+    with pytest.raises(FillDenied, match="locked"):
+        await desk.approve(browser=extension.ask(), **args)
+    assert len(channel.delivered) == 1
+    assert "handover.locked_out" in [e["event"] for e in audit.tail(10)]
+
+
 # -- the daemon's two endpoints ---------------------------------------------------------------
 
 

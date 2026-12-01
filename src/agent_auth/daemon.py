@@ -324,22 +324,42 @@ async def _startup():
 
 
 _admin_task: asyncio.Task | None = None
+ADMIN_RELAY_CHECK_S = 5.0
 
 
 def _start_admin_channel() -> None:
-    """Serve the approver apps' admin calls over the relay (protocol/ADMIN.md), if paired through one."""
-    global _admin_task
-    from agent_auth.state import load_relay_config
+    """Serve the approver apps' admin calls over the relay (protocol/ADMIN.md).
 
-    relay = load_relay_config(ensure_home())
-    if not relay or _admin_task is not None:
-        return
+    Follows relay.json, as approvals do: a phone paired after the daemon
+    started is served without a restart, and a new mailbox replaces the old.
+    """
+    global _admin_task
+    if _admin_task is None:
+        _admin_task = asyncio.get_running_loop().create_task(_follow_admin_relay())
+
+
+async def _follow_admin_relay() -> None:
     from agent_auth.admin_api import admin_for
     from agent_auth.admin_api.relay_transport import serve
+    from agent_auth.state import load_relay_config
 
-    _admin_task = asyncio.get_running_loop().create_task(
-        serve(admin_for(_broker()), relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"])
-    )
+    current, task = None, None
+    try:
+        while True:
+            relay = load_relay_config(ensure_home())
+            where = (
+                (relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
+            )
+            if where != current or (task is not None and task.done()):
+                if task is not None:
+                    task.cancel()
+                current, task = where, None
+                if where is not None:
+                    task = asyncio.get_running_loop().create_task(serve(admin_for(_broker()), *where))
+            await asyncio.sleep(ADMIN_RELAY_CHECK_S)
+    finally:
+        if task is not None:
+            task.cancel()
 
 
 @app.on_event("shutdown")

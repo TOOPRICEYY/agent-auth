@@ -23,7 +23,9 @@ guarantee is "signed by a paired device's key", the same as an approval.
 from __future__ import annotations
 
 import json
+import os
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,6 +42,8 @@ from agent_auth.approvals.canonical import canonical_bytes
 from agent_auth.approvals.devices import Device
 from agent_auth.approvals.models import SealedText
 from agent_auth.admin_api.models import AdminCall, AdminResult, SignedAdminCall, SignedAdminResult, signable
+
+_NONCE_LOCK = threading.Lock()
 
 MAX_SKEW_S = 120
 MAX_WINDOW_S = 300
@@ -226,17 +230,35 @@ class AdminAPI:
         return session
 
     def _use_nonce(self, call_id: str, keep_until: int) -> None:
-        now = int(self.clock())
-        try:
-            seen = json.loads(self._seen_path.read_text())
-        except (FileNotFoundError, ValueError):
-            seen = {}
-        seen = {k: v for k, v in seen.items() if isinstance(v, int) and v > now}
-        if call_id in seen:
-            raise AdminError("replay", "this call was already used")
-        seen[call_id] = keep_until
-        self._seen_path.write_text(json.dumps(seen))
-        self._seen_path.chmod(0o600)
+        # Admission must be one step: two copies of a call arriving together
+        # (the loopback route and the relay consumer run in worker threads,
+        # and the CLI is another process) must not both pass. A thread lock
+        # covers this process, an flock on the file every process.
+        import fcntl
+
+        with _NONCE_LOCK:
+            fd = os.open(self._seen_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                with os.fdopen(os.dup(fd), "r") as f:
+                    raw = f.read()
+                try:
+                    seen = json.loads(raw) if raw else {}
+                except ValueError:
+                    seen = {}
+                now = int(self.clock())
+                seen = {k: v for k, v in seen.items() if isinstance(v, int) and v > now}
+                if call_id in seen:
+                    raise AdminError("replay", "this call was already used")
+                seen[call_id] = keep_until
+                data = json.dumps(seen).encode()
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.ftruncate(fd, 0)
+                os.write(fd, data)
+                os.fsync(fd)
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)  # releases the flock
 
     # -- answer ----------------------------------------------------------
 

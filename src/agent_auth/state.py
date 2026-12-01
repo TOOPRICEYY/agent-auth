@@ -150,6 +150,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         audit=audit,
         may_approve=policy.may_approve,
         on_never=agent_fills.block,
+        locked=lockout.locked,
     )
     handovers = Handovers(
         broker_id=broker_id,
@@ -159,6 +160,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         audit=audit,
         may_approve=policy.may_approve,
         on_never=agent_fills.block,
+        locked=lockout.locked,
     )
     return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout)
 
