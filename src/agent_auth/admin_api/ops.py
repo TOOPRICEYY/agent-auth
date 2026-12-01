@@ -98,8 +98,11 @@ def status_get(broker, args: dict, ctx: Ctx) -> dict:
         isolation = "separate-user" if separate.load() is not None else "same-user"
     except Exception:
         isolation = "same-user"
+    import socket
+
     return {
         "broker_id": broker.broker_id,
+        "computer": socket.gethostname().removesuffix(".local"),
         "version": version,
         "isolation": isolation,
         "transport_key": ctx.api.transport_key,
