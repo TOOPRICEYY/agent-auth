@@ -75,14 +75,21 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
     devices = DeviceRegistry(home / "devices.json")
     audit = AuditLog(home / "audit.jsonl")
     policy = PolicyEngine.load(home / "policy.toml")
-    vault = vault or LocalVault(home / "vault.json", devices)
+    vault = vault or LocalVault(home / "vault.json", devices, policy.may_approve)
 
     channels: list[ApprovalChannel] = []
     relay = load_relay_config(home)
     if relay:
         channels.append(RelayChannel(relay["base_url"], relay["mailbox_id"], relay["broker_token"]))
 
-    approvals = ApprovalService(broker_id=broker_id, key=key, devices=devices, channels=channels, audit=audit)
+    approvals = ApprovalService(
+        broker_id=broker_id,
+        key=key,
+        devices=devices,
+        channels=channels,
+        audit=audit,
+        may_approve=policy.may_approve,
+    )
     orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit)
     return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator)
 

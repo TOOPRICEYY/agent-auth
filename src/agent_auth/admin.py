@@ -14,8 +14,9 @@ import httpx
 
 from agent_auth import ensure_home, pairing, state
 from agent_auth.approvals import signing
-from agent_auth.approvals.devices import DeviceRegistry
+from agent_auth.approvals.devices import KINDS, DeviceRegistry
 from agent_auth.audit.log import AuditLog
+from agent_auth.machine import machine_id
 
 
 def _print_qr(text: str) -> None:
@@ -50,6 +51,7 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
             broker_id=broker_id,
             broker_pub=signing.public_key_b64u(key),
             secret=pairing.new_secret(),
+            broker_machine=machine_id(),
         )
         uri = offer.to_uri()
         print("Scan this with the agent-auth app (Pair a computer):\n")
@@ -70,16 +72,34 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
                 name=msg["name"],
                 public_key=msg["public_key"],
                 enc_public_key=msg["enc_public_key"],
+                kind=msg.get("kind", "phone"),
+                machine_id=msg.get("machine_id", ""),
                 given=msg["proof"],
             )
+            if ok and msg.get("kind", "phone") not in KINDS:
+                ok = False
             if not ok:
                 print("Rejected a pairing attempt that did not come from the device that scanned this code.")
                 continue
-            DeviceRegistry(home / "devices.json").add(
-                msg["device_id"], msg["name"], msg["public_key"], msg["enc_public_key"]
+            device = DeviceRegistry(home / "devices.json").add(
+                msg["device_id"],
+                msg["name"],
+                msg["public_key"],
+                msg["enc_public_key"],
+                msg.get("kind", "phone"),
+                msg.get("machine_id", ""),
             )
-            AuditLog(home / "audit.jsonl").append("device.paired", device=msg["device_id"], name=msg["name"])
-            print(f"Paired with {msg['name']} ({msg['device_id']}). Restart the daemon to pick it up.")
+            local = bool(device.machine_id) and device.machine_id == machine_id()
+            AuditLog(home / "audit.jsonl").append(
+                "device.paired", device=device.device_id, name=device.name, kind=device.kind, same_machine=local
+            )
+            print(f"Paired with {device.name} ({device.device_id}, {device.kind}). Restart the daemon to pick it up.")
+            if local:
+                print(
+                    "This approver runs on this same computer. It can approve for your other computers.\n"
+                    "For logins requested here it is not accepted unless policy.toml sets same_machine = true\n"
+                    "for the site; a separate device is required by default."
+                )
             return 0
     print("Timed out. Run `agent-auth pair` again for a fresh code.")
     return 1
@@ -99,7 +119,8 @@ def devices(remove: str | None = None) -> int:
     if not rows:
         print("No paired devices. Run `agent-auth pair --relay <url>`.")
     for d in rows:
-        print(f"{d.device_id}\t{d.name}\tpaired {time.strftime('%Y-%m-%d', time.localtime(d.paired_at))}")
+        where = " (this computer)" if d.machine_id and d.machine_id == machine_id() else ""
+        print(f"{d.device_id}\t{d.kind}{where}\t{d.name}\tpaired {time.strftime('%Y-%m-%d', time.localtime(d.paired_at))}")
     return 0
 
 
@@ -118,7 +139,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
     if new is None or not new.enc_public_key:
         print(f"{new_id} is not a paired phone. Pair it first with `agent-auth pair`.")
         return 1
-    vault = LocalVault(home / "vault.json", registry)
+    vault = LocalVault(home / "vault.json", registry, _policy(home).may_approve)
     holders = [d for d in registry.list() if d.device_id != new_id and (via is None or d.device_id == via)]
     holder, items = None, []
     for candidate in holders:  # the phone that can hand over the most
@@ -189,7 +210,13 @@ def audit(verify: bool = False, n: int = 20) -> int:
 def _vault(home):
     from agent_auth.vault.local import LocalVault
 
-    return LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"))
+    return LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"), _policy(home).may_approve)
+
+
+def _policy(home):
+    from agent_auth.policy.engine import PolicyEngine
+
+    return PolicyEngine.load(home / "policy.toml")
 
 
 def _sync(home) -> None:

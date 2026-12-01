@@ -1,3 +1,4 @@
+import type { PairingDevice } from "@/pairing/offer";
 import type { PendingEnvelope, SignedDecision, SignedTransferDecision } from "@/protocol/types";
 
 /** The phone's side of the relay API (services/relay/README.md). */
@@ -18,13 +19,7 @@ export class RelayClient {
     return response;
   }
 
-  async sendPairing(message: {
-    device_id: string;
-    name: string;
-    public_key: string;
-    enc_public_key: string;
-    proof: string;
-  }): Promise<void> {
+  async sendPairing(message: PairingDevice & { proof: string }): Promise<void> {
     await this.call("POST", "/pairing", message);
   }
 
