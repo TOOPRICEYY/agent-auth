@@ -1,0 +1,364 @@
+# agent-auth user guide
+
+How to set up and run agent-auth. For why it is built this way, read
+[ARCHITECTURE.md](ARCHITECTURE.md); for what it protects against, read
+[THREAT_MODEL.md](THREAT_MODEL.md).
+
+- [The pieces you run](#the-pieces-you-run)
+- [Install the command line](#install-the-command-line)
+- [Run a relay](#run-a-relay)
+- [Get the phone app](#get-the-phone-app)
+- [Pair a phone](#pair-a-phone)
+- [Restarting the daemon](#restarting-the-daemon)
+- [Store logins](#store-logins)
+- [Give the agent its own passkey](#give-the-agent-its-own-passkey)
+- [What a login looks like](#what-a-login-looks-like)
+- [Set per-site policy](#set-per-site-policy)
+- [Sync the vault between computers](#sync-the-vault-between-computers)
+- [Add a second phone](#add-a-second-phone)
+- [Remove or replace a phone](#remove-or-replace-a-phone)
+- [Attaching a browser you started](#attaching-a-browser-you-started)
+- [The audit log](#the-audit-log)
+- [Troubleshooting](#troubleshooting)
+
+## The pieces you run
+
+| Piece | Where | Needed for |
+|---|---|---|
+| MCP server + broker daemon | The computer the agent runs on | Everything. The MCP server starts the daemon on `127.0.0.1:19876` |
+| Relay | Anywhere both the computer and phone can reach | Phone approvals |
+| Phone app | Your phone | Phone approvals; it holds the keys that open the vault |
+| Sync listener | Each computer that shares a vault, on its tailnet address | Vault sync only. Started automatically once linked |
+
+Without a relay and a phone you still get named browser sessions that you sign
+in to by hand (`sign_in` / `complete_sign_in`). Stored passwords, TOTP and
+passkeys need the phone, because only the phone can unlock them.
+
+## Install the command line
+
+Installing the MCP server (see the [README](../README.md#install)) does not
+put `agent-auth` on your `PATH`. Every setup step below is a command you run
+yourself, so install it:
+
+```bash
+uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
+```
+
+The `qr` extra draws the pairing QR code in the terminal. Without it, pairing
+prints a link instead.
+
+The command line and the MCP server share state in `~/.agent-auth`. Keep them
+on the same version: `uv tool upgrade agent-auth` after the MCP server
+updates, or pin both to the same commit.
+
+## Run a relay
+
+The relay is a mailbox. The phone cannot be dialled directly, so the broker
+leaves signed requests there and the relay asks Apple or Google (through
+Expo) to wake the phone. It holds no key that can approve anything. It can
+read request metadata (which site, which account label, the agent's reason),
+so host it yourself.
+
+```bash
+uv tool install 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay'
+openssl rand -hex 24 > ~/.agent-auth-relay-token && chmod 600 ~/.agent-auth-relay-token   # keep this: pairing needs it
+RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(cat ~/.agent-auth-relay-token) agent-auth-relay
+```
+
+If the relay runs on another machine, copy the token file to each computer
+you pair from. Or build the container: `docker build -t agent-auth-relay services/relay`.
+
+Where to put it, best first:
+
+1. **On your tailnet.** Bind to the machine's Tailscale address. Nothing is
+   exposed to the internet, and WireGuard encrypts the traffic, so plain HTTP
+   is acceptable. The phone must be on the tailnet too.
+2. **A small server behind TLS.** Terminate HTTPS in front of it, and always
+   set `RELAY_ADMIN_TOKEN`, otherwise anyone can create mailboxes on it.
+
+Never expose it over plain HTTP on the public internet. Approvals would still
+be unforgeable, but the request metadata and bearer tokens would be readable
+in transit.
+
+The relay keeps everything in memory. Restarting it drops pending requests
+(they time out on the broker) and **mailboxes, which means pairing again**.
+Because `agent-auth pair` reuses the mailbox saved in `~/.agent-auth/relay.json`
+when the relay URL is unchanged, delete that file first, then pair and restart
+the daemon:
+
+```bash
+rm ~/.agent-auth/relay.json
+agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
+```
+
+Your vault and paired devices are untouched.
+Settings: [services/relay/README.md](../services/relay/README.md).
+
+## Get the phone app
+
+The app is in `apps/mobile` (Expo / React Native, iOS and Android). An iOS
+build is in internal TestFlight testing; there is no public App Store or
+TestFlight link yet. Until there is, build it yourself as an Expo development
+build; see [apps/mobile/README.md](../apps/mobile/README.md).
+
+Push notifications need an EAS project id in `app.json`. Without one the
+phone is not woken, and you open the app to see pending requests. Push today
+goes to the most recently paired phone only.
+
+A Mac can also approve, as a second approver beside the phone. The menu-bar
+app is in `apps/mac`; it keeps its keys in the Secure Enclave and asks for
+Touch ID on every decision. It has not yet been proven on real hardware, so
+run its self-test first, and keep the phone as your main approver. By default
+it is not accepted for logins requested on the same Mac (see
+[CONFIGURATION.md](CONFIGURATION.md#policytoml)). Setup:
+[apps/mac/README.md](../apps/mac/README.md).
+
+## Pair a phone
+
+```bash
+agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
+```
+
+Leave out `--relay-token` if your relay has no admin token. A QR code appears.
+In the app, choose Pair a computer and scan it. The terminal confirms:
+
+```
+Paired with <phone name> (<device id>, phone). Restart the daemon to pick it up.
+```
+
+Why the QR code: the relay sits between the phone and the computer and could
+substitute its own key. The QR code carries a one-time secret that never
+crosses the network; the phone proves it saw your screen by sending its public
+keys with an HMAC under that secret. A pairing attempt without that proof is
+rejected.
+
+The QR code contains a secret. Do not screenshot or share it.
+
+`agent-auth devices` lists paired approvers.
+
+## Restarting the daemon
+
+The daemon reads its relay configuration once, so restart it after pairing
+and after editing `policy.toml`. There is no stop command yet:
+
+```bash
+pkill -f 'agent.auth serve'
+```
+
+Then either restart the MCP server from your client (in Claude Code, `/mcp`
+and reconnect; it starts the daemon again), or run `agent-auth serve` in a
+terminal to keep it in the foreground and watch its log. `agent-auth status`
+shows whether it is up.
+
+## Store logins
+
+```bash
+agent-auth vault add https://github.com/login --label work           # username + password
+agent-auth vault add https://github.com/login --label work --totp    # also the authenticator seed
+agent-auth vault add https://github.com/login --label work --totp-only
+agent-auth vault list
+agent-auth vault remove https://github.com --label work               # or --kind password|totp|passkey
+```
+
+- The URL is reduced to its origin (`https://github.com`). The secret will
+  only ever be typed into a page on that exact origin.
+- Secrets are read from a hidden keyboard prompt. The command refuses to run
+  without a terminal, and secrets are never accepted as arguments, so they do
+  not end up in shell history or in an agent's tool call.
+- Only HTTPS origins (and `http://localhost`) are accepted.
+- `--label` names the account. It is what the phone shows, and how the agent
+  picks between several accounts on one site (`list_accounts`, then
+  `login(..., account="work")`).
+- Pair first: each secret is sealed to the paired approvers when it is added.
+  An approver that the site's policy does not accept (for example a Mac
+  approver where `approvers = ["phone"]`) does not get a copy.
+
+**About TOTP.** Storing the authenticator seed means the broker can produce
+codes. That is still a second factor in practice only because each use needs
+your phone's approval. If you would rather keep the seed only in your own
+authenticator app, do not use `--totp`; the login stops at the code prompt and
+hands the window to you.
+
+## Give the agent its own passkey
+
+Your own passkeys cannot be used remotely; that is the point of them. Most
+sites let one account register several passkeys, so the agent gets its own:
+
+```bash
+agent-auth passkey add https://github.com/settings/security --label work
+```
+
+1. A window opens on that page in the `default` session's profile (choose
+   another with `--session`). Sign in there first if needed.
+2. Press the site's "add a passkey" button. For this one page, Chrome's
+   built-in virtual authenticator answers instead of Touch ID or a security
+   key.
+3. The new private key is sealed to your approvers and stored in the vault.
+   Using it later needs an approval like any other secret.
+
+To revoke the agent, delete that passkey in the site's security settings. It
+is a software key: whoever can decrypt the vault item can use it, which is the
+same exposure as a stored password and needs the same approval.
+
+If a site's sign-in button is not recognised, add a `passkey_button` recipe
+for it in [policy](CONFIGURATION.md#policytoml).
+
+## What a login looks like
+
+The agent calls `login(name, url, account?, reason)`. The broker opens the page
+in the session's own profile, visibly, and loops up to six steps: detect the
+challenge, check policy, get approval once, perform.
+
+On the phone you see the site's origin, the account label, the methods it will
+use, which computer asked, and the agent's reason, marked as unverified
+because the agent wrote it. Approve needs a biometric. There is no Approve
+button on the notification. For SMS or email codes, the request has a code
+field; type the code the site sent you.
+
+What the agent gets back:
+
+| Status | Meaning |
+|---|---|
+| `signed_in` | Done. The agent continues with `browse` |
+| `needs_human` | Something it cannot or may not automate: CAPTCHA, a federated hop to another origin, an unknown page, nothing stored. Finish in the open window, then the agent calls `complete_sign_in` |
+| `needs_choice` | Several accounts for that site; the agent should ask which |
+| `denied` | You said no, the request expired, or the site is in its 10-minute cooldown after a Deny |
+| `failed` | Origin mismatch, the vault could not be unlocked, or the login did not finish |
+
+If the site allows timed grants and you chose "approve for a while", later
+logins to that site and account go through without asking until it runs out.
+`agent-auth grants` lists what is approved ahead of time;
+`agent-auth grants --revoke` ends all of it now. Removing an approver ends the
+grants it gave.
+
+Limits that protect you from being worn down: requests expire after 2
+minutes, at most 3 can be pending, and a Deny locks that site and account out
+for 10 minutes.
+
+## Set per-site policy
+
+Policy is a file you edit, `~/.agent-auth/policy.toml`. No MCP tool can
+change it. Common uses:
+
+```toml
+[site."https://mybank.example"]
+methods = ["human"]        # never automate; always hand me the window
+
+[site."https://github.com"]
+approval = "grant"         # let me approve "for an hour" from the phone
+max_grant_ttl = "1h"
+
+[site."https://payroll.example"]
+approvers = ["phone"]      # a Mac approver is never accepted here
+```
+
+Full reference, including the separate-device rule and `same_machine`:
+[CONFIGURATION.md](CONFIGURATION.md#policytoml). Restart the daemon after
+editing. A misspelt key is an error, not a silently ignored rule.
+
+## Sync the vault between computers
+
+Needs [Tailscale](https://tailscale.com) on each computer. Pair your phone
+with each computer first; trust in the phone's key comes from scanning that
+computer's QR code, not from another computer vouching for it.
+
+```bash
+agent-auth sync invite     # computer A: prints a one-time code, valid 10 minutes
+agent-auth sync join       # computer B: paste the code at the prompt
+agent-auth sync now        # any time
+agent-auth sync peers      # list linked computers
+agent-auth sync remove <node-id>
+```
+
+Sync also runs after each `vault add` or `remove` and every 5 minutes while
+the listener runs. The listener binds only to the tailnet address (port
+19877) and refuses addresses outside the tailnet. Only ciphertext moves.
+
+Treat the invite code like a password until it is used. A linked computer can
+add or delete vault entries (it cannot read them), so unlink any computer you
+stop trusting.
+
+## Add a second phone
+
+New items are sealed to every paired phone, but items stored before the second
+phone was paired are sealed only to the first. To share them:
+
+```bash
+agent-auth pair --relay http://<relay-host>:8787    # scan with the new phone
+agent-auth devices                                  # note the new phone's id
+agent-auth devices --grant <new-phone-id>           # choose the old phone with --via <id>
+```
+
+Then open the app on the old phone and scan the code shown on the new phone
+(Settings, This phone's code). The old phone re-seals each item key to the
+key it scanned. If that does not match the key the computer named, the old
+phone stops. No private key leaves either phone, and the computer never sees
+an item key.
+
+## Remove or replace a phone
+
+```bash
+agent-auth devices --remove <device-id>
+```
+
+This stops that phone's approvals being accepted and ends any timed grants it
+gave. It does not take back what
+the phone could already unlock: if a phone is lost or stolen, change the
+passwords and reset the TOTP seeds of the accounts in the vault.
+
+If you lose your only phone, the vault cannot be read by anyone, including
+you. Pair a new phone, `vault remove` the old entries and add them again.
+
+## Attaching a browser you started
+
+By default each session runs in its own profile under
+`~/.agent-auth/profiles/<name>`, launched by the daemon. To have the agent
+drive a browser you started yourself:
+
+```bash
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9222 --user-data-dir="$HOME/.agent-auth/attached-chrome"
+AGENT_AUTH_CDP=http://127.0.0.1:9222 agent-auth serve
+```
+
+- Use a `--user-data-dir` that is not your normal profile. Current Chrome
+  refuses remote debugging on its default profile, and pointing automation at
+  your real profile is what upstream did and this project removed.
+- In this mode **every named session shares that one browser and its
+  cookies**, and `revoke` does not delete anything. Session separation only
+  exists in the default mode.
+- While remote debugging is on, any local process that can reach port 9222
+  can control that browser. Close it when you are done.
+
+To choose the browser for the default mode instead:
+`AGENT_AUTH_CHANNEL=chrome|msedge|chromium`.
+
+## The audit log
+
+```bash
+agent-auth audit            # last 20 entries
+agent-auth audit -n 100
+agent-auth audit --verify   # check the hash chain
+```
+
+Every approval, denial, login outcome and vault change is appended to
+`~/.agent-auth/audit.jsonl`, without secrets. Each entry includes the hash of
+the one before, so editing or removing an entry in the middle is detected.
+Truncating the end is detected only against a count you noted earlier, and
+anything that can rewrite the whole file as you can rewrite the chain; treat
+it as a record, not as tamper-proof.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Tool calls fail with "daemon down" or connection errors | `agent-auth status`; the log is `~/.agent-auth/daemon.log` |
+| `missing or wrong daemon token` | The caller is not running as your OS user, or is using a different `AGENT_AUTH_HOME` than the daemon |
+| Phone gets nothing | Restart the daemon after pairing. Relay restarted? Then pair again. No EAS project id? Open the app by hand |
+| `login` returns `needs_human` on a normal login page | Detection did not recognise it. Finish by hand; open an issue with the site's origin |
+| `failed: origin mismatch` | The page redirected somewhere other than the stored origin. This is the protection working; check the URL you stored |
+| Sync says Tailscale is not installed or not up | `tailscale ip -4` must print an address. Log: `~/.agent-auth/sync.log` |
+| First start is slow | It may be installing uv, Python packages or Chromium. Later starts are fast |
+
+Start over completely: stop the daemon and delete `~/.agent-auth`. That
+deletes the vault, pairings, sessions and policy.

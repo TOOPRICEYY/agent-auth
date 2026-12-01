@@ -1,0 +1,266 @@
+# Threat model
+
+This document says what agent-auth protects, against whom, and where it stops.
+It is meant to be read before you trust agent-auth with a credential, and kept
+true as the code changes: a pull request that changes any statement below must
+update this file (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+
+The design itself is explained in [ARCHITECTURE.md](ARCHITECTURE.md). This file
+does not repeat the reasons; it lists the consequences.
+
+## The guarantee
+
+> A stored secret is used only if (a) the page is the exact origin the secret
+> belongs to, and (b) a paired approver has signed a decision naming that
+> exact request. The agent gets the signed-in session and never the secret.
+
+The rest of this document is about the conditions under which that sentence
+holds, and what an attacker can do without breaking it.
+
+## What is being protected
+
+| Asset | Where it lives |
+|---|---|
+| Passwords, TOTP seeds, the agent's passkey private keys | `vault.json`, encrypted per item; each item key sealed to your approvers' public keys |
+| Approval authority | The approver's private signing key, on the phone |
+| Vault unlock authority | The approver's private encryption key, on the phone |
+| Signed-in sessions | Browser profiles under `~/.agent-auth/profiles/` |
+| Integrity of policy, paired devices, the vault | Files under `~/.agent-auth/` |
+| Which sites you use | Vault labels, the audit log, and approval requests passing through the relay |
+
+## Assumptions
+
+- Your phone, its OS and the approval app are not compromised, and only you
+  can pass its biometric.
+- You read the approval screen before approving.
+- The broker code you run is the code in this repository at the version you
+  installed (see [Supply chain](#supply-chain)).
+- The OS keeps other users out of `~/.agent-auth` (mode `0700`).
+- TLS and the browser's origin model work.
+
+## Isolation levels
+
+How much the guarantee is worth depends mostly on one question: **can the agent
+run arbitrary code as your OS user?**
+
+| Level | Setup | Summary |
+|---|---|---|
+| 0 | Agent has MCP tools and no shell (or a shell in a sandbox that cannot see your home directory) | The guarantee holds. The agent can act inside sessions, and can ask for logins you then approve or deny |
+| 1 | Agent has a shell as your OS user. **This is the default for Claude Code and most coding agents** | The agent cannot silently read the vault. Everything else on your account is within its reach, including what happens to a secret after you approve its use. Details below |
+| 2 | Daemon, vault and browser profiles run as a separate OS user; the agent reaches the daemon only through the local API with a token that carries no administration | Back to level 0. Installed with `scripts/install-separate-user.sh`; see [SEPARATE_USER.md](SEPARATE_USER.md). Verified on Linux, not yet on macOS |
+
+If you want the strongest result available today, run the agent at level 0:
+an MCP client without a shell tool, or a coding agent confined to a container
+or VM that does not mount your home directory, talking to a broker outside it.
+
+## Adversaries
+
+### A prompt-injected agent with MCP tools only (level 0)
+
+Assume the model can be talked into anything by a web page, an email or a
+file.
+
+It **can**:
+
+- Call `login` for any site and account in your vault, with a misleading
+  `reason`. The phone labels the reason as unverified and shows the origin
+  and account from the signed request, which the agent does not control.
+- Spam requests. At most 3 are pending, each expires in 2 minutes, and a Deny
+  locks that site and account out for 10 minutes.
+- Do anything a signed-in session allows, once a login succeeds or a session
+  already exists. Approval covers the login, not the actions after it.
+- Ride a timed grant: while one is live for a site, any login to it goes
+  through without asking. `agent-auth grants` lists live grants and
+  `agent-auth grants --revoke` ends them.
+- Read whatever pages it browses, and be steered by them.
+
+It **cannot**:
+
+- Obtain a password, TOTP seed, passkey key or one-time code. No tool returns
+  one.
+- Choose where a secret is typed. The broker types only into the exact origin
+  the secret was stored for, and checks again at the moment of typing.
+- Pair a device, store or remove a secret, or change policy. Those are CLI
+  commands, and `vault add` refuses to run without a terminal.
+
+### An agent with a shell as your OS user (level 1)
+
+This agent can read and write every file you can, run any program, and watch
+anything a same-user process can watch. agent-auth was designed so that this
+agent still cannot **silently** decrypt the vault: the item keys are sealed to
+your phone, and no file on the computer opens them. That is the main thing
+level 1 keeps.
+
+What such an agent **can** do, concretely:
+
+1. **Take sessions that are already signed in.** It can read the session
+   profiles' cookie stores, or call the daemon API with the token from
+   `~/.agent-auth/daemon.token`. Treat every signed-in session as available
+   to it.
+2. **Get a secret released by an approval you give.** With
+   `broker_key.pem`, `relay.json` and `vault.json` it can build a correctly
+   signed approval request for, say, `https://github.com` as `work`, with a
+   one-time reply key of its own. The phone shows exactly that, truthfully.
+   If you approve it, the reply is sealed to the attacker's key and it reads
+   the password. Modifying the broker's installed code achieves the same
+   thing more simply. **At level 1, approving a login means trusting
+   whatever is running as you with that secret.** Approve only logins you
+   were expecting, for work you asked the agent to do.
+3. **Add itself as an approver.** It can write a key of its own into
+   `devices.json`. That key cannot open anything already in the vault, but
+   secrets you add afterwards are sealed to every paired approver, including
+   that one. Run `agent-auth devices` and check the list before `vault add`.
+4. **Loosen policy.** It can edit `policy.toml`: switch a site to timed
+   grants of up to 8 hours, re-enable methods you disabled, or set
+   `same_machine = true`.
+5. **Capture secrets as you type them.** It can replace the `agent-auth`
+   command on your `PATH` and record what you enter at the `vault add`
+   prompt.
+6. **Read the daemon's memory during an approved login or a live grant.** On
+   Linux the daemon makes itself non-dumpable, which blocks same-user
+   debuggers and `/proc/<pid>/mem`. On macOS and Windows there is no
+   equivalent yet.
+7. **Delete or rewrite state.** It can delete vault entries, pairings and
+   sessions, and rewrite the audit log wholesale (the hash chain detects
+   edits in the middle, not a full rewrite).
+
+None of these needs a bug. They follow from running as the same user. The fix
+is level 2, or level 0.
+
+### Other local users and local web pages
+
+- Other OS users cannot read `~/.agent-auth` (mode `0700`, files `0600`).
+- The daemon listens on `127.0.0.1` only. Every request needs the bearer token
+  from `daemon.token`, which only you can read.
+- Requests whose `Host` header is not `127.0.0.1` or `localhost` are refused.
+  This stops DNS rebinding, where a web page re-points its own domain at
+  127.0.0.1 so your browser will talk to local services for it.
+- In `AGENT_AUTH_CDP` mode, the browser you started exposes its remote
+  debugging port to every local process. Anything that can reach that port
+  controls that browser and its sessions.
+
+### A malicious or look-alike website
+
+- Secrets are pinned to an origin: scheme, host and port. `github.com.evil.example`,
+  `http://github.com` and `https://github.com:8443` are all different from
+  `https://github.com`. Hostnames are converted to punycode, so look-alike
+  Unicode hosts do not match.
+- Secrets are typed only into HTTPS origins (or `localhost`).
+- A login that moves to another origin, legitimately (a Google or Okta hop) or
+  not, is handed to you rather than followed.
+- Passkeys are presented through Chrome's own WebAuthn implementation, which
+  binds the signature to the real origin.
+- A site can still put hostile text in front of the agent through `browse`.
+  See prompt injection above.
+
+### The relay, the network and the push provider
+
+The relay is a mailbox. Assume whoever runs it is curious and may be hostile.
+
+It **can** read request metadata: origin, account label, methods, the agent's
+reason, the computer's broker id, and whether you approved. It can drop or
+delay messages, so it can deny service. If it runs without
+`RELAY_ADMIN_TOKEN`, anyone who can reach it can create mailboxes.
+
+It **cannot** forge or alter an approval (decisions are signed by the phone
+and bind the request by hash), replay one (single use, 2-minute expiry), read
+released vault keys or one-time codes (sealed to a key made for that one
+request), or substitute its own key during pairing (the phone proves with an
+HMAC that it saw the QR code on your screen).
+
+Hiding metadata from the relay is designed for but not built. Until then,
+self-host it, ideally on a tailnet.
+
+Push notifications carry only a request id. Apple, Google and Expo learn that
+an approval was requested and when, not where.
+
+### Someone with your phone
+
+The app's two private keys are software P-256 keys stored in the platform
+keychain or keystore, marked this-device-only and readable only after a
+biometric or passcode check. They are not yet generated inside the Secure
+Enclave or StrongBox, so a compromise of the phone OS could extract them.
+Hardware-backed keys are planned.
+
+If a phone is lost: `agent-auth devices --remove <id>` stops its approvals
+being accepted, but it does not take back what that phone can decrypt. Change
+the passwords and reset the TOTP seeds stored in the vault.
+
+### Someone with your computer's disk, or a backup
+
+- The vault is unreadable without an approver.
+- Session profiles contain live cookies. Assume anyone with the disk can use
+  them. Use full-disk encryption, and `revoke` sessions you no longer need.
+- `broker_key.pem`, `relay.json` and `daemon.token` are plaintext. With them,
+  someone can send approval requests to your phone that look like your
+  computer's (see level 1, item 2). Moving the broker key into the OS keystore
+  is planned.
+
+### A linked sync peer
+
+Sync moves only ciphertext, over Tailscale, between computers you linked with
+a one-time code, and every message is signed with a per-machine sync key. A
+tailnet node that was never linked is ignored.
+
+A linked computer that turns hostile **cannot read** the vault, but **can**
+delete entries everywhere or plant entries of its own. A planted entry cannot
+expose your secrets; it could make the agent sign in to an account the
+attacker controls. Unlink computers you stop trusting with
+`agent-auth sync remove`.
+
+### Supply chain
+
+The install commands in the README fetch the latest default branch of this
+repository, and the `npx` shim installs uv with `curl … | sh` when uv is
+missing. Whoever can push to the repository, or tamper with those downloads,
+decides what your broker runs, and a tampered broker gets every secret you
+later approve. Pin a reviewed commit with `uvx --from
+git+https://github.com/TOOPRICEYY/agent-auth@<commit-sha>`, and install uv
+yourself.
+
+## What approval does not cover
+
+- **Actions after login.** Once signed in, the agent can do anything the
+  session can. Gating individual actions (confirm before "send", "pay",
+  "delete") is not implemented.
+- **Sessions that already exist.** Reusing a signed-in profile needs no
+  approval, by design: no stored secret is used.
+- **The site's own second factor.** If a site pushes to its own authenticator
+  app (Duo, Microsoft), you approve that prompt yourself; agent-auth does not
+  automate it.
+- **Stored TOTP seeds.** Holding the seed is holding the factor. It stays a
+  second factor only because each use needs your approval. For accounts where
+  that is not enough, do not store the seed.
+- **Stored passkeys.** The agent's passkey is a software key. It needs the
+  same approval as a password, but it is not bound to hardware.
+
+## Recommended configuration for high-value use
+
+1. Run the agent without a shell, or in a container or VM that cannot see
+   `~/.agent-auth`, the session profiles or the broker's code (level 0).
+2. Host the relay on your tailnet, with `RELAY_ADMIN_TOKEN` set.
+3. Keep `approval = "always"` (the default). Use timed grants only for
+   low-value sites.
+4. Set `methods = ["human"]` for email, banking, identity providers and
+   anything that can reset other accounts.
+5. Set `approvers = ["phone"]` for sites that matter, and leave
+   `same_machine` off.
+6. Do not store TOTP seeds for accounts whose second factor you rely on.
+7. Pin the version you run to a commit you reviewed.
+8. Check `agent-auth devices` before every `vault add`, and run
+   `agent-auth audit --verify` from time to time.
+9. Use full-disk encryption, and `revoke` sessions you no longer need.
+10. Deny anything you did not expect. A Deny costs nothing and blocks retries
+    for 10 minutes.
+
+## Known gaps, tracked
+
+| Gap | Effect | Plan |
+|---|---|---|
+| No separate-OS-user packaging | Level 1 is the realistic default | Level 2 packaging: system service plus a socket |
+| Broker signing key in a plaintext file | Same-user code can sign requests | OS keystore |
+| Phone keys not hardware-backed | Phone OS compromise exposes them | Secure Enclave / StrongBox |
+| Relay sees request metadata | Operator learns which sites you use | Encrypt envelopes under a key agreed at pairing |
+| No memory hardening on macOS or Windows | Same-user debugger can read the daemon during a login | `PT_DENY_ATTACH`, hardened runtime |
+| Vault file is not signed | Same-user or linked-peer writes can delete or plant entries | Signed vault entries |
+| No post-login action gating | Approval does not limit what a session is used for | Separate feature |
