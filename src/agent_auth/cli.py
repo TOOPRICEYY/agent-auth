@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("serve", help="run the daemon in the foreground")
     sub.add_parser("status", help="start the daemon if needed, then show its health")
     pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
-    pair.add_argument("--relay", required=True, help="URL of your agent-auth relay")
+    pair.add_argument("--relay", default=None, help="URL of a relay elsewhere (default: the relay installed on this computer)")
     pair.add_argument("--relay-token", default=None, help="relay admin token, if the relay requires one")
     dev = sub.add_parser("devices", help="list or remove paired phones")
     dev.add_argument("--remove", metavar="DEVICE_ID", default=None)
@@ -71,11 +71,36 @@ def main(argv: list[str] | None = None) -> None:
     srm.add_argument("node_id")
     ssub.add_parser("serve", help="run the sync listener in the foreground")
 
+    relay = sub.add_parser("relay", help="the relay on this computer: install it as a service, or check it")
+    relay_sub = relay.add_subparsers(dest="relay_cmd", required=True)
+    relay_install = relay_sub.add_parser("install", help="run the relay at login, with HTTPS through Tailscale")
+    relay_install.add_argument("--url", default=None, help="your own HTTPS address for it, instead of Tailscale")
+    relay_install.add_argument("--port", type=int, default=8787)
+    relay_install.add_argument("--https-port", type=int, default=8443)
+    relay_install.add_argument("--push", default="expo", choices=["expo", "ntfy", "none"])
+    relay_sub.add_parser("status", help="is it running, and reachable only the way it should be")
+    relay_sub.add_parser("uninstall", help="stop it and remove the service (keeps mailboxes and token)")
     sub.add_parser("doctor", help="show which isolation level this installation gives, and what weakens it")
 
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
 
+    if cmd == "relay":
+        from agent_auth import ensure_home, relay_service, separate
+
+        installed = separate.load()
+        if args.relay_cmd == "status":
+            # In separate-user mode the configuration is public and the checks
+            # are all things any user can try; no need for the broker's files.
+            home = ensure_home() if installed is None or installed.is_service_process() else None
+            sys.exit(relay_service.status(home or separate.CONFIG_DIR))
+        if args.relay_cmd == "install":
+            sys.exit(
+                relay_service.install_user(
+                    ensure_home(), port=args.port, https_port=args.https_port, url=args.url, push=args.push
+                )
+            )
+        sys.exit(relay_service.uninstall_user(ensure_home()))
     if cmd == "doctor":
         from agent_auth.doctor import run as doctor
 

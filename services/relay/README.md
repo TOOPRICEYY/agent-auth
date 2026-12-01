@@ -11,25 +11,34 @@ relay can see" in docs/ARCHITECTURE.md); it cannot approve a login.
 
 ## Run
 
+On the computer the broker runs on, `agent-auth relay install` (or the
+separate-user installer) sets all of this up as a service; see
+docs/GUIDE.md. By hand:
+
     pip install -e services/relay
-    RELAY_ADMIN_TOKEN=$(openssl rand -hex 24) agent-auth-relay
+    RELAY_ADMIN_TOKEN_FILE=~/.agent-auth-relay-token RELAY_STATE=~/.agent-auth-relay/mailboxes.json agent-auth-relay
+    tailscale serve --bg --https=8443 http://127.0.0.1:8787
 
-or `docker build -t agent-auth-relay services/relay`.
+or `docker build -t agent-auth-relay services/relay`, behind your own TLS.
 
-Put it somewhere the phone and the broker can both reach: a tailnet address is
-the simplest (nothing public), a small VPS behind TLS also works.
+The phone needs HTTPS (iOS and Android refuse plain http from an app), so the
+relay goes on loopback with an HTTPS front on the same machine. It refuses
+any listen address that is neither loopback nor a Tailscale address unless
+`RELAY_PUBLIC=1`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RELAY_HOST` | `127.0.0.1` | Listen address. |
+| `RELAY_HOST` | `127.0.0.1` | Listen address: loopback or a Tailscale address. |
+| `RELAY_PUBLIC` | unset | `1` allows any other address. Only with TLS terminated in front. |
 | `RELAY_PORT` | `8787` | Listen port. |
-| `RELAY_ADMIN_TOKEN` | unset | If set, creating a mailbox needs it as a bearer token. Set it on anything not private. |
+| `RELAY_ADMIN_TOKEN_FILE` | unset | File holding the token that creating a mailbox needs. Preferred. |
+| `RELAY_ADMIN_TOKEN` | unset | The same, in the environment. Without either, anyone who can reach the relay can create mailboxes. |
+| `RELAY_STATE` | unset | File for the mailbox list (tokens hashed). Unset, mailboxes are lost on restart and phones must pair again. |
 | `RELAY_PUSH` | `expo` | `expo`, `ntfy` or `none`. |
 | `NTFY_URL` | `https://ntfy.sh` | ntfy server, when `RELAY_PUSH=ntfy`. |
 
-State is in memory. A restart drops pending requests, which simply time out on
-the broker, and mailboxes, which means pairing again. Persisting mailboxes is
-the first thing to add.
+Requests in flight are in memory only. A restart drops them; they time out on
+the broker, which asks again.
 
 ## API
 

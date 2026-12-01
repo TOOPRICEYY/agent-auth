@@ -30,18 +30,65 @@ def _print_qr(text: str) -> None:
     qr.print_ascii(invert=True)
 
 
-def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pairing.PAIRING_TTL_S) -> int:
+def _reachable_by_a_phone(relay_url: str) -> bool:
+    """Phones only speak HTTPS: iOS and Android both refuse plain http from an app."""
+    return relay_url.startswith("https://")
+
+
+def _mailbox_exists(http: httpx.Client, base: str, config: dict) -> bool:
+    """False when the relay no longer knows our mailbox (it was reinstalled, or lost its state)."""
+    r = http.get(
+        f"{base}/v1/mailboxes/{config['mailbox_id']}/pairing",
+        headers={"Authorization": f"Bearer {config['broker_token']}"},
+    )
+    return r.status_code != 403
+
+
+def pair(
+    relay_url: str | None = None, relay_token: str | None = None, *, timeout_s: int = pairing.PAIRING_TTL_S
+) -> int:
+    from agent_auth import relay_service
+
     home = ensure_home()
     broker_id, key = state.load_identity(home)
+    # The broker's own way to the relay. For the relay on this computer that is
+    # loopback, so its half does not depend on the tailnet being up.
+    local_url = None
+    if relay_url is None:
+        installed = relay_service.load(home)
+        if installed is None:
+            print("No relay is installed on this computer, and none was named.")
+            print("Install one:        agent-auth relay install")
+            print("Or name one:        agent-auth pair --relay https://your-relay [--relay-token ...]")
+            return 1
+        if not installed.url:
+            print("The relay on this computer has no HTTPS address yet, so a phone cannot reach it.")
+            print("Finish its setup (it says what is missing):  agent-auth relay status")
+            return 1
+        try:
+            relay_url, relay_token, local_url = installed.url, installed.token(), installed.local_url
+        except relay_service.RelayProblem as e:
+            print(f"Cannot pair: {e}")
+            return 1
     relay_url = relay_url.rstrip("/")
+    if not _reachable_by_a_phone(relay_url):
+        print(
+            f"Warning: {relay_url} is plain http. The phone app will refuse it (iOS and Android only allow\n"
+            "HTTPS from apps). Put HTTPS in front of the relay; `agent-auth relay install` does that with Tailscale.\n",
+            file=sys.stderr,
+        )
     headers = {"Authorization": f"Bearer {relay_token}"} if relay_token else {}
+    mine = (local_url or relay_url).rstrip("/")
 
     config = state.load_relay_config(home)
     with httpx.Client(timeout=40.0) as http:
-        if not config or config["base_url"] != relay_url:
-            r = http.post(f"{relay_url}/v1/mailboxes", headers=headers)
+        if not config or config["base_url"] != relay_url or not _mailbox_exists(http, mine, config):
+            r = http.post(f"{mine}/v1/mailboxes", headers=headers)
             r.raise_for_status()
-            config = {"base_url": relay_url, **r.json()}
+            config = {"base_url": relay_url, **({"local_url": local_url} if local_url else {}), **r.json()}
+            state.save_relay_config(home, config)
+        elif config.get("local_url") != local_url:
+            config = {**config, **({"local_url": local_url} if local_url else {})}
             state.save_relay_config(home, config)
 
         offer = pairing.PairingOffer(
@@ -61,7 +108,7 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
         deadline = time.time() + timeout_s
         auth = {"Authorization": f"Bearer {config['broker_token']}"}
         while time.time() < deadline:
-            r = http.get(f"{relay_url}/v1/mailboxes/{config['mailbox_id']}/pairing", params={"wait": 25}, headers=auth)
+            r = http.get(f"{mine}/v1/mailboxes/{config['mailbox_id']}/pairing", params={"wait": 25}, headers=auth)
             if r.status_code == 204:
                 continue
             r.raise_for_status()

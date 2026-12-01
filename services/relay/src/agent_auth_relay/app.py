@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import logging
 import os
 import time
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
@@ -44,10 +46,59 @@ class DecisionIn(BaseModel):
     envelope: dict
 
 
+# Tailscale's address ranges. Its WireGuard tunnel encrypts traffic to these
+# and only devices in your tailnet can reach them.
+_TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
+def state_path() -> Path | None:
+    """RELAY_STATE: where the mailbox list is kept. Unset, mailboxes do not survive a restart."""
+    raw = os.environ.get("RELAY_STATE")
+    return Path(raw) if raw else None
+
+
+def load_admin_token() -> str | None:
+    """The token that may create mailboxes.
+
+    RELAY_ADMIN_TOKEN_FILE is preferred to RELAY_ADMIN_TOKEN: a service
+    definition (launchd plist, systemd unit) is readable by every user, and a
+    process's environment by anyone who may inspect the process.
+    """
+    path = os.environ.get("RELAY_ADMIN_TOKEN_FILE")
+    if path:
+        token = Path(path).read_text().strip()
+        if not token:
+            raise SystemExit(f"{path} is empty. Refusing to start with mailbox creation open to anyone.")
+        return token
+    return os.environ.get("RELAY_ADMIN_TOKEN") or None
+
+
+def bind_host() -> str:
+    """The address to listen on. Loopback or a tailnet address, unless you say otherwise in so many words.
+
+    The relay speaks plain HTTP. On loopback (with `tailscale serve` or another
+    HTTPS front on the same machine) or on a tailnet address that is fine. On
+    any other address it would put bearer tokens on the network in the clear,
+    so that takes RELAY_PUBLIC=1: "I have put TLS in front of this myself."
+    """
+    host = os.environ.get("RELAY_HOST", "127.0.0.1")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        raise SystemExit(f"RELAY_HOST={host} is not an IP address.") from None
+    if ip.is_loopback or any(ip in net for net in _TAILNET) or os.environ.get("RELAY_PUBLIC") == "1":
+        return host
+    raise SystemExit(
+        f"Refusing to listen on {host}: it is neither loopback nor a Tailscale address, and the relay "
+        "speaks plain HTTP. Use RELAY_HOST=127.0.0.1 behind `tailscale serve` (or another HTTPS front). "
+        "If TLS is already terminated in front of this address, set RELAY_PUBLIC=1."
+    )
+
+
 def create_app(store: Store | None = None, providers: dict[str, push.PushProvider] | None = None) -> FastAPI:
-    store = store or Store()
+    store = store or Store(state_path())
     providers = providers if providers is not None else push.from_env()
-    admin_token = os.environ.get("RELAY_ADMIN_TOKEN")
+    admin_token = load_admin_token()
     app = FastAPI(title="agent-auth relay")
 
     def bearer(authorization: str | None = Header(default=None)) -> str:
@@ -88,6 +139,7 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         if body.provider not in providers:
             raise HTTPException(400, f"push provider {body.provider!r} is not enabled on this relay")
         box.push_provider, box.push_target = body.provider, body.target
+        store.save()
         return Response(status_code=204)
 
     @app.post("/v1/mailboxes/{mailbox_id}/pairing", status_code=202)
@@ -170,7 +222,7 @@ def main() -> None:
 
     uvicorn.run(
         create_app(),
-        host=os.environ.get("RELAY_HOST", "127.0.0.1"),
+        host=bind_host(),
         port=int(os.environ.get("RELAY_PORT", "8787")),
         log_level="info",
     )
