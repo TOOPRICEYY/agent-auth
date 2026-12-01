@@ -315,7 +315,7 @@ test("sets only cookies a browser would send to the approved site", () => {
   // A parent domain's cookie is sent there too, so it may be set; as a shared one, with its domain.
   const parent = cookieToSet({ ...base, domain: ".example.com", expires: 1900000000, sameSite: "None" }, site);
   assert.equal(parent.domain, "example.com");
-  assert.equal(parent.url, "https://example.com/");
+  assert.equal(parent.url, "https://app.example.com/"); // the host the user granted, not the parent
   assert.equal(parent.expirationDate, 1900000000);
   assert.equal(parent.sameSite, "no_restriction");
   // Anything for another site, a sibling, or a look-alike is not this one's to set.

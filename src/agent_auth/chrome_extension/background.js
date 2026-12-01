@@ -534,7 +534,13 @@ async function agentSession(wish) {
     }
     if (landed && landed.origin === site.origin) await chrome.tabs.update(tabId, { url: landed.href });
     else await chrome.tabs.reload(tabId);
-    await settled(tabId);
+    if (!(await settled(tabId))) {
+      // Not loaded in time: a login form may not have drawn yet, so no password box proves nothing.
+      const said = "The session was set, but the page did not finish loading in time, so whether the site took it is not known. Look at the page before filling.";
+      Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
+      await done("failed", said);
+      return;
+    }
     // Did the site take it? A page that still shows a password box did not.
     let stillAsking = false;
     try {

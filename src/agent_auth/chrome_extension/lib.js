@@ -338,7 +338,9 @@ export function cookieToSet(cookie, origin) {
   const secure = cookie.secure === true;
   if (!secure && site.protocol === "https:" && name.startsWith("__")) return null; // __Host-/__Secure- must be secure
   const out = {
-    url: `${secure ? "https:" : site.protocol}//${domain}${site.port && domain === host ? `:${site.port}` : ""}${path || "/"}`,
+    // Always the approved host: Chrome sets a cookie only for a URL the extension may reach, and the user
+    // may have granted this host alone. A parent-domain cookie keeps its parent domain through `domain`.
+    url: `${secure ? "https:" : site.protocol}//${secure && site.protocol !== "https:" ? host : site.host}${path || "/"}`,
     name,
     value,
     path: path || "/",
