@@ -54,7 +54,7 @@ different origins.
  │    passkey · push_2fa · human     │                 └──────────────────────┘
  │        │ Playwright / CDP         │
  │        ▼                          │
- │  your real browser profile        │
+ │  the session's own profile        │
  └───────────────────────────────────┘
 ```
 
@@ -90,8 +90,8 @@ vectors are generated; both languages are tested against them.
 ## One login, start to finish
 
 1. The agent calls `login("demo", "https://github.com/login", reason="open the PR")`.
-2. The broker opens the page in your real browser profile (upstream's trick: you
-   are usually already signed in, and then nothing below happens at all).
+2. The broker opens the page in that session's own browser profile. If the
+   session is still signed in from last time, nothing below happens at all.
 3. **Detect.** The broker looks at the page: password box, code box, passkey
    prompt, "approve on your phone", CAPTCHA, or nothing.
 4. **Policy.** Is this method allowed on this origin? If not, no push is sent.
@@ -113,9 +113,11 @@ vectors are generated; both languages are tested against them.
 
 ## Choices, and why
 
-**Start from agent-login rather than from nothing.** Its idea (attach to the
-browser profile you already use) removes most logins outright, which beats any
-way of automating them. Its human hand-off stays as the floor: when the broker
+**Start from agent-login rather than from nothing.** Its idea of a long-lived browser session that stays signed in removes most
+logins outright, which beats any way of automating them. (Its way of getting
+there, opening the profile you browse with, is removed: it destroyed that
+profile's cookies, current Chrome refuses it, and it gave the agent every
+login you have without asking. See the README.) Its human hand-off stays as the floor: when the broker
 has nothing stored, or policy says "never automate this site", or detection is
 unsure, the window is handed to you. That path is also the safest, since the
 secret goes from your fingers to the site through nothing of ours.
@@ -342,7 +344,7 @@ the challenge on screen, answer it or say a human is needed.
 
 | Method | How it works | Secret held | Notes |
 |---|---|---|---|
-| `session` | Reuse the browser profile you are already signed in with | none | Upstream's behaviour; needs no approval |
+| `session` | Reuse the session's own profile while it is still signed in | none | Needs no approval; the profile is the agent's, not yours |
 | `password` | Type username and password into the pinned origin | password | Handles identifier-first flows |
 | `totp` | Compute the authenticator code (RFC 6238) and type it | TOTP seed | Holding the seed *is* holding the factor; approval is what keeps it a second factor |
 | `otp` | Site sends an SMS/email code; you enter it in the app; it returns encrypted inside the signed decision | none | A relay, since the code does not exist until the site sends it |
@@ -429,7 +431,7 @@ sites you sign in to is itself sensitive.
 
 | Project | Taken |
 |---|---|
-| omdivyatej/agent-login | The base: real-profile reuse, daemon + thin MCP, human hand-off |
+| omdivyatej/agent-login | The base: daemon + thin MCP, human hand-off (its real-profile reuse was removed) |
 | techgniouss/hallpass-browser | Origin pinning, in-broker TOTP, hash-chained audit log |
 | DavidJDrake/secure-browser | Separate-OS-user isolation as the real boundary; no code-execution tool on the browser |
 | cvillarr23/bao-broker | Approve-once / approve-for-a-while grants, short single-use requests, rate limits |

@@ -1,4 +1,23 @@
-"""Long-lived Playwright owner. Uses the user's real browser profile so existing logins apply."""
+"""Long-lived Playwright owner. Each session gets a browser profile of its own.
+
+The agent's browser never opens the profile you browse with. Upstream did that
+so existing logins applied, and it is gone for three reasons:
+
+  * It destroyed cookies. Playwright starts Chrome with a mock keychain, so
+    Chrome could not read the cookies your own Chrome had encrypted with the
+    real one, and wrote new ones your own Chrome could not read in turn.
+    Reproduced on macOS with Chrome 158: one agent session left the profile
+    with no readable cookies, i.e. signed out everywhere.
+  * Chrome 136 and later refuse to be automated on their default profile
+    directory at all.
+  * It handed the agent every session you have, with no approval. A broker
+    whose point is that each login is approved should not start from there.
+
+To let the agent use a browser you run yourself, start that browser with
+`--remote-debugging-port` and a `--user-data-dir` that is not its default, and
+set AGENT_AUTH_CDP. Nothing here launches a browser on a profile it did not
+create.
+"""
 
 from __future__ import annotations
 
@@ -18,18 +37,19 @@ from playwright.async_api import Browser, BrowserContext, Playwright, async_play
 from pydantic import BaseModel
 
 from agent_auth import HOME, ensure_home
-from agent_auth.browsers import pick_browser
 from agent_auth.hardening import check_request, harden_process
 
 NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 META_PATH = HOME / "meta.json"
-ISOLATED = os.environ.get("AGENT_AUTH_ISOLATED", "").strip() in ("1", "true", "yes")
+# True unless the user attached a browser they started themselves. The name is
+# historical: isolated profiles used to be the opt-in, now they are the rule.
+ISOLATED = not os.environ.get("AGENT_AUTH_CDP", "").strip()
 
 pw: Playwright | None = None
 live: dict[str, BrowserContext] = {}
 headed: set[str] = set()
 active_channel: str = "unknown"
-# one shared context when using the user's real browser profile
+# one shared context when attached to a browser the user started (AGENT_AUTH_CDP)
 system_ctx: BrowserContext | None = None
 cdp_browser: Browser | None = None
 
@@ -69,14 +89,6 @@ def _touch(name: str, url: str | None = None) -> dict:
     data[name] = row
     _save_meta(data)
     return row
-
-
-def _lock_error(err: Exception) -> bool:
-    s = str(err).lower()
-    return any(
-        x in s
-        for x in ("singleton", "user data directory is already in use", "process is already running", "lock")
-    )
 
 
 async def _close(name: str) -> None:
@@ -129,43 +141,24 @@ async def _launch_isolated(path: Path, *, headless: bool) -> BrowserContext:
 
 
 async def _launch_system() -> BrowserContext:
-    """Open the user's everyday Chromium browser so existing logins are present."""
+    """Attach to a browser the user started with remote debugging (AGENT_AUTH_CDP)."""
     global active_channel, system_ctx, cdp_browser
     if not pw:
         raise HTTPException(503, "playwright not started")
     if system_ctx:
         return system_ctx
-
     cdp = os.environ.get("AGENT_AUTH_CDP", "").strip()
-    if cdp:
-        cdp_browser = await pw.chromium.connect_over_cdp(cdp)
-        system_ctx = cdp_browser.contexts[0] if cdp_browser.contexts else await cdp_browser.new_context()
-        active_channel = "cdp"
-        return system_ctx
-
-    found = pick_browser()
-    if not found:
-        return await _launch_isolated(_profile("_default"), headless=False)
-
     try:
-        system_ctx = await pw.chromium.launch_persistent_context(
-            str(found.user_data_dir),
-            executable_path=str(found.executable),
-            headless=False,
-            viewport={"width": 1280, "height": 860},
-        )
-        active_channel = found.name
-        return system_ctx
+        cdp_browser = await pw.chromium.connect_over_cdp(cdp)
     except Exception as e:
-        if _lock_error(e):
-            raise HTTPException(
-                409,
-                f"{found.name} is already open and its profile is locked. "
-                f"Quit {found.name} completely, then try again — we reopen YOUR {found.name} "
-                "so you are already logged in. Leave it closed while the agent works, "
-                "or start it with --remote-debugging-port=9222 and set AGENT_AUTH_CDP.",
-            ) from e
-        raise HTTPException(500, f"Failed to open {found.name}: {e}") from e
+        raise HTTPException(
+            502,
+            f"Could not attach to the browser at {cdp}. Start it with --remote-debugging-port and a "
+            "--user-data-dir that is not its default profile, or unset AGENT_AUTH_CDP.",
+        ) from e
+    system_ctx = cdp_browser.contexts[0] if cdp_browser.contexts else await cdp_browser.new_context()
+    active_channel = "cdp"
+    return system_ctx
 
 
 async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
@@ -228,12 +221,10 @@ async def _shutdown():
 
 @app.get("/health")
 async def health():
-    found = pick_browser()
     return {
         "ok": True,
         "browser": active_channel,
         "isolated": ISOLATED,
-        "detected": found.name if found else None,
         "sessions": list(_meta()),
         "open": list(live),
         "signing_in": list(headed),
@@ -291,14 +282,8 @@ async def sign_in(name: str, body: SignInIn):
     page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
     await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
     _touch(name, body.url)
-    found = pick_browser()
-    which = found.name if found and not ISOLATED else active_channel
-    extra = ""
-    if not ISOLATED:
-        extra = (
-            f" This is your real {which} profile — if you were already logged in, you are done. "
-            f"If {which} was already running, quit it and retry."
-        )
+    which = active_channel
+    extra = "" if ISOLATED else " This is the browser you attached with AGENT_AUTH_CDP."
     return {
         "ok": True,
         "message": (

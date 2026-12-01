@@ -24,11 +24,11 @@ def _err(e: httpx.HTTPStatusError) -> str:
 
 @mcp.tool()
 def sign_in(name: str, url: str) -> str:
-    """Open the user's real installed browser (Chrome, Brave, Arc, Edge, …) with
-    their existing profile so they are already logged in. `name` is just a label.
-    Chromium locks the profile: if that browser is already running, ask them to
-    quit it, then retry. After the signed-in page is visible, call complete_sign_in.
-    Never ask for a password. Safari cannot be driven this way.
+    """Open a browser window for the user to sign in to `url`. `name` labels the
+    session, which keeps its own browser profile, separate from the browser the
+    user normally uses, so they sign in here once and it stays signed in.
+    After the signed-in page is visible, call complete_sign_in.
+    Never ask for a password.
     """
     try:
         r = http.post(f"/sessions/{name}/sign-in", json={"url": url})
