@@ -193,7 +193,7 @@ export default function FillScreen() {
           ) : null}
         </View>
       ) : null}
-      <Text style={[styles.label, { color: theme.muted }]}>{agent ? "The agent asked Chrome to fill" : "You asked Chrome to fill"}</Text>
+      <Text style={[styles.label, { color: theme.muted }]}>{agent ? "The agent asked Chrome to fill" : "Started from the extension menu in Chrome"}</Text>
       <Text style={[styles.origin, { color: theme.text }]} selectable>
         {request.origin}
       </Text>

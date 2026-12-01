@@ -45,8 +45,9 @@ class Lockout:
         current = self.state()
         if current["locked"] and current["until"] > until:
             until = current["until"]  # never shorten a lockout by setting a new one
-        self._path.write_text(json.dumps({"until": until, "by": by}))
-        self._path.chmod(0o600)
+        from agent_auth.files import write_private
+
+        write_private(self._path, json.dumps({"until": until, "by": by}))
         return until
 
     def clear(self) -> None:

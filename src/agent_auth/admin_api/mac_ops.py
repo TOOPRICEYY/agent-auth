@@ -186,9 +186,9 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
     return {"accounts": rows}
 
 
-@op("vault.put", Scope.WRITE, kinds=("mac",), summary="Store or replace a login and/or an authenticator seed")
+@op("vault.put", Scope.WRITE, summary="Store or replace a login and/or an authenticator seed")
 def vault_put(broker, args: dict, ctx: Ctx) -> dict:
-    """Mac only for now: typing a password on a phone for a computer's vault has no use yet."""
+    """From a Mac or a phone. The secrets arrive sealed to this broker for this one call, never in the clear."""
     from agent_auth.admin import parse_totp
     from agent_auth.policy.engine import is_secure_origin
     from agent_auth.vault.base import PasswordLogin, Secret
@@ -315,7 +315,7 @@ def _site_view(policy) -> dict:
         "passkey_button": policy.passkey_button,
         "blocked": policy.blocked,
     }
-    for extra in ("fill_in_browser", "agent_fill", "agent_session"):  # the Chrome extension's settings, when present
+    for extra in ("fill_in_browser", "agent_fill", "agent_session", "manual_fill", "login_url"):  # the Chrome extension's settings, when present
         if hasattr(policy, extra):
             out[extra] = getattr(policy, extra)
     return out
@@ -345,6 +345,26 @@ def _set_unset(args: dict) -> tuple[dict, list]:
     if not isinstance(set_, dict) or not isinstance(unset, list) or not all(isinstance(k, str) for k in unset):
         raise AdminError("bad_args", "set must be an object and unset a list of setting names")
     return set_, unset
+
+
+# Changes that can only make a site stricter. Any approver may make these;
+# every other policy change is the owner's (see admin_api/core.py Op.owner).
+_TIGHTENING = {
+    "blocked": True,
+    "fill_in_browser": False,
+    "agent_fill": False,
+    "agent_session": False,
+    "manual_fill": False,
+    "same_machine": False,
+    "approval": "always",
+}
+
+
+def _owner_unless_tightening(broker, ctx: Ctx, set_: dict, unset: list) -> None:
+    from agent_auth.admin_api.core import require_owner
+
+    if unset or any(k not in _TIGHTENING or _TIGHTENING[k] != v or type(_TIGHTENING[k]) is not type(v) for k, v in set_.items()):
+        require_owner(broker, ctx, "relax a site's rules")
 
 
 @op("policy.get", Scope.READ, summary="Default and per-site rules, as written and as they apply, and the block list")
@@ -378,11 +398,12 @@ def policy_get(broker, args: dict, ctx: Ctx) -> dict:
 def policy_set_site(broker, args: dict, ctx: Ctx) -> dict:
     origin = _origin(args)
     set_, unset = _set_unset(args)
+    _owner_unless_tightening(broker, ctx, set_, unset)
     _change(broker, ctx, lambda s: s.set_site(origin, set_, unset), "policy.changed", origin=origin, set=sorted(set_), unset=sorted(unset))
     return {"origin": origin, "effective": _site_view(broker.policy.for_origin(origin))}
 
 
-@op("policy.remove_site", Scope.WRITE, summary="Drop a site's own rules so the defaults apply")
+@op("policy.remove_site", Scope.WRITE, owner=True, summary="Drop a site's own rules so the defaults apply")
 def policy_remove_site(broker, args: dict, ctx: Ctx) -> dict:
     origin = _origin(args)
     removed = _change(broker, ctx, lambda s: s.remove_site(origin), "policy.changed", origin=origin, removed=True)
@@ -394,6 +415,7 @@ def policy_set_default(broker, args: dict, ctx: Ctx) -> dict:
     set_, unset = _set_unset(args)
     if "blocked" in set_:
         raise AdminError("bad_args", "block sites one at a time; to stop the agent everywhere, use the lockout")
+    _owner_unless_tightening(broker, ctx, set_, unset)
     _change(broker, ctx, lambda s: s.set_default(set_, unset), "policy.changed", origin="default", set=sorted(set_), unset=sorted(unset))
     return {"effective": _site_view(broker.policy.default)}
 
@@ -405,7 +427,7 @@ def policy_block_add(broker, args: dict, ctx: Ctx) -> dict:
     return {"origin": origin, "blocked": True, "grants_ended": broker.approvals.revoke(origin)}
 
 
-@op("policy.block_remove", Scope.WRITE, summary="Let the agent ask for this site again")
+@op("policy.block_remove", Scope.WRITE, owner=True, summary="Let the agent ask for this site again")
 def policy_block_remove(broker, args: dict, ctx: Ctx) -> dict:
     origin = _origin(args)
     _change(broker, ctx, lambda s: s.set_site(origin, unset=["blocked"]), "policy.unblocked", origin=origin)
@@ -420,7 +442,7 @@ def _cli(*args: str) -> list[str]:
     return [sys.executable, "-m", "agent_auth", *args]
 
 
-@op("devices.pair_start", Scope.WRITE, summary="Start pairing a new approver; returns the link to show as a QR code")
+@op("devices.pair_start", Scope.WRITE, owner=True, summary="Start pairing a new approver; returns the link to show as a QR code")
 def devices_pair_start(broker, args: dict, ctx: Ctx) -> dict:
     """After first setup this replaces the administrator-password prompt: a paired device signed for it."""
     from agent_auth.pairing import PAIRING_TTL_S, SCHEME
@@ -438,7 +460,7 @@ def devices_pair_start(broker, args: dict, ctx: Ctx) -> dict:
     return {"link": link, "expires_in_s": PAIRING_TTL_S}
 
 
-@op("devices.grant_keys", Scope.WRITE, summary="Give a newly paired device the vault keys; approved on a device holding them")
+@op("devices.grant_keys", Scope.WRITE, owner=True, summary="Give a newly paired device the vault keys; approved on a device holding them")
 def devices_grant_keys(broker, args: dict, ctx: Ctx) -> dict:
     device_id = _text(args, "device_id", limit=128)
     via = _text(args, "via", required=False, limit=128)

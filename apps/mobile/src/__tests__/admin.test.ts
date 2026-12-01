@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { AdminResultError, buildCall, openResult, openWith, signCall } from "../admin/protocol";
 import { publicKeyOf, verifyObject } from "../crypto/p256";
-import { adminCallInfo, openBox } from "../crypto/sealed";
+import { adminCallInfo, adminSecretInfo, openBox } from "../crypto/sealed";
 import { b64uDecode } from "../protocol/base64url";
 
 const VECTORS = new URL("../../../../protocol/testvectors/", import.meta.url);
@@ -51,6 +51,22 @@ describe("admin calls", () => {
     const inner = openBox(b64uDecode(v.transport_secret), write.payload!, adminCallInfo(write.id));
     expect(JSON.parse(new TextDecoder().decode(inner))).toEqual({ op: "devices.rename", args: { device_id: "dev_test", name: "x" } });
     expect(() => buildCall({ ...base, transportKey: undefined, op: "devices.list", replyKey: publicKeyOf(REPLY_SK), random: counter() })).toThrow();
+  });
+
+  it("seals a carried secret on its own, for this call and field only", () => {
+    // Same context bytes as the broker (protocol/testvectors/admin-v1.json, from sealed.py).
+    const py = JSON.parse(readFileSync(new URL("admin-v1.json", VECTORS), "utf8"));
+    expect(new TextDecoder().decode(adminSecretInfo("callAAAAAAAAAAAAAAAAAA", "login"))).toBe(py.secret_info);
+
+    const login = new TextEncoder().encode('{"password":"correct horse","username":"gabe"}');
+    const put = buildCall({ ...base, op: "vault.put", args: { origin: "https://github.com" }, secrets: { login }, replyKey: publicKeyOf(REPLY_SK), random: counter() });
+    const transport = b64uDecode(v.transport_secret);
+    const inner = JSON.parse(new TextDecoder().decode(openBox(transport, put.payload!, adminCallInfo(put.id))));
+    expect(inner.args.origin).toBe("https://github.com");
+    expect(JSON.stringify(inner)).not.toContain("correct horse");
+    expect(openBox(transport, inner.args.login, adminSecretInfo(put.id, "login"))).toEqual(login);
+    expect(() => openBox(transport, inner.args.login, adminSecretInfo(put.id, "totp"))).toThrow();
+    expect(() => buildCall({ ...base, op: "session.open", secrets: { login }, replyKey: publicKeyOf(REPLY_SK), random: counter() })).toThrow();
   });
 
   it("writes the device-admin vector the broker checks", () => {

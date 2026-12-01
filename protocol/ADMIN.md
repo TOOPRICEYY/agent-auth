@@ -39,7 +39,27 @@ broker_id is this broker; `|issued_at - now| <= 120 s`; not expired and
 `expires_at - issued_at <= 300 s`; device paired; signature by the session's
 read key (when `session` is set) or the device key; call id unused (kept until
 it would have expired, across restarts); op known; clear op only for
-session.open; a session may run only `read` ops; the op's device-kind rule.
+session.open; a session may run only `read` ops; the op's device-kind rule;
+the owner rule.
+
+## The owner
+
+One approver is the owner: the first one paired with the computer, or, if that
+one has been removed, the standing approver paired longest ago. `status.get`
+answers `you_are_owner`, and `devices.list` marks the owner with `is_owner`.
+
+Any approver may tighten: `security.lockout`, `policy.block_add`,
+`grants.revoke`, `grants.revoke_all`, `sessions.revoke`, `vault.remove`,
+unpairing itself, and a `policy.set_site` / `policy.set_default` whose `set`
+holds only `blocked: true`, `fill_in_browser: false`, `agent_fill: false`,
+`agent_session: false`, `manual_fill: false`, `same_machine: false` or
+`approval: "always"`, with nothing in `unset`.
+
+Only the owner may widen: `security.unlock`, `policy.block_remove`,
+`policy.remove_site`, every other policy change, `devices.pair_start`,
+`devices.grant_keys`, and unpairing another approver. From anyone else these
+answer `{ok: false, error: {code: "owner_only"}}`. A second phone, or a Mac
+paired later, is an approver; it is not a second administrator.
 
 ## Scopes
 

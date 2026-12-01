@@ -101,6 +101,20 @@ it root through the script.
 a shell has already run as you, look at `devices` afterwards for approvers you
 do not recognise, or start clean and pair again.
 
+### Starting the broker
+
+On macOS the installer also runs the broker at boot, as a LaunchDaemon
+(`com.agentauth.broker`) that drops to `_agentauth` and is restarted if it
+stops. Without it the broker starts only when an agent first calls it, and
+until then a paired phone finds nobody at this computer: no approvals, no
+status. Its log is `/var/db/agent-auth/.agent-auth/daemon.log`, which the
+broker opens itself. Re-running the installer stops it, replaces the code, and
+starts it again; `--uninstall` removes it.
+
+On Linux the broker is still started on demand through the sudoers rule,
+because the hand-off window needs your display, which a boot service does not
+have.
+
 ### The relay
 
 The installer also sets up the relay, the mailbox the phone and the broker
@@ -143,6 +157,26 @@ into it. It cannot change `/opt/agent-auth`.
 
 ## What it does not fix
 
+- **The password you type on this computer.** Administering the broker means
+  `sudo`, and `sudo` means typing your password on the machine the agent runs
+  on, as the user the agent runs as. An agent with a shell can change your
+  shell profile or your `PATH` so that the next `sudo` you type is its own
+  program, and keep the password. With that password it can become the broker's
+  account and read everything this mode protects. The same goes for a site
+  password typed at `vault add`. Typing the full path of `agent-auth` closes
+  one way in, not all of them: the terminal, the shell and `sudo` itself are
+  found the same way. This was reviewed in the December 2026 audit and
+  **left as it is by decision**; the two ways to close it are a third account
+  for the agent (so the agent no longer runs as the user who types the
+  password) and administering only over SSH from another computer. Until one
+  of them is in place: add logins from the Mac approver app or by import
+  where you can, do administration in a fresh terminal you opened yourself,
+  and treat a `sudo` prompt you did not expect as hostile.
+- **A browser you could replace.** The broker's account runs an installed
+  Chrome or Edge only if root alone can change it and every folder above it.
+  Chrome dragged into `/Applications` does not qualify (the folder is writable
+  by every administrator account), so there the broker uses the Chromium that
+  Playwright installs into its own home. `doctor` says which one is in use.
 - **Passwordless sudo.** If you (and so the agent) can `sudo` anything without
   a password, there is no boundary. `doctor` checks and says so.
 - **Your screen.** A window the broker opens for you to sign in by hand is on

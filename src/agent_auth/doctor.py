@@ -49,7 +49,9 @@ def _service_home(user: str) -> Path | None:
 
 
 def _sudo(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15)
+    # -k: ignore a password typed in the last few minutes. Without it, running
+    # doctor just after any sudo command reports "no password needed" falsely.
+    return subprocess.run(["sudo", "-n", "-k", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15)
 
 
 def _relay(home: Path, install: str) -> tuple[list[str], list[str]]:
@@ -130,6 +132,21 @@ def run() -> int:
             problems.append(f"you can change {where}, which the broker runs; an agent could replace it")
         else:
             notes.append("the broker's program, its Python and its libraries cannot be changed by you")
+
+    from agent_auth import browsers
+
+    for channel in ("chrome", "msedge"):
+        path = browsers.installed_path(channel)
+        if path is None or not path.exists():
+            continue
+        where = browsers.replaceable(channel)
+        if where is None:
+            notes.append(f"{path} can be changed only by root; the broker may use it")
+        else:
+            # Not a problem: the broker refuses it and uses its own Chromium.
+            notes.append(
+                f"{where} is not root-only, so the broker does not run that browser; it uses its own Chromium instead"
+            )
 
     try:
         if _sudo("true").returncode == 0:

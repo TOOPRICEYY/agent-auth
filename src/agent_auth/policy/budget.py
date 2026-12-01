@@ -1,0 +1,80 @@
+"""How often the phone may be rung, across everything, kept on disk.
+
+Each way of asking (a login, a fill, a hand-over, a hand-off) has its own
+"one at a time" rule and its own pause after a Deny. None of them counted the
+others, an unanswered prompt cost nothing, and a restart forgot all of it. So
+something steering the agent could keep the phone buzzing: one site after
+another, one kind of request after another, hoping for a tired tap on Approve.
+
+This is one budget for all of them:
+
+  * at most MAX_SHORT prompts in any ten minutes and MAX_LONG in any hour,
+    whatever they are for;
+  * a prompt nobody answered makes that site wait, as a Deny does. Silence is
+    not consent to be asked again at once.
+
+It lives in a file so the CLI, the daemon and a restarted daemon share it. In
+same-user mode the agent can delete that file, like every other file there.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from agent_auth.files import locked, write_private
+
+SHORT_S, MAX_SHORT = 600, 8
+LONG_S, MAX_LONG = 3600, 30
+UNANSWERED_QUIET_S = 300
+
+
+class PromptBudget:
+    def __init__(self, path: Path, clock: Callable[[], float] = time.time):
+        self._path = path
+        self._clock = clock
+
+    def _read(self) -> tuple[list[int], dict[str, int]]:
+        now = int(self._clock())
+        try:
+            raw = json.loads(self._path.read_text())
+            sent = [int(t) for t in raw.get("sent", []) if now - LONG_S < int(t) <= now + 60]
+            quiet = {str(o): int(u) for o, u in raw.get("quiet", {}).items() if int(u) > now}
+        except FileNotFoundError:
+            return [], {}
+        except (OSError, ValueError, TypeError, AttributeError):
+            # Unreadable: we cannot tell what was spent, so the hour is treated as spent.
+            return [now] * MAX_LONG, {}
+        return sent, quiet
+
+    def refusal(self, origin: str) -> str | None:
+        """Why the phone must not be rung for this site now, or None."""
+        now = int(self._clock())
+        sent, quiet = self._read()
+        if quiet.get(origin, 0) > now:
+            return f"nobody answered the last request for this site; it can ask again in {quiet[origin] - now}s"
+        recent = [t for t in sent if t > now - SHORT_S]
+        if len(recent) >= MAX_SHORT:
+            return f"the phone has been asked {len(recent)} times in ten minutes; wait {SHORT_S - (now - min(recent))}s"
+        if len(sent) >= MAX_LONG:
+            return f"the phone has been asked {len(sent)} times in an hour; wait {LONG_S - (now - min(sent))}s"
+        return None
+
+    def spend(self, origin: str) -> str | None:
+        """Take one prompt from the budget. Returns the refusal instead if there is none left."""
+        with locked(self._path):
+            why = self.refusal(origin)
+            if why:
+                return why
+            sent, quiet = self._read()
+            sent.append(int(self._clock()))
+            write_private(self._path, json.dumps({"sent": sent, "quiet": quiet}))
+        return None
+
+    def unanswered(self, origin: str) -> None:
+        with locked(self._path):
+            sent, quiet = self._read()
+            quiet[origin] = int(self._clock()) + UNANSWERED_QUIET_S
+            write_private(self._path, json.dumps({"sent": sent, "quiet": quiet}))

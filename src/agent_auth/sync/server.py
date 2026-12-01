@@ -37,7 +37,10 @@ class JoinIn(BaseModel):
 def create_app(home: Path, bound: str) -> FastAPI:
     identity = peers_mod.load_identity(home)
     registry = peers_mod.PeerRegistry(home / "peers.json")
-    vault = LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"))
+    from agent_auth.policy.engine import PolicyEngine
+
+    # With the owner's rules about which approver a site accepts, as the daemon's vault has.
+    vault = LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"), PolicyEngine.following(home / "policy.toml").may_approve)
     audit = AuditLog(home / "audit.jsonl")
     replays = messages.Replays()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

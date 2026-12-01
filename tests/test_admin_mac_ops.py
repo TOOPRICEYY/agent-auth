@@ -99,13 +99,15 @@ def test_a_secret_sealed_for_another_call_or_field_does_not_open(rig):
     assert broker.vault.accounts() == []
 
 
-def test_vault_put_refuses_plain_http_and_phones(rig, tmp_path):
+def test_vault_put_refuses_plain_http_and_takes_logins_from_phones(rig, tmp_path):
     broker, api, app, home = rig
     assert refused(app.write(api, "vault.put", {"origin": "http://example.com"}, {"login": LOGIN})) == "insecure"
     phone = MacApp(Phone("dev_phone2", "Other phone"), broker.broker_id)
     add_approver(broker.devices, app.phone, phone.phone, "phone")
     phone.open_session(api)
-    assert refused(phone.write(api, "vault.put", {"origin": "https://github.com"}, {"login": LOGIN}))
+    out = ok(phone.write(api, "vault.put", {"origin": "https://github.com", "label": "phone"}, {"login": LOGIN}))
+    assert out == {"origin": "https://github.com", "label": "phone", "stored": ["password"]}
+    assert refused(phone.write(api, "vault.put", {"origin": "http://example.com"}, {"login": LOGIN})) == "insecure"
 
 
 def test_policy_writes_go_through_the_parser_and_apply_at_once(rig):

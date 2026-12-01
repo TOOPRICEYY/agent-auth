@@ -35,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = item
         updateIcon()
 
+        model.onAuthenticationEnded = { [weak self] in
+            // Only if the window was open: an approval from the menu bar should not pop it up.
+            if self?.window?.isVisible == true { self?.showWindow() }
+        }
         model.onNewRequest = { [weak self] in
             NSSound.beep()
             self?.showWindow()

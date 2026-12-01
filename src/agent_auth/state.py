@@ -31,6 +31,7 @@ from agent_auth.approvals.service import ApprovalService
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.orchestrator import Orchestrator
 from agent_auth.policy.engine import PolicyEngine
+from agent_auth.policy.budget import PromptBudget
 from agent_auth.policy.lockout import Lockout
 from agent_auth.vault.base import Vault
 from agent_auth.vault.local import LocalVault
@@ -51,11 +52,13 @@ class Broker:
     handovers: Handovers
     home: Path | None = None
     lockout: Lockout | None = None
+    budget: PromptBudget | None = None
 
 
 def _private(path: Path, data: bytes) -> None:
-    path.write_bytes(data)
-    path.chmod(0o600)
+    from agent_auth.files import write_private
+
+    write_private(path, data)
 
 
 def load_identity(home: Path) -> tuple[str, ec.EllipticCurvePrivateKey]:
@@ -125,12 +128,13 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
     broker_id, key = load_identity(home)
     devices = DeviceRegistry(home / "devices.json")
     audit = AuditLog(home / "audit.jsonl")
-    policy = PolicyEngine.load(home / "policy.toml")
+    policy = PolicyEngine.following(home / "policy.toml")
     vault = vault or LocalVault(home / "vault.json", devices, policy.may_approve)
 
     channels = _CurrentRelay(home)
 
     lockout = Lockout(home / "lockout.json")
+    budget = PromptBudget(home / "prompts.json")
     approvals = ApprovalService(
         broker_id=broker_id,
         key=key,
@@ -139,6 +143,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         audit=audit,
         may_approve=policy.may_approve,
         locked=lockout.locked,
+        budget=budget,
     )
     orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit)
     agent_fills = AgentFills(home / "agent-fill-blocked.json", audit)
@@ -151,6 +156,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         may_approve=policy.may_approve,
         on_never=agent_fills.block,
         locked=lockout.locked,
+        budget=budget,
     )
     handovers = Handovers(
         broker_id=broker_id,
@@ -161,8 +167,9 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         may_approve=policy.may_approve,
         on_never=agent_fills.block,
         locked=lockout.locked,
+        budget=budget,
     )
-    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout)
+    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout, budget)
 
 
 __all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_transport_key", "load_relay_config", "save_relay_config"]

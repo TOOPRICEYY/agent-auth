@@ -20,6 +20,8 @@
 #   4. adds ONE sudoers line: the login user may start the daemon as the service account
 #   5. runs the relay (the mailbox your phone talks to) at boot, as a third account of its
 #      own, on loopback, with HTTPS in front of it through Tailscale
+#   6. macOS: runs the broker itself at boot too, so the phone can reach this computer
+#      before any agent has started it
 set -euo pipefail
 
 # Under sudo, PATH can still be the caller's (macOS keeps it). Every bare
@@ -53,6 +55,8 @@ RELAY_APNS_TOPIC=""
 RELAY_LABEL="com.agentauth.relay"
 RELAY_PLIST="/Library/LaunchDaemons/$RELAY_LABEL.plist"
 RELAY_UNIT="/etc/systemd/system/agent-auth-relay.service"
+BROKER_LABEL="com.agentauth.broker"
+BROKER_PLIST="/Library/LaunchDaemons/$BROKER_LABEL.plist"
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 case "$(uname -s)" in
   Darwin) SERVICE_USER="_agentauth"; SERVICE_HOME="/var/db/agent-auth"
@@ -103,9 +107,20 @@ stop_relay() {  # stop the relay service and remove its definition, if there is 
   fi
 }
 
+stop_broker() {  # macOS: stop the broker's boot service and any broker started by hand
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  launchctl bootout "system/$BROKER_LABEL" 2>/dev/null || true
+  for _ in $(seq 1 40); do launchctl print "system/$BROKER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+  rm -f "$BROKER_PLIST"
+  # One started through the sudoers rule (by an agent's tools or by hand) holds the port.
+  pkill -TERM -U "$SERVICE_USER" -f "$PREFIX/.* serve\$" 2>/dev/null || true
+  for _ in $(seq 1 40); do pgrep -U "$SERVICE_USER" -f "$PREFIX/.* serve\$" >/dev/null 2>&1 || break; sleep 0.25; done
+}
+
 if [ "$UNINSTALL" = "1" ]; then
   stop_relay
-  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/relay.json"
+  stop_broker
+  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   rm -rf "$PREFIX"
   echo "Removed the sudoers rule, the config and $PREFIX."
@@ -187,6 +202,8 @@ new_token() {  # $1 = account, $2 = file: keep the token that is there, or make 
 own_dir "$SERVICE_USER" "$SERVICE_HOME"
 as_owner "$SERVICE_USER" /bin/sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$SERVICE_HOME/.agent-auth"
 
+# A running broker would keep the old code, and launchd would restart it from a half-copied tree.
+stop_broker
 echo "==> 2/5 code in $PREFIX (owned by root)"
 # Two rules for this step.
 #
@@ -397,7 +414,12 @@ as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # directory the login user can write to.
 # The relay goes into the same environment: one root-owned copy of the code,
 # run by two different accounts. Sharing read-only code shares no privilege.
-as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir "$BUILD/src" "$BUILD/src/services/relay"
+# Dependencies first, from the lock file: exact versions, each file checked
+# against its recorded hash, so what goes into the root-owned environment is
+# what was reviewed and not whatever the package index serves today. Then our
+# own code, told to fetch nothing more.
+as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --require-hashes -r "$BUILD/src/requirements.lock"
+as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps "$BUILD/src" "$BUILD/src/services/relay"
 # Compiled now, while the service account may still write here. Once root
 # owns it nothing can write __pycache__, and every start would compile
 # everything again in memory (a minute or more for the relay's first start).
@@ -429,6 +451,16 @@ new_token "$SERVICE_USER" "$TOKEN_FILE"
 as_owner "$SERVICE_USER" /usr/bin/head -c 256 "$TOKEN_FILE" > "$CONFIG_DIR/client.token"
 [ -s "$CONFIG_DIR/client.token" ] || { echo "Could not read the daemon token." >&2; exit 1; }
 chown "$LOGIN_USER:$LOGIN_GROUP" "$CONFIG_DIR/client.token"; chmod 600 "$CONFIG_DIR/client.token"
+# The Chrome extension's own token (agent_auth.browser_token): the calls that
+# collect what a phone approved take this one, not the agent's. Its copy is
+# for the user who runs Chrome. Today that is the same user as the agent, so
+# this separates nothing yet; it is what lets the agent be moved to an
+# account of its own later without the extension's calls going with it.
+BROWSER_TOKEN_FILE="$SERVICE_HOME/.agent-auth/browser.token"
+new_token "$SERVICE_USER" "$BROWSER_TOKEN_FILE"
+as_owner "$SERVICE_USER" /usr/bin/head -c 256 "$BROWSER_TOKEN_FILE" > "$CONFIG_DIR/browser.token"
+[ -s "$CONFIG_DIR/browser.token" ] || { echo "Could not read the extension's token." >&2; exit 1; }
+chown "$LOGIN_USER:$LOGIN_GROUP" "$CONFIG_DIR/browser.token"; chmod 600 "$CONFIG_DIR/browser.token"
 umask 022
 printf '{"service_user": "%s", "binary": "%s", "port": %s}\n' "$SERVICE_USER" "$BINARY" "$PORT" > "$CONFIG_DIR/client.json"
 chown root "$CONFIG_DIR/client.json"; chmod 644 "$CONFIG_DIR/client.json"
@@ -438,7 +470,10 @@ TMP="$(mktemp)"
 cat > "$TMP" <<RULE
 # agent-auth: $LOGIN_USER may start the broker as $SERVICE_USER, with a clean
 # environment, and may run nothing else as that user without a password.
-Defaults!$BINARY env_reset, !setenv
+# always_set_home: HOME is the broker account's own even when sudo is run
+# without -H. secure_path: programs it starts are found in system folders
+# only, never on a PATH the caller chose.
+Defaults!$BINARY env_reset, !setenv, always_set_home, secure_path="/usr/bin:/bin:/usr/sbin:/sbin"
 $LOGIN_USER ALL=($SERVICE_USER) NOPASSWD: $BINARY serve
 RULE
 if [ "$(uname -s)" = "Linux" ]; then
@@ -607,6 +642,58 @@ if [ "$MIGRATE" = "1" ] && [ -d "$LOGIN_HOME/.agent-auth" ]; then
   done
 fi
 
+BROKER_NOTE=""
+if [ "$(uname -s)" = "Darwin" ]; then
+  echo "==> broker service, as $SERVICE_USER, started at boot"
+  # Without it the broker starts only when an agent first calls it, and until
+  # then the phone finds nobody at this computer. It drops to the service
+  # account; its log goes to $SERVICE_HOME/.agent-auth/daemon.log, opened by
+  # the broker itself (root writes nothing inside that directory, see above).
+  stop_broker
+  cat > "$BROKER_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$BROKER_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$BINARY</string>
+    <string>serve</string>
+  </array>
+  <key>UserName</key><string>$SERVICE_USER</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>$SERVICE_HOME</string>
+    <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>WorkingDirectory</key><string>/</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>
+PLIST
+  chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
+  plutil -lint "$BROKER_PLIST" >/dev/null || { rm -f "$BROKER_PLIST"; echo "The broker's launchd file did not validate." >&2; exit 1; }
+  launchctl bootstrap system "$BROKER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$BROKER_PLIST"; }
+  # The first start can download a browser; give it a while before calling it stuck.
+  UP=0
+  for _ in $(seq 1 120); do
+    if /usr/bin/env -i "$VENV_PYTHON" -I -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 1)" "$PORT" 2>/dev/null; then UP=1; break; fi
+    sleep 1
+  done
+  if [ "$UP" = "1" ]; then
+    echo "    the broker is running on 127.0.0.1:$PORT and will start again at every boot"
+  else
+    BROKER_NOTE="The broker service was installed but does not answer on 127.0.0.1:$PORT yet.
+Its log: sudo -H -u $SERVICE_USER /bin/cat $SERVICE_HOME/.agent-auth/daemon.log"
+  fi
+fi
+
 cat <<DONE
 
 Installed. The broker now runs as $SERVICE_USER; its files are in $SERVICE_HOME.
@@ -621,4 +708,7 @@ Type the full path. An "agent-auth" on your PATH could have been put there by th
 DONE
 if [ -n "$RELAY_NOTE" ]; then
   printf '\nNOT FINISHED, the relay:\n%s\n' "$RELAY_NOTE"
+fi
+if [ -n "$BROKER_NOTE" ]; then
+  printf '\nNOT FINISHED, the broker:\n%s\n' "$BROKER_NOTE"
 fi

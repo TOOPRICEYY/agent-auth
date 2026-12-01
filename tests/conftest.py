@@ -313,3 +313,23 @@ class EnclavePhone(Phone):
             return super().decide(signed_request, Verdict.DENY, **kwargs)
         decision = signed.decision.model_copy(update={"webauthn": result})
         return SignedDecision(decision=decision, sig=signing.sign(self.key, decision.model_dump(mode="json")))
+
+
+def both_roles():
+    """Auth for a test client that plays the agent and the Chrome extension in turn.
+
+    The daemon gives the extension's calls a token of their own
+    (agent_auth.browser_token); each request gets the one its path takes.
+    """
+    import httpx
+
+    import agent_auth
+    from agent_auth.hardening import needs_browser
+
+    class BothRoles(httpx.Auth):
+        def auth_flow(self, request):
+            headers = agent_auth.browser_headers() if needs_browser(request.url.path) else agent_auth.auth_headers()
+            request.headers["Authorization"] = headers["Authorization"]
+            yield request
+
+    return BothRoles()

@@ -37,7 +37,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel
+from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     FILL_TTL_S,
@@ -205,8 +205,10 @@ class BrowserFills:
         clock: Callable[[], float] = time.time,
         on_never: Callable[[str], None] | None = None,
         locked: Callable[[], bool] | None = None,
+        budget=None,
     ):
         self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
+        self._budget = budget  # how often the phone may be rung at all (agent_auth.policy.budget)
         self._on_never = on_never  # the owner said: the agent may not ask on this site again
         self._broker_id = broker_id
         self._key = key
@@ -252,6 +254,9 @@ class BrowserFills:
             # One at a time is what makes the match code meaningful: there is
             # never a second request on the phone to confuse with yours.
             raise FillUnavailable("another fill is waiting for the phone; answer or deny that one first")
+        if self._budget is not None and (why := self._budget.spend(origin)):
+            self._audit.append("fill.over_budget", origin=origin)
+            raise FillUnavailable(f"{why}. Do not retry; tell the user.")
         self._busy = True
         signed = build_request(
             broker_id=self._broker_id,
@@ -316,7 +321,12 @@ class BrowserFills:
                 for task in waits:
                     task.cancel()
             self._audit.append("fill.timeout", request_id=request.id)
+            if self._budget is not None:
+                self._budget.unanswered(origin)
             raise FillUnavailable("nobody answered on the phone in time")
+        except MalformedAnswer as e:
+            self._audit.append("fill.rejected", request_id=request.id, why=str(e))
+            raise FillRejected(str(e)) from e
         except FillRejected as e:
             self._audit.append("fill.rejected", request_id=request.id, why=str(e))
             raise

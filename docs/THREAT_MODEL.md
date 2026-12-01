@@ -419,3 +419,10 @@ that session can. And the approver must be reachable for every sign-in.
 | No memory hardening on macOS or Windows | Same-user debugger can read the daemon during a login | `PT_DENY_ATTACH`, hardened runtime |
 | Vault file is not signed | Same-user or linked-peer writes can delete or plant entries | Signed vault entries |
 | No post-login action gating | Approval does not limit what a session is used for | Separate feature |
+| Administration is typed on the agent's computer | In separate-user mode a same-user agent can capture the `sudo` or site password as you type it, and with it become the broker's account | Accepted for now (decision of 2026-12-01). Closed by a third account for the agent, or SSH-only administration. See [SEPARATE_USER.md](SEPARATE_USER.md#what-it-does-not-fix) |
+| The Mac approver falls back from Touch ID to the login password | Whoever knows that password can approve on a Mac approver | Biometry-only keys, with a recovery path |
+| Phone keys are software keys behind biometrics | See "Phone keys not hardware-backed" above | Secure Enclave / StrongBox |
+| An approver removed while a file-writer holds its key | Dates inside devices.json are the signer's own word; a removed device's holder who can also write that file can re-admit it | Separate-user mode keeps the file out of reach |
+| An approval names a site, not a page | On a site with no `login_url` set, the agent picks the page the password is typed into (the phone shows the path) | Set `login_url` for sites that host other people's pages |
+| The extension's token is readable by the user who runs Chrome | While the agent runs as that user it can make the extension's calls | A third account for the agent |
+| Approver endorsements do not name the broker | A signature made for one computer would verify on another that pairs the same two devices | Add `broker_id` to the signed object, with an app release |

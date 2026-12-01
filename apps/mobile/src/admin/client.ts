@@ -103,8 +103,16 @@ export class AdminClient {
     }
   }
 
-  /** A change. `prompt` is what Face ID shows, e.g. "Unpair Gabriel's Mac". */
-  async write<T = Record<string, unknown>>(prompt: string, op: string, args: Record<string, unknown> = {}): Promise<T> {
+  /**
+   * A change. `prompt` is what Face ID shows, e.g. "Unpair Gabriel's Mac".
+   * `secrets` (vault.put) are sealed for this call only; the caller should zero them after.
+   */
+  async write<T = Record<string, unknown>>(
+    prompt: string,
+    op: string,
+    args: Record<string, unknown> = {},
+    secrets?: Record<string, Uint8Array>,
+  ): Promise<T> {
     const session = await this.session(true);
     const replySecret = newSecretKey(random);
     try {
@@ -117,6 +125,7 @@ export class AdminClient {
         replyKey: publicKeyOf(replySecret),
         nowS: now(),
         random,
+        secrets,
       });
       const signed = await (await deviceKey()).unlock(prompt, (k) => ({ call, sig: k.sign(call) }));
       return await this.exchange<T>(signed.call.id, signed, openWith(replySecret));

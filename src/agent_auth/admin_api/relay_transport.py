@@ -18,7 +18,8 @@ log = logging.getLogger("agent_auth.admin")
 
 async def serve(api: AdminAPI, base_url: str, mailbox_id: str, broker_token: str, *, client: httpx.AsyncClient | None = None, once: bool = False) -> None:
     http = client or httpx.AsyncClient(
-        base_url=base_url.rstrip("/"), headers={"Authorization": f"Bearer {broker_token}"}, timeout=40.0
+        base_url=base_url.rstrip("/"), headers={"Authorization": f"Bearer {broker_token}"}, timeout=40.0,
+        trust_env=False,  # the relay token must not travel through a proxy named by an environment variable
     )
     backoff = 1.0
     while True:
