@@ -94,10 +94,13 @@ class Orchestrator:
             now = int(time.time())
             # First what this login was itself granted (covers password then
             # TOTP with one tap), then a timed grant the human left standing.
+            # A grant is reusable only if it still holds the key of every
+            # item this step needs. If a password was replaced since, ask again.
+            needed = {k.item for k in self.vault.key_requests(ctx.origin, ctx.account.label, [method])}
             for grant in mine:
-                if grant.covers(ctx.origin, ctx.account.label, method, now):
+                if grant.covers(ctx.origin, ctx.account.label, method, now) and needed <= set(grant.keys):
                     return grant
-            standing = self.approvals.find_grant(ctx.origin, ctx.account.label, method)
+            standing = self.approvals.find_grant(ctx.origin, ctx.account.label, method, needed)
             if standing:
                 return standing
         site = self.policy.for_origin(ctx.origin)

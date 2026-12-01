@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ctypes
 import hmac
-import resource
 import sys
 
 from agent_auth import PORT, daemon_token
@@ -21,10 +20,12 @@ def harden_process() -> list[str]:
     """Best effort; returns what was applied so startup can log it."""
     applied = []
     try:
+        import resource  # Unix only; Windows has no core files to turn off
+
         # No core files: a crash must not write memory, secrets included, to disk.
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         applied.append("core dumps off")
-    except (ValueError, OSError):
+    except (ImportError, ValueError, OSError):
         pass
     if sys.platform.startswith("linux"):
         try:

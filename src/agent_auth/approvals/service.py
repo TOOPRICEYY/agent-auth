@@ -87,18 +87,22 @@ class ApprovalService:
 
     # -- grants ---------------------------------------------------------
 
-    def find_grant(self, origin: str, account: str, method: Method) -> Grant | None:
+    def find_grant(self, origin: str, account: str, method: Method, items: set[str] | None = None) -> Grant | None:
         """A live *timed* grant covering this use, if the human gave one.
 
         Once-only grants are never stored here. They are returned to the login
         that asked and live only in that login's own state, so a second login
         running at the same time cannot ride on an approval that named a
         different session.
+
+        `items` are the vault items the use needs. A grant holds the keys the
+        phone released when it was given; if a secret was replaced since, the
+        grant no longer opens it and is passed over, so the caller asks again.
         """
         now = int(self._clock())
         self._grants = [g for g in self._grants if now < g.expires_at]
         for grant in self._grants:
-            if grant.covers(origin, account, method, now):
+            if grant.covers(origin, account, method, now) and (items or set()) <= set(grant.keys):
                 return grant
         return None
 
