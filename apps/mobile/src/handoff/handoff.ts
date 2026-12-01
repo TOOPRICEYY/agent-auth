@@ -155,3 +155,34 @@ export function shownOrigin(url: string): string {
     return url;
   }
 }
+
+/** How long after approving the computer has to open the stream. */
+export const STREAM_OPEN_WAIT_MS = 20_000;
+
+/**
+ * Tells "the stream is not open yet" from "the stream has closed".
+ *
+ * The relay answers "no such stream" for both. The computer opens the stream
+ * only after it has received and checked the approval, while the phone starts
+ * asking for pictures the moment it has sent that approval, so the first
+ * answers can be "no such stream" for a stream that is about to exist. Until
+ * the stream has been seen once, that answer means "not yet", for a bounded
+ * time; after it has been seen, it means the computer closed it.
+ */
+export class StreamOpening {
+  private seen = false;
+
+  constructor(
+    private readonly startedMs: number,
+    private readonly waitMs = STREAM_OPEN_WAIT_MS,
+  ) {}
+
+  read(missing: boolean, nowMs: number): "open" | "not_yet" | "closed" | "never_opened" {
+    if (!missing) {
+      this.seen = true;
+      return "open";
+    }
+    if (this.seen) return "closed";
+    return nowMs - this.startedMs < this.waitMs ? "not_yet" : "never_opened";
+  }
+}

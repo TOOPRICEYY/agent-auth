@@ -305,3 +305,62 @@ def test_phone_vector_hand_off_is_accepted_and_its_input_opens(tmp_path):
     keys = handoff.stream_keys(broker_private, reply.decision.stream_key, h["request_hash"])
     assert [k.hex() for k in keys] == [b64u_decode(k).hex() for k in h["keys"]]
     assert Stream.broker(signed.request.id, keys).open(device["handoff"]["up"]) == {"t": "text", "s": "gabriel"}
+
+
+async def test_a_second_hand_off_cannot_start_while_the_first_is_still_opening_its_page(devices, audit, monkeypatch):
+    """Opening the page takes time. The slot must be taken before that wait, not after it."""
+    from types import SimpleNamespace
+
+    from agent_auth import daemon
+    from agent_auth.policy.engine import PolicyEngine
+
+    page_may_open = asyncio.Event()
+    rung = []
+
+    class Page:
+        async def goto(self, *a, **kw):
+            await page_may_open.wait()
+
+    async def ctx_for(name, *, headless):
+        return SimpleNamespace(pages=[Page()])
+
+    async def run(*, signed, **kw):
+        rung.append(signed.request.session)
+        await asyncio.Event().wait()
+
+    broker = SimpleNamespace(broker_id="brk_test", key=BROKER_KEY, devices=devices, policy=PolicyEngine(), audit=audit)
+    monkeypatch.setattr(daemon, "_relay_channel", lambda: object())
+    monkeypatch.setattr(daemon, "_ctx_for", ctx_for)
+    monkeypatch.setattr(daemon, "_broker", lambda: broker)
+    monkeypatch.setattr(daemon, "_touch", lambda *a, **kw: None)
+    monkeypatch.setattr(handoff, "run", run)
+    monkeypatch.setattr(daemon, "handoffs", {})
+    monkeypatch.setattr(daemon, "_handoff_starting", set())
+    monkeypatch.setattr(daemon, "_handoff_quiet", {})
+
+    first = asyncio.create_task(daemon._start_handoff("one", daemon.SignInIn(url="https://example.com/login")))
+    await asyncio.sleep(0.01)  # `one` is now waiting for its page
+    # Answered at once. Without the reservation this call would go on to open a page of its own.
+    second = await asyncio.wait_for(
+        daemon._start_handoff("two", daemon.SignInIn(url="https://other.example/login")), timeout=2
+    )
+    assert second["ok"] is False and "already signing in" in second["message"]
+
+    page_may_open.set()
+    assert (await first)["ok"] is True
+    await asyncio.sleep(0.01)
+    assert rung == ["one"] and list(daemon.handoffs) == ["one"] and not daemon._handoff_starting
+    # Still one at a time once it is live, and the slot frees when the page could not be opened.
+    assert (await daemon._start_handoff("two", daemon.SignInIn(url="https://other.example/login")))["ok"] is False
+    daemon.handoffs.pop("one").cancel()
+
+    class Broken:
+        async def goto(self, *a, **kw):
+            raise RuntimeError("net::ERR_NAME_NOT_RESOLVED")
+
+    async def broken_ctx(name, *, headless):
+        return SimpleNamespace(pages=[Broken()])
+
+    monkeypatch.setattr(daemon, "_ctx_for", broken_ctx)
+    assert (await daemon._start_handoff("three", daemon.SignInIn(url="https://nowhere.example/")))["ok"] is False
+    assert not daemon._handoff_starting

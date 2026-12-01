@@ -290,6 +290,8 @@ handoffs: dict[str, asyncio.Task] = {}
 # an agent must not be able to ring the phone until someone taps Approve.
 HANDOFF_COOLDOWN_S = 600
 _handoff_quiet: dict[str, float] = {}
+# Sessions whose hand-off is being set up (page opening) and is not in `handoffs` yet.
+_handoff_starting: set[str] = set()
 
 
 def _relay_channel():
@@ -302,8 +304,6 @@ def _relay_channel():
 
 async def _start_handoff(name: str, body: SignInIn) -> dict:
     """Sign in by hand through the approver app: the browser has no window here."""
-    from agent_auth import handoff
-    from agent_auth.approvals.models import AgentInfo
     from agent_auth.policy.engine import origin_of
 
     channel = _relay_channel()
@@ -311,7 +311,7 @@ async def _start_handoff(name: str, body: SignInIn) -> dict:
         return {"ok": False, "message": f"{_windows_unavailable()} No approver app is paired either. Tell the user."}
     if name in handoffs and not handoffs[name].done():
         return {"ok": True, "message": f"A hand-off for '{name}' is already on the user's approver app."}
-    if any(not t.done() for t in handoffs.values()):
+    if _handoff_starting or any(not t.done() for t in handoffs.values()):
         return {"ok": False, "message": "The user is already signing in to something else on their phone. Try again after."}
     try:
         origin = origin_of(body.url)
@@ -320,13 +320,29 @@ async def _start_handoff(name: str, body: SignInIn) -> dict:
     if _handoff_quiet.get(origin, 0) > time.time():
         return {"ok": False, "message": f"The user declined or did not answer a sign-in to {origin} just now. Do not ask again yet."}
     broker = _broker()
-    ctx = await _ctx_for(name, headless=True)
-    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+    # Taken before the first await. Opening the page can take most of a
+    # minute, and a second request arriving meanwhile must find the slot
+    # occupied, or both would ring the phone.
+    _handoff_starting.add(name)
     try:
-        await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
-    except Exception as e:  # nothing to show, so do not ring the phone
-        return {"ok": False, "message": f"Could not open {body.url}: {str(e).splitlines()[0]}"}
-    _touch(name, body.url)
+        ctx = await _ctx_for(name, headless=True)
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        try:
+            await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
+        except Exception as e:  # nothing to show, so do not ring the phone
+            return {"ok": False, "message": f"Could not open {body.url}: {str(e).splitlines()[0]}"}
+        _touch(name, body.url)
+        return _run_handoff(name, body, origin, page, channel)
+    finally:
+        _handoff_starting.discard(name)
+
+
+def _run_handoff(name: str, body: SignInIn, origin: str, page, channel) -> dict:
+    """Ring the phone and start the stream. No awaits: the slot passes from "starting" to "live" in one step."""
+    from agent_auth import handoff
+    from agent_auth.approvals.models import AgentInfo
+
+    broker = _broker()
     signed, stream_private = handoff.build_request(
         broker_id=broker.broker_id,
         key=broker.key,

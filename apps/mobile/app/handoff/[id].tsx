@@ -19,6 +19,7 @@ import {
   type Frame,
   type InputEvent,
   PhoneStream,
+  StreamOpening,
   buildHandoffDecision,
   shownOrigin,
   streamKeyPair,
@@ -74,6 +75,7 @@ export default function HandoffScreen() {
     const relay = relayFor(state.pairing);
     (async () => {
       let after = 0;
+      const opening = new StreamOpening(Date.now());
       while (alive) {
         let got;
         try {
@@ -82,10 +84,17 @@ export default function HandoffScreen() {
           await new Promise((r) => setTimeout(r, 1000));
           continue;
         }
-        if (got === "ended") {
-          if (alive) setState({ kind: "ended", why: "Your computer closed the page." });
+        const reading = opening.read(got === "ended", Date.now());
+        if (reading === "not_yet") {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+        if (reading !== "open") {
+          const why = reading === "closed" ? "Your computer closed the page." : "Your computer did not start the page.";
+          if (alive) setState({ kind: "ended", why });
           return;
         }
+        if (got === "ended") return; // unreachable: "open" is never read from an ended poll
         if (got === null) continue;
         after = got.seq;
         try {

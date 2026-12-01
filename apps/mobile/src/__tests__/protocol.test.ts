@@ -9,7 +9,7 @@ import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, canonicalString, sha256B64u } from "../protocol/canonical";
-import { PhoneStream, buildHandoffDecision, checkHandoff, streamKeys } from "../handoff/handoff";
+import { PhoneStream, StreamOpening, buildHandoffDecision, checkHandoff, streamKeys } from "../handoff/handoff";
 import type { SignedHandoffRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
 import {
   TransferMismatch,
@@ -301,5 +301,23 @@ describe("hand-off", () => {
 
   it("puts no key in a decline", () => {
     expect(buildHandoffDecision(handoff.request, "dev_test", "deny", LIVE, "x").stream_key).toBe("");
+  });
+});
+
+describe("waiting for the computer to open the stream", () => {
+  it("treats a missing stream as not yet open until it has been seen, then as closed", () => {
+    const opening = new StreamOpening(1_000, 20_000);
+    // The phone polls the moment it has sent its approval; the computer has not opened the stream yet.
+    expect(opening.read(true, 1_050)).toBe("not_yet");
+    expect(opening.read(true, 9_000)).toBe("not_yet");
+    expect(opening.read(false, 9_500)).toBe("open");
+    expect(opening.read(false, 60_000)).toBe("open");
+    expect(opening.read(true, 60_500)).toBe("closed");
+  });
+
+  it("gives up on a stream that never opens", () => {
+    const opening = new StreamOpening(1_000, 20_000);
+    expect(opening.read(true, 20_999)).toBe("not_yet");
+    expect(opening.read(true, 21_000)).toBe("never_opened");
   });
 });
