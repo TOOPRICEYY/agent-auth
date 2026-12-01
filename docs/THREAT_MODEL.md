@@ -238,8 +238,8 @@ stored login into the browser you use yourself, for sites where you set
 `fill_in_browser = true`. What that changes:
 
 - **For an agent with MCP tools only (level 0): it can ask, and nothing
-  more.** `fill_in_my_browser` names a site; the extension acts only on the
-  tab in front, only if Chrome says that tab is on that site, and only after
+  more.** `fill_in_my_browser` names a site; the extension acts only on a
+  tab Chrome says is on that site (in front or not), and only after
   the phone approves a request that says the agent asked. The answer goes to
   the extension, and the agent hears how it ended. On by default where
   `fill_in_browser` is on; `agent_fill = false` per site, the phone's "never

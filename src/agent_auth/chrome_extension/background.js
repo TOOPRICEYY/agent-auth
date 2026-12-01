@@ -22,8 +22,8 @@
 //      Nothing secret is written to storage or logged.
 //   5. Who asked? Usually you, by clicking. The agent may ask too (the last
 //      section of this file), and then the rules tighten: it names a site and
-//      nothing else, only the tab in front is filled and only if Chrome says
-//      it is on that site, the phone is told the agent asked, the form is
+//      nothing else, only a tab Chrome says is on that site is filled (in
+//      front or not), the phone is told the agent asked, the form is
 //      submitted at once, and nothing is held afterwards.
 
 import { ensureKeys } from "./keys.js";
@@ -302,8 +302,10 @@ function forget() {
 //   * Only where you allowed it: Chrome lets an extension touch a page nobody
 //     clicked on only with site access, which you grant on the options page.
 //     No grant, no listening.
-//   * Only the tab in front, and only if Chrome's record of it is the site
-//     named. The request cannot name a tab, a frame or a URL to open.
+//   * Only a tab whose page Chrome says is on the site named: the one in front
+//     if it is, otherwise the one used last; it need not be in front. The
+//     request cannot name a tab, a frame or a URL to open, and the tab is
+//     looked at again after the phone answers.
 //   * The phone is asked first and told the agent asked; the four digits are
 //     on this extension's toolbar badge meanwhile.
 //   * The form is submitted in the same step and nothing is kept afterwards,
@@ -314,14 +316,32 @@ function forget() {
 
 const PATTERNS = ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"];
 
-/** Is this tab still the one in front, in the window last used? Checked again after the phone answers. */
-async function stillInFront(tabId) {
+/**
+ * The tab to act on for the agent: one whose page Chrome says is on that site,
+ * whether or not it is in front. The tab in front if it qualifies, otherwise
+ * the one used most recently. Null if no tab is open on the site.
+ */
+async function tabFor(origin) {
+  let tabs = [];
   try {
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    return tab?.id === tabId;
+    tabs = await chrome.tabs.query({});
   } catch {
-    return false;
+    return null;
   }
+  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  const on = [];
+  for (const tab of tabs) {
+    if (tab.id === undefined) continue;
+    const site = await originOf(tab.id);
+    if (site?.origin === origin) on.push({ tab, site });
+  }
+  on.sort((a, b) => (b.tab.id === front?.id) - (a.tab.id === front?.id) || (b.tab.lastAccessed ?? 0) - (a.tab.lastAccessed ?? 0));
+  return on[0] ?? null;
+}
+
+/** Whether the tab is still on that site: looked at again just before anything is put into it. */
+async function stillOn(tabId, origin) {
+  return (await originOf(tabId))?.origin === origin;
 }
 const RETRY_MS = 5_000;
 let agentPort = null;
@@ -364,11 +384,11 @@ async function agentFill(wish) {
   if (!(await mayTouch(wish.origin))) {
     return done("not_allowed", "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page.");
   }
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const site = tab?.id === undefined ? null : await originOf(tab.id);
-  if (!site || site.origin !== wish.origin) {
-    return done("wrong_tab", "The tab in front in Chrome is not on that site, so the phone was not asked and nothing was filled.");
+  const found = await tabFor(wish.origin);
+  if (!found) {
+    return done("wrong_tab", "No tab in Chrome is open on that site, so the phone was not asked. Open the site in a tab first.");
   }
+  const { tab, site } = found;
   const tabId = tab.id;
   const wantsPassword = wish.methods.includes("password");
   let seen;
@@ -419,9 +439,8 @@ async function agentFill(wish) {
     }
     if (opened.totp) what.code = await totpCode(opened.totp, Math.floor(Date.now() / 1000));
     if (opened.otp) what.code = opened.otp;
-    // The person may have switched tabs or windows while the phone was asked.
-    // Only the tab in front is ever filled for the agent, so look again now.
-    if (!(await stillInFront(tabId))) throw new Error("the tab was no longer the one in front, so nothing was filled");
+    // The tab may have moved on while the phone was asked: fill it only if it is still on the approved site.
+    if (!(await stillOn(tabId, site.origin))) throw new Error("the tab left the site meanwhile, so nothing was filled");
     const documentIds = await framesOf(tabId, site.origin);
     const results = documentIds.length
       ? await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: fillFrame, args: [site.origin, what, { submit: true }] })
@@ -458,7 +477,7 @@ async function agentFill(wish) {
 // sealed to this extension. They are set through chrome.cookies and the tab
 // moves on, signed in. The agent that drives this browser never has a page
 // with the password in it. The same rules as a fill decide whether to act at
-// all: the tab in front, on the site named, where you allowed it.
+// all: a tab on the site named, where you allowed it.
 
 const LOAD_MS = 20_000;
 
@@ -487,11 +506,11 @@ async function agentSession(wish) {
   if (!granted) {
     return done("not_allowed", "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page.");
   }
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const site = tab?.id === undefined ? null : await originOf(tab.id);
-  if (!site || site.origin !== wish.origin) {
-    return done("wrong_tab", "The tab in front in Chrome is not on that site, so the phone was not asked and nothing was changed.");
+  const found = await tabFor(wish.origin);
+  if (!found) {
+    return done("wrong_tab", "No tab in Chrome is open on that site, so the phone was not asked. Open the site in a tab first.");
   }
+  const { tab, site } = found;
   const tabId = tab.id;
   const keys = await ensureKeys();
   const ask = newAsk();
@@ -513,7 +532,6 @@ async function agentSession(wish) {
     }
     const opened = await openSession(answer, { origin: site.origin, nonce: ask.nonce, code: ask.code }, keys, Math.floor(Date.now() / 1000));
     if ((await originOf(tabId))?.origin !== site.origin) throw new Error("the tab moved to another site meanwhile");
-    if (!(await stillInFront(tabId))) throw new Error("the tab was no longer the one in front");
     let set = 0;
     for (const cookie of opened.cookies) {
       const details = cookieToSet(cookie, site.origin);
@@ -586,11 +604,11 @@ async function agentPasskey(wish) {
   if (!(await mayTouch(wish.origin))) {
     return done("not_allowed", "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page.");
   }
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const site = tab?.id === undefined ? null : await originOf(tab.id);
-  if (!site || site.origin !== wish.origin) {
-    return done("wrong_tab", "The tab in front in Chrome is not on that site, so the phone was not asked.");
+  const found = await tabFor(wish.origin);
+  if (!found) {
+    return done("wrong_tab", "No tab in Chrome is open on that site, so the phone was not asked. Open the site in a tab first.");
   }
+  const { tab, site } = found;
   const tabId = tab.id;
   let documentIds = [];
   // Answer the page's waiting request. True only if a document that asked took the answer.
@@ -642,10 +660,10 @@ async function agentPasskey(wish) {
       Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to use its passkey here. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
       return; // the broker has told the agent
     }
-    // The person may have moved on while the phone was asked: answer only the page that asked, still in front.
-    if (!(await stillInFront(tabId)) || (await originOf(tabId))?.origin !== site.origin) {
+    // The tab may have moved on while the phone was asked: answer only the page that asked, still on the site.
+    if (!(await stillOn(tabId, site.origin))) {
       await settle(null);
-      throw new Error("the tab was no longer the one in front");
+      throw new Error("the tab left the site meanwhile");
     }
     if (!(await settle(answer.credential))) {
       throw new Error("the page that asked had reloaded or moved on, so its passkey request was not answered");

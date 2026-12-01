@@ -97,10 +97,13 @@ What happens when it asks:
 1. The agent names a site, what to fill (`password`, `code` for an
    authenticator code, or `phone_code` for one you type on the phone) and a
    reason. It does not name a tab, a frame or an address to open.
-2. The extension looks at **the tab in front** in the window you last used. If
-   Chrome's own record of that tab is not the site named, it stops: your phone
-   is not asked and the agent is told "wrong tab". The same if the page has no
-   field to fill, or its password field is not inside a form.
+2. The extension picks **a tab on the site named**, by Chrome's own record of
+   each tab's address: the tab in front if it is on that site, otherwise the
+   one used most recently. It need not be in front, so the agent can work in a
+   background tab. If no tab is open on the site, it stops: your phone is not
+   asked and the agent is told "wrong tab". The same if the page has no field
+   to fill, or its password field is not inside a form. After you approve, the
+   tab is checked again and filled only if it is still on that site.
 3. Your phone shows **Requested by the agent, not by you**, the site and
    account, the agent's reason marked as unverified, the page's title, and four
    digits. The same digits are on the extension's toolbar button.
@@ -137,7 +140,7 @@ secret is in it.
 `fill_in_my_browser(url, fill="passkey", account, reason)` signs a page in your
 Chrome in with a passkey stored for the agent (`agent-auth passkey add`).
 
-1. As for a fill, the extension checks the tab in front is on the site named.
+1. As for a fill, the extension picks a tab on the site named, in front or not.
 2. It wraps the page's `navigator.credentials.get` for that one question,
    then presses the page's passkey button (the same button rule as
    `passkey_button` in policy) unless the page asked by itself already.

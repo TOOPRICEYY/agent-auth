@@ -590,8 +590,8 @@ async def browser_fill(body: FillIn):
 
 
 # The agent asking for a fill in the person's own Chrome. The agent names a
-# site; the extension, which is listening, fills the tab in front if and only
-# if Chrome says that tab is on that site, after the phone approves. What the
+# site; the extension, which is listening, fills a tab Chrome says is on that
+# site (in front or not), after the phone approves. What the
 # agent gets back is how it ended, in words. See approvals/agent_fill.py.
 
 _AGENT_FILL_KINDS = {"password": "password", "code": "totp", "phone_code": "otp"}

@@ -53,7 +53,7 @@ def complete_sign_in(name: str) -> str:
 
 @mcp.tool()
 def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -> str:
-    """Sign the user's own Chrome in to a site, on the tab in front. Try this first.
+    """Sign the user's own Chrome in to a site open in one of its tabs. Try this first.
 
     For when you are driving the user's everyday Chrome and reach a sign-in
     page. The user approves on their phone (it shows that you asked, and
@@ -62,8 +62,10 @@ def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -
     moves on, signed in. No password is put into the page. You get back how
     it ended, nothing else. It can take a minute or two.
 
-    `url` is the sign-in page's address. You do not choose a tab: it happens
-    only if the tab in front in Chrome is on that site.
+    `url` is the sign-in page's address. You do not choose a tab: a tab on
+    that site is used (the one in front if it is, else the one used last); it
+    need not be in front. If no tab is open on the site, the answer is
+    wrong_tab: open it first.
     `account` is needed only when several are stored for the site.
 
     If the answer is not_accepted or failed (some sites tie a session to the
@@ -83,7 +85,7 @@ def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -
 
 @mcp.tool()
 def fill_in_my_browser(url: str, fill: str = "password", account: str | None = None, reason: str = "") -> str:
-    """Ask for a login to be filled into the user's own Chrome, on the tab in front.
+    """Ask for a login to be filled into the user's own Chrome, in a tab on that site.
 
     Prefer sign_in_my_browser, which puts no password into the page; use this
     when that answers not_accepted or failed, or for a code on a later page.
@@ -94,8 +96,8 @@ def fill_in_my_browser(url: str, fill: str = "password", account: str | None = N
     you but how it ended.
 
     `url` is the page's address; only its site (scheme, host, port) is used.
-    You do not choose a tab: the fill happens only if the tab in front in
-    Chrome is on that site, so bring that tab to the front first.
+    You do not choose a tab: a tab on that site is filled (the one in front
+    if it is, else the one used last); it need not be in front.
     `fill` is "password" (username and password, and the form is submitted),
     "code" (authenticator code), "phone_code" (a code the user types on
     their phone) or "passkey" (the agent's own passkey for the site: the

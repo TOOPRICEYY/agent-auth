@@ -5,8 +5,8 @@ starts one: "fill the login on the page I am on". What keeps that from being a
 way to pour secrets wherever the agent likes:
 
   * The agent names a site and nothing else. It does not choose a tab or a
-    frame. The extension fills only the tab in front, and only if Chrome's own
-    record of that tab's address is the site named; otherwise nothing happens.
+    frame. The extension fills only a tab whose address, by Chrome's own record,
+    is the site named (in front or not); with no such tab nothing happens.
   * Every one is approved on the phone, which says the agent asked and shows
     the agent's reason as the agent's (unverified) words.
   * One at a time, quiet for a minute after a Deny, and the owner can end it

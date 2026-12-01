@@ -536,43 +536,44 @@ def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
     rig.send({"type": "seen", "tabId": tab})
 
 
-def test_the_agent_cannot_have_a_tab_filled_that_is_not_in_front_or_not_on_that_site(rig):
+def test_a_tab_on_the_site_is_filled_even_behind_another_and_no_tab_means_nothing(rig):
+    rig.site.posts.clear()
     rig.page.goto(f"{rig.site.origin}/login")
-    # Another site's page is in front; the site the agent names is open behind it.
+    # Another site's page is in front; the site the agent names is open behind it. That tab is the one filled.
     front = rig.context.new_page()
     front.goto(f"{rig.other_origin}/login")
     front.bring_to_front()
     answer = rig.agent_asks()
+    rig.phone_answers()
     until(lambda: answer, what="the agent's answer")
-    assert answer["status"] == "wrong_tab" and rig.pending() == []
-    for page in (rig.page, front):
-        assert page.input_value("input[name=password]") == ""
-    # Naming the site that is in front does not help where the owner has not allowed filling.
+    assert answer["status"] == "filled", answer
+    rig.page.wait_for_url("**/login/totp")
+    assert [path for path, _ in rig.site.posts] == ["/login"]
+    assert front.input_value("input[name=password]") == ""  # the other site's page is untouched
+    rig.send({"type": "seen", "tabId": rig.tab()})
+    # Naming the other site does not help where the owner has not allowed filling.
     answer = rig.agent_asks(origin=rig.other_origin)
     until(lambda: answer, what="the agent's answer")
     assert answer["status"] == "off" and rig.pending() == []
-    # One of the extension's own pages in front: no site at all.
-    rig.ext_page.bring_to_front()
+    # No tab open on the site at all: nothing is asked.
+    rig.page.goto(f"{rig.other_origin}/blank")
     answer = rig.agent_asks()
     until(lambda: answer, what="the agent's answer")
     assert answer["status"] == "wrong_tab" and rig.pending() == []
     front.close()
+    rig.page.bring_to_front()
 
 
-def test_nothing_is_filled_if_another_tab_came_to_the_front_while_the_phone_was_asked(rig):
+def test_nothing_is_filled_if_the_tab_left_the_site_while_the_phone_was_asked(rig):
     rig.page.goto(f"{rig.site.origin}/login")
     rig.page.bring_to_front()
-    other = rig.context.new_page()
-    other.goto(f"{rig.site.origin}/blank")
-    rig.page.bring_to_front()
     answer = rig.agent_asks()
-    rig.phone_answers(before=other.bring_to_front)
+    rig.phone_answers(before=lambda: rig.page.goto(f"{rig.other_origin}/login"))
     until(lambda: answer, what="the agent's answer")
-    assert answer["status"] == "failed" and "no longer the one in front" in answer["detail"]
+    assert answer["status"] == "failed" and "left the site" in answer["detail"]
     assert rig.page.input_value("input[name=password]") == ""
+    rig.page.goto(f"{rig.site.origin}/login")
     rig.send({"type": "seen", "tabId": rig.tab()})
-    other.close()
-    rig.page.bring_to_front()
 
 
 def test_the_agent_has_chrome_signed_in_by_session_hand_over(rig):
@@ -582,8 +583,11 @@ def test_the_agent_has_chrome_signed_in_by_session_hand_over(rig):
     try:
         rig.page.goto(f"{rig.site.origin}/account")  # behind the login: this browser has no session yet
         assert rig.page.locator("input[type=password]").count() == 1
-        rig.page.bring_to_front()
         tab = rig.tab()
+        # Behind another site's page: the hand-over does not need the tab in front.
+        front = rig.context.new_page()
+        front.goto(f"{rig.other_origin}/blank")
+        front.bring_to_front()
         rig.page.evaluate("""() => { window.typed = []; for (const el of document.querySelectorAll("input"))
                                        el.addEventListener("input", () => window.typed.push(el.name)); }""")
         answer = rig.agent_signs_in()
@@ -607,6 +611,7 @@ def test_the_agent_has_chrome_signed_in_by_session_hand_over(rig):
         # The broker's own profile for it is gone.
         assert not any(p.name.startswith("handover-") for p in (rig.home / "profiles").glob("*"))
         rig.send({"type": "seen", "tabId": tab})
+        front.close()
     finally:
         rig.site.require_session = False
         rig.context.clear_cookies()
@@ -629,8 +634,8 @@ def test_a_site_that_does_not_take_the_session_is_reported_so_the_agent_can_fill
         rig.context.clear_cookies()
 
 
-def test_a_hand_over_for_a_tab_not_in_front_changes_nothing(rig):
-    rig.page.goto(f"{rig.site.origin}/account")
+def test_a_hand_over_with_no_tab_on_the_site_changes_nothing(rig):
+    rig.page.goto(f"{rig.other_origin}/blank")
     front = rig.context.new_page()
     front.goto(f"{rig.other_origin}/login")
     front.bring_to_front()
