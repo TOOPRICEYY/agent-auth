@@ -253,6 +253,10 @@ describe("helpers", () => {
     expect(() => parseOffer(versioned(1))).toThrow(/older/);
     expect(() => parseOffer(versioned(3))).toThrow(/newer/);
     expect(() => parseOffer(`agentauth://pair#${b64uEncode(utf8(JSON.stringify({ ...body, relay: "javascript:1" })))}`)).toThrow();
+    // A phone cannot use plain http; say what to do, not "fetch failed".
+    expect(() =>
+      parseOffer(`agentauth://pair#${b64uEncode(utf8(JSON.stringify({ ...body, relay: "http://100.65.210.52:8787" })))}`),
+    ).toThrow(/without HTTPS/);
   });
 
   it("finds the code in an SMS", () => {

@@ -11,25 +11,63 @@ relay can see" in docs/ARCHITECTURE.md); it cannot approve a login.
 
 ## Run
 
+On the computer the broker runs on, `agent-auth relay install` (or the
+separate-user installer) sets all of this up as a service; see
+docs/GUIDE.md. By hand:
+
     pip install -e services/relay
-    RELAY_ADMIN_TOKEN=$(openssl rand -hex 24) agent-auth-relay
+    RELAY_ADMIN_TOKEN_FILE=~/.agent-auth-relay-token RELAY_STATE=~/.agent-auth-relay/mailboxes.json agent-auth-relay
+    tailscale serve --bg --https=8443 http://127.0.0.1:8787
 
-or `docker build -t agent-auth-relay services/relay`.
+or `docker build -t agent-auth-relay services/relay`, behind your own TLS.
 
-Put it somewhere the phone and the broker can both reach: a tailnet address is
-the simplest (nothing public), a small VPS behind TLS also works.
+The phone needs HTTPS (iOS and Android refuse plain http from an app), so the
+relay goes on loopback with an HTTPS front on the same machine. It refuses
+any listen address that is neither loopback nor a Tailscale address unless
+`RELAY_PUBLIC=1`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RELAY_HOST` | `127.0.0.1` | Listen address. |
+| `RELAY_HOST` | `127.0.0.1` | Listen address: loopback or a Tailscale address. |
+| `RELAY_PUBLIC` | unset | `1` allows any other address. Only with TLS terminated in front. |
 | `RELAY_PORT` | `8787` | Listen port. |
-| `RELAY_ADMIN_TOKEN` | unset | If set, creating a mailbox needs it as a bearer token. Set it on anything not private. |
-| `RELAY_PUSH` | `expo` | `expo`, `ntfy` or `none`. |
+| `RELAY_ADMIN_TOKEN_FILE` | unset | File holding the token that creating a mailbox needs. Preferred. |
+| `RELAY_ADMIN_TOKEN` | unset | The same, in the environment. Without either, anyone who can reach the relay can create mailboxes. |
+| `RELAY_STATE` | unset | File for the mailbox list (tokens hashed). Unset, mailboxes are lost on restart and phones must pair again. |
+| `RELAY_PUSH` | `expo` | `apns`, `expo`, `ntfy` or `none`, or several with commas (`apns,expo`). |
+| `APNS_KEY_FILE` | unset | With `apns`: the `AuthKey_<KEY ID>.p8` from the Apple Developer account. Readable by the relay's account only. |
+| `APNS_KEY_ID` | from the file name | The key's ten-character id. |
+| `APNS_TEAM_ID` | unset | Your Apple team id. |
+| `APNS_TOPIC` | unset | The app's bundle id, `com.gabrielprice.agentauth`. |
 | `NTFY_URL` | `https://ntfy.sh` | ntfy server, when `RELAY_PUSH=ntfy`. |
 
-State is in memory. A restart drops pending requests, which simply time out on
-the broker, and mailboxes, which means pairing again. Persisting mailboxes is
-the first thing to add.
+### Push straight to Apple
+
+`RELAY_PUSH=apns` sends to Apple's push service directly over HTTP/2, signed
+with a token made from your APNs key: no Expo account, and nothing between
+the relay and Apple. It runs both of Apple's environments, as providers
+`apns` (TestFlight and App Store builds) and `apns-sandbox` (development
+builds); the app registers under the one its build uses. A key made for
+production only rings production builds.
+
+The push is the same doorbell as every other provider: a title, a fixed
+sentence and the request id. Set it up with
+
+    agent-auth relay install --apns-key ~/Downloads/AuthKey_XXXXXXXXXX.p8 --apns-team TEAMID
+
+or, in separate-user mode,
+
+    sudo scripts/install-separate-user.sh --relay-apns-key ~/Downloads/AuthKey_XXXXXXXXXX.p8 --relay-apns-team TEAMID
+
+Either copies the key into the relay's own directory (mode 600, owned by the
+relay's account in separate-user mode) and remembers which key, team and
+topic, so later runs without the options keep push on. The service definition
+names the file, never its contents. Your downloaded copy can then be deleted.
+If the key or team is wrong the relay still starts, logs why, and rings
+nothing through Apple.
+
+Requests in flight are in memory only. A restart drops them; they time out on
+the broker, which asks again.
 
 ## API
 

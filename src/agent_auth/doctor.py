@@ -52,9 +52,25 @@ def _sudo(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15)
 
 
+def _relay(home: Path, install: str) -> tuple[list[str], list[str]]:
+    from agent_auth import relay_service
+
+    config = relay_service.load(home)
+    if config is None:
+        return [f"no relay is installed on this computer (fine if yours runs elsewhere; else: {install})"], []
+    return relay_service.check(config)
+
+
 def run() -> int:
     installed = separate.load()
     if installed is None:
+        from agent_auth import ensure_home
+
+        notes, problems = _relay(ensure_home(), "agent-auth relay install")
+        for line in notes:
+            print(f"  ok       {line}")
+        for line in problems:
+            print(f"  PROBLEM  {line}")
         print("Isolation level 1: the broker runs as you.")
         print("  An agent that can run commands as you can read and change the broker's files:")
         print("  add an approver of its own, forge a request to your phone, or alter the code.")
@@ -143,6 +159,10 @@ def run() -> int:
 
     if not _can_read(installed.client_token_path):
         problems.append(f"you cannot read {installed.client_token_path}, so the agent's tools cannot reach the broker")
+
+    relay_notes, relay_problems = _relay(separate.CONFIG_DIR, "run the installer again without --no-relay")
+    notes += relay_notes
+    problems += relay_problems
 
     for line in notes:
         print(f"  ok       {line}")

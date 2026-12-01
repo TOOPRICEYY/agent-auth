@@ -7,6 +7,10 @@
 #   sudo scripts/install-separate-user.sh --migrate       also copy that user's existing ~/.agent-auth state
 #   sudo scripts/install-separate-user.sh --python PATH   use this interpreter (must not be writable by the user)
 #   sudo scripts/install-separate-user.sh --lock-python   macOS: make the python.org Python root-only first (asks)
+#   sudo scripts/install-separate-user.sh --relay-url URL  your own HTTPS address for the relay, instead of Tailscale's
+#   sudo scripts/install-separate-user.sh --no-relay      no relay on this computer (yours runs elsewhere)
+#   sudo scripts/install-separate-user.sh --relay-apns-key ~/AuthKey_XXXXXXXXXX.p8 --relay-apns-team TEAMID
+#                                          push straight to Apple; the key moves to the relay's account
 #   sudo scripts/install-separate-user.sh --uninstall     remove the rule, config and code (keeps the vault and the account)
 #
 # What it does, all of it visible below:
@@ -14,6 +18,8 @@
 #   2. installs the code into a root-owned directory
 #   3. writes a token for the agent's tools, and the config that points at the broker
 #   4. adds ONE sudoers line: the login user may start the daemon as the service account
+#   5. runs the relay (the mailbox your phone talks to) at boot, as a third account of its
+#      own, on loopback, with HTTPS in front of it through Tailscale
 set -euo pipefail
 
 # Under sudo, PATH can still be the caller's (macOS keeps it). Every bare
@@ -35,10 +41,24 @@ PYTHON_OVERRIDE=""
 UNINSTALL=0
 LOCK_PYTHON=0
 FRAMEWORK=/Library/Frameworks/Python.framework
+RELAY=1
+RELAY_URL=""
+RELAY_PORT="8787"
+RELAY_HTTPS_PORT="8443"
+RELAY_PUSH=""
+RELAY_APNS_KEY=""
+RELAY_APNS_KEY_ID=""
+RELAY_APNS_TEAM=""
+RELAY_APNS_TOPIC=""
+RELAY_LABEL="com.agentauth.relay"
+RELAY_PLIST="/Library/LaunchDaemons/$RELAY_LABEL.plist"
+RELAY_UNIT="/etc/systemd/system/agent-auth-relay.service"
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 case "$(uname -s)" in
-  Darwin) SERVICE_USER="_agentauth"; SERVICE_HOME="/var/db/agent-auth" ;;
-  Linux)  SERVICE_USER="agentauth";  SERVICE_HOME="/var/lib/agent-auth" ;;
+  Darwin) SERVICE_USER="_agentauth"; SERVICE_HOME="/var/db/agent-auth"
+          RELAY_USER="_agentauthrelay"; RELAY_HOME="/var/db/agent-auth-relay" ;;
+  Linux)  SERVICE_USER="agentauth";  SERVICE_HOME="/var/lib/agent-auth"
+          RELAY_USER="agentauthrelay"; RELAY_HOME="/var/lib/agent-auth-relay" ;;
   *) echo "Unsupported system: $(uname -s)" >&2; exit 1 ;;
 esac
 
@@ -50,8 +70,17 @@ while [ $# -gt 0 ]; do
     --python) PYTHON_OVERRIDE="$2"; shift 2 ;;
     --migrate) MIGRATE=1; shift ;;
     --lock-python) LOCK_PYTHON=1; shift ;;
+    --no-relay) RELAY=0; shift ;;
+    --relay-url) RELAY_URL="$2"; shift 2 ;;
+    --relay-port) RELAY_PORT="$2"; shift 2 ;;
+    --relay-https-port) RELAY_HTTPS_PORT="$2"; shift 2 ;;
+    --relay-push) RELAY_PUSH="$2"; shift 2 ;;
+    --relay-apns-key) RELAY_APNS_KEY="$2"; shift 2 ;;
+    --relay-apns-key-id) RELAY_APNS_KEY_ID="$2"; shift 2 ;;
+    --relay-apns-team) RELAY_APNS_TEAM="$2"; shift 2 ;;
+    --relay-apns-topic) RELAY_APNS_TOPIC="$2"; shift 2 ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -59,12 +88,28 @@ done
 [ "$(id -u)" = "0" ] || { echo "Run this with sudo." >&2; exit 1; }
 BINARY="$PREFIX/bin/agent-auth"
 
+stop_relay() {  # stop the relay service and remove its definition, if there is one
+  if [ "$(uname -s)" = "Darwin" ]; then
+    launchctl bootout "system/$RELAY_LABEL" 2>/dev/null || true
+    rm -f "$RELAY_PLIST"
+  else
+    if [ -d /run/systemd/system ] && [ -f "$RELAY_UNIT" ]; then
+      systemctl disable --now agent-auth-relay.service >/dev/null 2>&1 || true
+    fi
+    rm -f "$RELAY_UNIT"
+    [ -d /run/systemd/system ] && systemctl daemon-reload || true
+  fi
+}
+
 if [ "$UNINSTALL" = "1" ]; then
-  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token"
+  stop_relay
+  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   rm -rf "$PREFIX"
   echo "Removed the sudoers rule, the config and $PREFIX."
   echo "The vault and keys are still in $SERVICE_HOME, owned by $SERVICE_USER. Delete them yourself if you mean to."
+  echo "The relay was stopped. Its mailboxes are still in $RELAY_HOME. If Tailscale was serving it:"
+  echo "  tailscale serve --https=$RELAY_HTTPS_PORT off"
   if [ "$(uname -s)" = "Darwin" ]; then
     echo "The $SERVICE_USER account was kept, since it owns them. To remove both:"
     echo "  sudo rm -rf $SERVICE_HOME && sudo dscl . -delete /Users/$SERVICE_USER && sudo dscl . -delete /Groups/$SERVICE_USER"
@@ -76,40 +121,71 @@ fi
 
 [ -n "$LOGIN_USER" ] && [ "$LOGIN_USER" != "root" ] || { echo "Say which login user the agent runs as: --user NAME" >&2; exit 1; }
 id "$LOGIN_USER" >/dev/null 2>&1 || { echo "No such user: $LOGIN_USER" >&2; exit 1; }
-case "$LOGIN_USER$PREFIX$PORT" in *[!A-Za-z0-9_./-]*) echo "Unexpected characters in --user, --prefix or --port." >&2; exit 1 ;; esac
+case "$LOGIN_USER$PREFIX$PORT$RELAY_PORT$RELAY_HTTPS_PORT" in *[!A-Za-z0-9_./-]*) echo "Unexpected characters in --user, --prefix or a port." >&2; exit 1 ;; esac
+case "$RELAY_PUSH" in *[!a-z,-]*) echo "--relay-push is one of expo, apns, ntfy, none, or several with commas." >&2; exit 1 ;; esac
+case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) echo "Unexpected characters in an --relay-apns option." >&2; exit 1 ;; esac
+case "$RELAY_URL" in
+  "") ;;
+  *[!A-Za-z0-9_.:/-]*|http://*) echo "--relay-url must be a plain https:// address (phones refuse http)." >&2; exit 1 ;;
+  https://*) ;;
+  *) echo "--relay-url must start with https://" >&2; exit 1 ;;
+esac
 LOGIN_GROUP="$(id -gn "$LOGIN_USER")"
 LOGIN_HOME="$(eval echo "~$LOGIN_USER")"
 
-echo "==> 1/4 service account $SERVICE_USER"
-if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+make_account() {  # $1 = name, $2 = home, $3 = description: an account that cannot log in
+  id "$1" >/dev/null 2>&1 && return 0
   if [ "$(uname -s)" = "Darwin" ]; then
     # A hidden account with no password and no shell. Ids below 500 do not
     # appear in the login window.
-    NEXT_ID=401
-    while dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$NEXT_ID" \
-       || dscl . -list /Groups PrimaryGroupID | awk '{print $2}' | grep -qx "$NEXT_ID"; do
-      NEXT_ID=$((NEXT_ID + 1))
+    local next=401
+    while dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$next" \
+       || dscl . -list /Groups PrimaryGroupID | awk '{print $2}' | grep -qx "$next"; do
+      next=$((next + 1))
     done
-    dscl . -create "/Groups/$SERVICE_USER"
-    dscl . -create "/Groups/$SERVICE_USER" PrimaryGroupID "$NEXT_ID"
-    dscl . -create "/Users/$SERVICE_USER"
-    dscl . -create "/Users/$SERVICE_USER" UniqueID "$NEXT_ID"
-    dscl . -create "/Users/$SERVICE_USER" PrimaryGroupID "$NEXT_ID"
-    dscl . -create "/Users/$SERVICE_USER" UserShell /usr/bin/false
-    dscl . -create "/Users/$SERVICE_USER" NFSHomeDirectory "$SERVICE_HOME"
-    dscl . -create "/Users/$SERVICE_USER" RealName "agent-auth broker"
-    dscl . -create "/Users/$SERVICE_USER" IsHidden 1
-    dscl . -create "/Users/$SERVICE_USER" Password '*'
+    dscl . -create "/Groups/$1"
+    dscl . -create "/Groups/$1" PrimaryGroupID "$next"
+    dscl . -create "/Users/$1"
+    dscl . -create "/Users/$1" UniqueID "$next"
+    dscl . -create "/Users/$1" PrimaryGroupID "$next"
+    dscl . -create "/Users/$1" UserShell /usr/bin/false
+    dscl . -create "/Users/$1" NFSHomeDirectory "$2"
+    dscl . -create "/Users/$1" RealName "$3"
+    dscl . -create "/Users/$1" IsHidden 1
+    dscl . -create "/Users/$1" Password '*'
   else
-    useradd --system --user-group --home-dir "$SERVICE_HOME" --shell /usr/sbin/nologin "$SERVICE_USER"
+    useradd --system --user-group --home-dir "$2" --shell /usr/sbin/nologin "$1"
   fi
-fi
-SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
-mkdir -p "$SERVICE_HOME/.agent-auth"
-chown -R "$SERVICE_USER:$SERVICE_GROUP" "$SERVICE_HOME"
-chmod 700 "$SERVICE_HOME" "$SERVICE_HOME/.agent-auth"
+}
 
-echo "==> 2/4 code in $PREFIX (owned by root)"
+echo "==> 1/5 service account $SERVICE_USER"
+make_account "$SERVICE_USER" "$SERVICE_HOME" "agent-auth broker"
+SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
+# A rule for everything below: root never creates, writes, reads or changes
+# the owner of anything INSIDE a service account's directory. That account
+# can put a link there pointing at any file on the machine, and root would
+# follow it: a chown hands the target over, a write overwrites it, a read
+# copies it out. So root makes the directory itself (its parent is root's,
+# so it cannot be swapped) and everything inside is done as the account.
+as_owner() {  # $1 = account; run the rest as that account, clean environment, in /
+  local who="$1"; shift
+  (cd / && sudo -n -H -u "$who" /usr/bin/env -i PATH=/usr/bin:/bin "$@")
+}
+own_dir() {  # $1 = account, $2 = its directory, whose parent only root can write
+  [ -L "$2" ] && { echo "Refusing: $2 is a link." >&2; exit 1; }
+  [ -d "$2" ] || mkdir "$2"
+  chown -h "$1:$(id -gn "$1")" "$2"
+  chmod 700 "$2"
+}
+new_token() {  # $1 = account, $2 = file: keep the token that is there, or make one, as the account
+  as_owner "$1" /bin/sh -c 'umask 077
+    [ -s "$1" ] || /usr/bin/od -An -N32 -tx1 /dev/urandom | /usr/bin/tr -d " \n" > "$1"
+    chmod 600 "$1"' sh "$2"
+}
+own_dir "$SERVICE_USER" "$SERVICE_HOME"
+as_owner "$SERVICE_USER" /bin/sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$SERVICE_HOME/.agent-auth"
+
+echo "==> 2/5 code in $PREFIX (owned by root)"
 # Two rules for this step.
 #
 # First, the interpreter matters as much as our own code. A virtual environment
@@ -317,7 +393,9 @@ mkdir "$PREFIX/venv"; chown "$SERVICE_USER" "$PREFIX/venv"
 as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # A copy, not an editable install: the running code must not live in a
 # directory the login user can write to.
-as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir "$BUILD/src"
+# The relay goes into the same environment: one root-owned copy of the code,
+# run by two different accounts. Sharing read-only code shares no privilege.
+as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir "$BUILD/src" "$BUILD/src/services/relay"
 finish "$PREFIX/venv"
 mkdir -p "$PREFIX/bin"
 ln -sf "$PREFIX/venv/bin/agent-auth" "$BINARY"
@@ -332,24 +410,24 @@ if [ -n "$FOUND" ]; then
   exit 1
 fi
 
-echo "==> 3/4 token and config in $CONFIG_DIR"
+echo "==> 3/5 token and config in $CONFIG_DIR"
 mkdir -p "$CONFIG_DIR"
 chown root "$CONFIG_DIR"; chmod 755 "$CONFIG_DIR"
 umask 077
 TOKEN_FILE="$SERVICE_HOME/.agent-auth/daemon.token"
-if [ ! -s "$TOKEN_FILE" ]; then
-  "$PREFIX/venv/bin/python" -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$TOKEN_FILE"
-fi
-chown "$SERVICE_USER:$SERVICE_GROUP" "$TOKEN_FILE"; chmod 600 "$TOKEN_FILE"
+new_token "$SERVICE_USER" "$TOKEN_FILE"
 # The agent's copy. It opens the agent-level API only; administration needs a
 # second token that stays in the service account's directory.
-cp "$TOKEN_FILE" "$CONFIG_DIR/client.token"
+# Read as the service account, not as root: were the token a link to some
+# other file, root would copy that file to where the login user can read it.
+as_owner "$SERVICE_USER" /usr/bin/head -c 256 "$TOKEN_FILE" > "$CONFIG_DIR/client.token"
+[ -s "$CONFIG_DIR/client.token" ] || { echo "Could not read the daemon token." >&2; exit 1; }
 chown "$LOGIN_USER:$LOGIN_GROUP" "$CONFIG_DIR/client.token"; chmod 600 "$CONFIG_DIR/client.token"
 umask 022
 printf '{"service_user": "%s", "binary": "%s", "port": %s}\n' "$SERVICE_USER" "$BINARY" "$PORT" > "$CONFIG_DIR/client.json"
 chown root "$CONFIG_DIR/client.json"; chmod 644 "$CONFIG_DIR/client.json"
 
-echo "==> 4/4 sudoers rule (start the daemon, nothing else)"
+echo "==> 4/5 sudoers rule (start the daemon, nothing else)"
 TMP="$(mktemp)"
 cat > "$TMP" <<RULE
 # agent-auth: $LOGIN_USER may start the broker as $SERVICE_USER, with a clean
@@ -366,6 +444,128 @@ visudo -cf "$TMP" >/dev/null || { rm -f "$TMP"; echo "The sudoers rule did not v
 install -m 0440 -o root "$TMP" "$SUDOERS"
 rm -f "$TMP"
 
+VENV_PYTHON="$PREFIX/venv/bin/python"
+RELAY_NOTE=""
+if [ "$RELAY" = "1" ]; then
+  echo "==> 5/5 relay service, as $RELAY_USER"
+  # The relay is the one piece that answers the network, so it gets an
+  # account of its own: breaking into it reaches no vault, key or policy.
+  make_account "$RELAY_USER" "$RELAY_HOME" "agent-auth relay"
+  RELAY_GROUP="$(id -gn "$RELAY_USER")"
+  own_dir "$RELAY_USER" "$RELAY_HOME"
+  # Creating a mailbox takes this token. Two copies, one per account that
+  # needs it, each readable by its owner only. The login user gets none.
+  # Each copy is written by the account that keeps it; see the rule above.
+  new_token "$RELAY_USER" "$RELAY_HOME/admin.token"
+  as_owner "$RELAY_USER" /usr/bin/head -c 256 "$RELAY_HOME/admin.token" \
+    | as_owner "$SERVICE_USER" /bin/sh -c 'umask 077; cat > "$1"; chmod 600 "$1"' sh "$SERVICE_HOME/.agent-auth/relay-admin.token"
+  # Push straight to Apple. The key is read as the login user (so this
+  # script can copy nothing that user could not read themselves), written as
+  # the relay's account into its own directory, readable by it alone, and
+  # checked there by that account. Who it speaks for is kept in $CONFIG_DIR,
+  # so running this again without the options keeps it.
+  APNS_SAVED="$CONFIG_DIR/relay-apns"
+  if [ -n "$RELAY_APNS_KEY" ]; then
+    case "$RELAY_APNS_KEY" in /*) ;; *) RELAY_APNS_KEY="$PWD/$RELAY_APNS_KEY" ;; esac
+    if [ -z "$RELAY_APNS_KEY_ID" ]; then
+      case "$(basename "$RELAY_APNS_KEY")" in
+        AuthKey_??????????.p8) RELAY_APNS_KEY_ID="$(basename "$RELAY_APNS_KEY" .p8)"; RELAY_APNS_KEY_ID="${RELAY_APNS_KEY_ID#AuthKey_}" ;;
+        *) echo "Name the key's id with --relay-apns-key-id (Apple names the file AuthKey_<KEY ID>.p8)." >&2; exit 1 ;;
+      esac
+    fi
+    case "$RELAY_APNS_KEY_ID" in *[!A-Z0-9]*|"") echo "An APNs key id is ten capital letters and digits." >&2; exit 1 ;; esac
+    [ -n "$RELAY_APNS_TEAM" ] || { echo "Pass your Apple team id with --relay-apns-team." >&2; exit 1; }
+    APNS_DEST="$RELAY_HOME/AuthKey_$RELAY_APNS_KEY_ID.p8"
+    as_owner "$LOGIN_USER" /bin/cat -- "$RELAY_APNS_KEY" \
+      | as_owner "$RELAY_USER" /bin/sh -c 'umask 077; rm -f "$1"; cat > "$1"; chmod 600 "$1"' sh "$APNS_DEST"
+    if ! as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
+        --key "$APNS_DEST" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
+      as_owner "$RELAY_USER" /bin/rm -f "$APNS_DEST"
+      echo "That APNs key did not load; nothing was changed for push." >&2; exit 1
+    fi
+    umask 022
+    printf '%s %s %s\n' "$RELAY_APNS_KEY_ID" "$RELAY_APNS_TEAM" "${RELAY_APNS_TOPIC:-com.gabrielprice.agentauth}" > "$APNS_SAVED"
+    chown root "$APNS_SAVED"; chmod 644 "$APNS_SAVED"
+    echo "    APNs key $RELAY_APNS_KEY_ID now belongs to $RELAY_USER. You may delete $RELAY_APNS_KEY."
+  elif [ -f "$APNS_SAVED" ] && [ ! -L "$APNS_SAVED" ]; then
+    read -r RELAY_APNS_KEY_ID SAVED_TEAM SAVED_TOPIC < "$APNS_SAVED" || true
+    RELAY_APNS_TEAM="${RELAY_APNS_TEAM:-$SAVED_TEAM}"; RELAY_APNS_TOPIC="${RELAY_APNS_TOPIC:-$SAVED_TOPIC}"
+    case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) RELAY_APNS_KEY_ID="" ;; esac
+  fi
+  [ -n "$RELAY_PUSH" ] || { [ -n "$RELAY_APNS_KEY_ID" ] && RELAY_PUSH="apns"; } || RELAY_PUSH="expo"
+  case ",$RELAY_PUSH," in
+    *,apns,*) [ -n "$RELAY_APNS_KEY_ID" ] || { echo "--relay-push apns needs --relay-apns-key and --relay-apns-team." >&2; exit 1; } ;;
+    *) RELAY_APNS_KEY_ID="" ;;
+  esac
+  relay_unit() {  # $1 = launchd | systemd: print the service definition
+    /usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service unit --kind "$1" \
+      --program "$PREFIX/venv/bin/agent-auth-relay" --user "$RELAY_USER" --home "$RELAY_HOME" \
+      --port "$RELAY_PORT" --push "$RELAY_PUSH" --apns-key-id "$RELAY_APNS_KEY_ID" \
+      --apns-team "$RELAY_APNS_TEAM" --apns-topic "${RELAY_APNS_TOPIC:-com.gabrielprice.agentauth}"
+  }
+  STARTED=1
+  stop_relay
+  if [ "$(uname -s)" = "Darwin" ]; then
+    relay_unit launchd > "$RELAY_PLIST"
+    chown root:wheel "$RELAY_PLIST"; chmod 644 "$RELAY_PLIST"
+    launchctl bootstrap system "$RELAY_PLIST"
+  else
+    relay_unit systemd > "$RELAY_UNIT"
+    chown root "$RELAY_UNIT"; chmod 644 "$RELAY_UNIT"
+    if [ -d /run/systemd/system ]; then
+      systemctl daemon-reload
+      systemctl enable agent-auth-relay.service >/dev/null 2>&1
+      systemctl restart agent-auth-relay.service
+    else
+      STARTED=0
+      RELAY_NOTE="This machine does not run systemd, so the relay was not started. Its definition is in $RELAY_UNIT."
+    fi
+  fi
+  if [ "$STARTED" = "1" ] && ! /usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service wait --port "$RELAY_PORT"; then
+    RELAY_NOTE="The relay was installed but does not answer on 127.0.0.1:$RELAY_PORT. Look in $RELAY_HOME/relay.log (macOS) or: journalctl -u agent-auth-relay"
+  fi
+  # HTTPS in front, inside the tailnet only. Tailscale's own program does
+  # this. It is run as root only if the login user could not have replaced
+  # it; otherwise as the login user, who on a Mac is the one Tailscale
+  # listens to anyway.
+  if [ -z "$RELAY_URL" ]; then
+    TAILSCALE="$(/usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service tailscale-path)"
+    if [ -z "$TAILSCALE" ]; then
+      RELAY_NOTE="${RELAY_NOTE:+$RELAY_NOTE
+}Tailscale is not installed, so the relay has no HTTPS address and a phone cannot reach it yet.
+Install Tailscale here and on the phone, then run this installer again (or pass --relay-url)."
+    else
+      FRONT_ERR="$(mktemp)"
+      if out_of_reach "$TAILSCALE"; then
+        RELAY_URL="$(/usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service front --port "$RELAY_PORT" --https-port "$RELAY_HTTPS_PORT" 2>"$FRONT_ERR")" || RELAY_URL=""
+      else
+        RELAY_URL="$(cd / && sudo -n -H -u "$LOGIN_USER" /usr/bin/env -i HOME="$LOGIN_HOME" "$VENV_PYTHON" -I -m agent_auth.relay_service front --port "$RELAY_PORT" --https-port "$RELAY_HTTPS_PORT" 2>"$FRONT_ERR")" || RELAY_URL=""
+      fi
+      case "$RELAY_URL" in
+        https://*) case "$RELAY_URL" in *[!A-Za-z0-9_.:/-]*) RELAY_URL="" ;; esac ;;
+        *) RELAY_URL="" ;;
+      esac
+      if [ -z "$RELAY_URL" ]; then
+        RELAY_NOTE="${RELAY_NOTE:+$RELAY_NOTE
+}The relay has no HTTPS address yet: $(tr -d '\000-\037' < "$FRONT_ERR" | cut -c1-600)
+Fix that, then run this installer again."
+      fi
+      rm -f "$FRONT_ERR"
+    fi
+  fi
+  # Public facts only (the token is elsewhere). Root-owned: it decides which
+  # relay `agent-auth pair` trusts with a new pairing.
+  printf '{"port": %s, "https_port": %s, "url": %s, "relay_user": "%s", "relay_home": "%s"}\n' \
+    "$RELAY_PORT" "$RELAY_HTTPS_PORT" "$( [ -n "$RELAY_URL" ] && printf '"%s"' "$RELAY_URL" || printf null )" \
+    "$RELAY_USER" "$RELAY_HOME" > "$CONFIG_DIR/relay.json"
+  chown root "$CONFIG_DIR/relay.json"; chmod 644 "$CONFIG_DIR/relay.json"
+  [ -n "$RELAY_URL" ] && echo "    phones reach the relay at $RELAY_URL"
+else
+  echo "==> 5/5 relay: skipped (--no-relay)"
+  stop_relay
+  rm -f "$CONFIG_DIR/relay.json"
+fi
+
 if [ "$MIGRATE" = "1" ] && [ -d "$LOGIN_HOME/.agent-auth" ]; then
   echo "==> copying existing state from $LOGIN_HOME/.agent-auth"
   echo "    NOTE: those files were writable by $LOGIN_USER until now. If an agent with a shell has"
@@ -373,9 +573,13 @@ if [ "$MIGRATE" = "1" ] && [ -d "$LOGIN_HOME/.agent-auth" ]; then
   # broker.json and broker_key.pem are one identity, and relay.json is how the
   # paired phone is reached: without all three the phone would have to be paired again.
   for f in vault.json devices.json broker.json broker_key.pem relay.json policy.toml audit.jsonl sync.json sync_key.pem peers.json; do
-    if [ -f "$LOGIN_HOME/.agent-auth/$f" ] && [ ! -e "$SERVICE_HOME/.agent-auth/$f" ]; then
-      cp "$LOGIN_HOME/.agent-auth/$f" "$SERVICE_HOME/.agent-auth/$f"
-      chown "$SERVICE_USER:$SERVICE_GROUP" "$SERVICE_HOME/.agent-auth/$f"; chmod 600 "$SERVICE_HOME/.agent-auth/$f"
+    # Read as the login user and written as the service account: root
+    # touches neither side, so a link planted on either gets nobody's rights
+    # but its planter's.
+    if as_owner "$LOGIN_USER" /bin/test -f "$LOGIN_HOME/.agent-auth/$f" \
+        && ! as_owner "$SERVICE_USER" /bin/test -e "$SERVICE_HOME/.agent-auth/$f"; then
+      as_owner "$LOGIN_USER" /bin/cat "$LOGIN_HOME/.agent-auth/$f" \
+        | as_owner "$SERVICE_USER" /bin/sh -c 'umask 077; cat > "$1"; chmod 600 "$1"' sh "$SERVICE_HOME/.agent-auth/$f"
     fi
   done
 fi
@@ -387,8 +591,11 @@ Installed. The broker now runs as $SERVICE_USER; its files are in $SERVICE_HOME.
   Check it, as $LOGIN_USER:      $BINARY doctor
   Administer it (asks for your password):
                                  sudo -H -u $SERVICE_USER $BINARY vault add https://example.com
-                                 sudo -H -u $SERVICE_USER $BINARY pair --relay https://your-relay
+                                 sudo -H -u $SERVICE_USER $BINARY pair
   Point the agent's MCP config at: $BINARY
 
 Type the full path. An "agent-auth" on your PATH could have been put there by the agent.
 DONE
+if [ -n "$RELAY_NOTE" ]; then
+  printf '\nNOT FINISHED, the relay:\n%s\n' "$RELAY_NOTE"
+fi

@@ -36,6 +36,15 @@ export function parseOffer(uri: string): PairingOffer {
     if (typeof body[field] !== "string" || !body[field]) throw new Error("The pairing code is incomplete.");
   }
   const offer = Object.fromEntries(FIELDS.map((f) => [f, body[f]])) as unknown as PairingOffer;
+  const development = typeof __DEV__ !== "undefined" && __DEV__; // Expo Go allows http, for working on the app
+  if (/^http:\/\//.test(offer.relay) && !development) {
+    // The system refuses plain http from an app, and would say so only as
+    // "fetch failed". Say what to do on the computer instead.
+    throw new Error(
+      "This code points at a relay without HTTPS, which a phone cannot use. On the computer, run " +
+        "\"agent-auth relay install\" (it adds HTTPS through Tailscale), then \"agent-auth pair\" again.",
+    );
+  }
   if (!/^https?:\/\//.test(offer.relay)) throw new Error("The pairing code has a bad relay address.");
   return offer;
 }

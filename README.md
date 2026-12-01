@@ -13,7 +13,8 @@ other MCP client.
 > protocol and the password, TOTP and passkey paths are implemented and tested.
 > The iOS approval app is in internal TestFlight testing and is not publicly
 > available yet; to use phone approvals today you build the app yourself. The
-> Mac approver app (`apps/mac`) is written but not yet proven on a real Mac. There is no installer. Read
+> Mac approver app (`apps/mac`) builds and passes its Secure Enclave self-test
+> on a real Mac, but pairing and approving with it have not been tried yet. There is no installer. Read
 > [Security model](#security-model-in-one-screen) before you store anything
 > you care about. The full status table is in
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-real-and-what-is-a-stub).
@@ -45,14 +46,6 @@ so the computer cannot read its own vault without an approval. Design and
 rationale: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install
-
-> **Until the open pull requests are merged, the default branch of this
-> repository is still upstream's code**, without the approval, vault or
-> hardening work, and with the browser mode described below as harmful. The
-> commands below install the default branch. To run the work in progress, add
-> `#<branch>` to the repository, for example
-> `github:TOOPRICEYY/agent-auth#fix/live-chrome` (or `@fix/live-chrome` in a
-> `git+https://` URL).
 
 Needs [Node](https://nodejs.org) 18+ (for `npx`). The first run installs
 [uv](https://docs.astral.sh/uv/) (a Python runner) if it is missing, then
@@ -123,21 +116,24 @@ not put on your `PATH`. Install it once (it shares `~/.agent-auth` with the
 MCP server), or prefix each command with `npx -y github:TOOPRICEYY/agent-auth`:
 
 ```bash
-uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
+uv tool install --with 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay' 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
 ```
 
-1. **Run a relay** somewhere both your computer and phone can reach. A
-   [Tailscale](https://tailscale.com) address is the simplest and keeps it
-   off the internet:
+1. **Install the relay**, the mailbox your phone and computer meet at. It
+   runs on this computer, starts again at login, and is reachable only from
+   your own devices through [Tailscale](https://tailscale.com), which must be
+   installed here and on the phone:
 
    ```bash
-   uv tool install 'agent-auth-relay @ git+https://github.com/TOOPRICEYY/agent-auth#subdirectory=services/relay'
-   openssl rand -hex 24 > ~/.agent-auth-relay-token && chmod 600 ~/.agent-auth-relay-token   # keep this: pairing needs it
-   RELAY_HOST=<tailnet-ip> RELAY_ADMIN_TOKEN=$(cat ~/.agent-auth-relay-token) agent-auth-relay
+   agent-auth relay install
    ```
 
-   If the relay runs on another machine, copy that token file to the
-   computer you pair from. Details: [services/relay/README.md](services/relay/README.md).
+   It listens on loopback only; `tailscale serve` puts HTTPS in front of it
+   on this machine's tailnet name. Phones need HTTPS: iOS and Android refuse
+   plain http from an app. If it says HTTPS certificates are not enabled,
+   switch them on in the Tailscale admin console (DNS page) and run it again.
+   A relay hosted elsewhere works too:
+   [docs/GUIDE.md](docs/GUIDE.md#run-a-relay).
 
 2. **Install the approval app** on your phone. There is no public build yet;
    build it from [apps/mobile](apps/mobile/README.md).
@@ -146,7 +142,7 @@ uv tool install 'agent-auth[qr] @ git+https://github.com/TOOPRICEYY/agent-auth'
    app.
 
    ```bash
-   agent-auth pair --relay http://<relay-host>:8787 --relay-token "$(cat ~/.agent-auth-relay-token)"
+   agent-auth pair
    ```
 
 4. **Store a login.** Secrets are typed at a hidden prompt, never passed as
@@ -255,7 +251,7 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
 | [docs/SEPARATE_USER.md](docs/SEPARATE_USER.md) | Running the broker as its own OS account, so an agent with a shell cannot tamper with it |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design choices and why, and the real-versus-stub table |
-| [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md) and not yet proven on hardware |
+| [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md); pairing and approval not yet tried on a device |
 | [protocol/README.md](protocol/README.md) | The signed wire messages and test vectors |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developing, testing, and the rules for security-sensitive changes |
 | [SECURITY.md](SECURITY.md) | Reporting a vulnerability |
@@ -269,7 +265,7 @@ src/agent_auth/      broker daemon, MCP server and CLI (Python)
   vault/ policy/ audit/ sync/
 services/relay/      mailbox + push doorbell between broker and phone (Python)
 apps/mobile/         approval app (Expo / React Native)
-apps/mac/            Mac menu-bar approver (Swift, Secure Enclave); unproven on hardware
+apps/mac/            Mac menu-bar approver (Swift, Secure Enclave)
 protocol/            JSON Schemas and cross-language test vectors
 docs/                guide, configuration, threat model, architecture
 ```

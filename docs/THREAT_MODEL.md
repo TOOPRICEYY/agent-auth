@@ -171,8 +171,31 @@ HMAC that it saw the QR code on your screen).
 Hiding metadata from the relay is designed for but not built. Until then,
 self-host it, ideally on a tailnet.
 
+The installed relay (`agent-auth relay install`, or the separate-user
+installer) listens on loopback, with `tailscale serve` providing HTTPS to
+your tailnet only. What that leaves:
+
+- **Every device and user in your tailnet can reach it.** They need a mailbox
+  token to do anything, and the admin token to create a mailbox. A shared
+  tailnet, or Tailscale Funnel switched on for that port, widens who that is;
+  `doctor` reports Funnel.
+- **Any local user can reach the loopback port**, including the agent. Same
+  tokens apply. In same-user mode the agent can read the admin token and the
+  broker's mailbox token, as it can everything else of yours (level 1).
+- **Whoever controls Tailscale on the machine can repoint the HTTPS address.**
+  On a Mac that is the login user, so a same-user agent could put itself
+  between phone and relay. That makes it a hostile relay, which the design
+  already assumes: it can read metadata and drop messages, not approve.
+- In separate-user mode the relay has its own account, so a flaw in the
+  network-facing code does not reach the broker's files.
+
 Push notifications carry only a request id. Apple, Google and Expo learn that
-an approval was requested and when, not where.
+an approval was requested and when, not where. With `RELAY_PUSH=apns` Expo is
+not involved at all. The APNs key kept by the relay can send a notification
+to the app on any phone whose device token it knows; such a notification
+still carries nothing the app acts on without a signed request behind it.
+Anyone holding that key could at most ring your phone. Revoke it in the
+Apple Developer account if it leaks.
 
 ### Someone with your phone
 
@@ -238,7 +261,8 @@ yourself.
 
 1. Run the agent without a shell, or in a container or VM that cannot see
    `~/.agent-auth`, the session profiles or the broker's code (level 0).
-2. Host the relay on your tailnet, with `RELAY_ADMIN_TOKEN` set.
+2. Host the relay on your tailnet with an admin token: `agent-auth relay install`, or the
+   separate-user installer, does both.
 3. Keep `approval = "always"` (the default). Use timed grants only for
    low-value sites.
 4. Set `methods = ["human"]` for email, banking, identity providers and
