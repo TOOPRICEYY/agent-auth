@@ -95,6 +95,16 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "tab_title": str(message.get("tab_title") or "")[:120],
             }
             r = http.post("/browser/session", json=body, timeout=SESSION_WAIT_S)
+        elif kind == "passkey":
+            body = {
+                "url": str(message.get("url", "")),
+                "agent_request": str(message.get("agent_request", "")),
+                "challenge": str(message.get("challenge", ""))[:2048],
+                "rp_id": str(message.get("rp_id", ""))[:253],
+                "allow": [str(a)[:1400] for a in (message.get("allow") or [])][:20],
+                "tab_title": str(message.get("tab_title") or "")[:120],
+            }
+            r = http.post("/browser/passkey", json=body, timeout=FILL_WAIT_S)
         elif kind == "agent_next":
             r = http.get("/browser/agent-fill/next", params={"wait": 25}, timeout=40.0)
         elif kind == "agent_done":

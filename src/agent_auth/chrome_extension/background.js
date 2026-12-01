@@ -28,7 +28,7 @@
 
 import { ensureKeys } from "./keys.js";
 import { AnswerError, b64uEncode, cookieToSet, newAsk, openAnswer, openSession, totpCode } from "./lib.js";
-import { fillFrame, frameOrigin, probeFrame } from "./page.js";
+import { fillFrame, frameOrigin, hookPasskey, pressPasskeyButton, probeFrame, settlePasskey, takePasskeyAsk } from "./page.js";
 
 const HOST = "com.agentauth.fill";
 const HOLD_MS = 60_000;
@@ -354,7 +354,7 @@ function validWish(wish) {
     Array.isArray(wish.methods) &&
     wish.methods.length > 0 &&
     wish.methods.every((m) => ["password", "totp", "otp", "passkey"].includes(m)) &&
-    (wish.kind === undefined || wish.kind === "session")
+    (wish.kind === undefined || wish.kind === "session" || wish.kind === "passkey")
   );
 }
 
@@ -569,6 +569,98 @@ async function agentSession(wish) {
   }
 }
 
+// -- the agent asking for its passkey to be used on the page in front -----------------
+//
+// The page asks navigator.credentials.get(); a hook put into the page for this
+// one request catches the question; the broker asks the phone (an ordinary
+// sign-in request: site, account, passkey) and signs; the page gets the
+// assertion. No key or secret enters this browser. The origin the signature
+// names is the one Chrome reports for the tab, sent by this script, not the
+// page's say-so, and the broker builds the signed data from it.
+
+const ASK_WAIT_MS = 20_000;
+
+async function agentPasskey(wish) {
+  const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
+  if (job?.status === "waiting") return done("failed", "Another request is waiting for the phone in this browser.");
+  if (!(await mayTouch(wish.origin))) {
+    return done("not_allowed", "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page.");
+  }
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const site = tab?.id === undefined ? null : await originOf(tab.id);
+  if (!site || site.origin !== wish.origin) {
+    return done("wrong_tab", "The tab in front in Chrome is not on that site, so the phone was not asked.");
+  }
+  const tabId = tab.id;
+  let documentIds = [];
+  // Answer the page's waiting request. True only if a document that asked took the answer.
+  const settle = async (answer) => {
+    if (!documentIds.length) return false;
+    try {
+      const results = await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: settlePasskey, args: [answer] });
+      return results.some((r) => r.result === true);
+    } catch {
+      return false; // the document that asked is gone
+    }
+  };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true };
+  job = mine;
+  try {
+    documentIds = await framesOf(tabId, site.origin);
+    if (documentIds.length === 0) throw new Error("the page has nothing of that site's to work with");
+    await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: hookPasskey, args: [site.origin] });
+    // A page that asks on load (passkey autofill) already has; otherwise press its passkey button.
+    const pending = async () => {
+      const found = await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: takePasskeyAsk });
+      return found.map((f) => f.result).find(Boolean) ?? null;
+    };
+    await new Promise((r) => setTimeout(r, 300));
+    let ask = await pending();
+    if (!ask) {
+      const recipe = typeof wish.button === "string" ? wish.button.slice(0, 80) : "";
+      const pressed = await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: pressPasskeyButton, args: [site.origin, recipe] });
+      if (!pressed.some((p) => p.result)) throw new Error("found no “sign in with a passkey” button on the page, and the page did not ask for a passkey by itself");
+      const until = Date.now() + ASK_WAIT_MS;
+      while (!ask && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 250));
+        ask = await pending();
+      }
+    }
+    if (!ask) throw new Error("the page did not ask for a passkey (some pages want the account name typed first)");
+    badge(tabId, "key");
+    const answer = await callHost({
+      type: "passkey",
+      url: site.url,
+      agent_request: wish.id,
+      challenge: ask.challenge,
+      rp_id: ask.rpId,
+      allow: ask.allow,
+      tab_title: String(tab.title ?? "").slice(0, 120),
+    });
+    if (answer.status !== "approved") {
+      await settle(null);
+      Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to use its passkey here. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
+      return; // the broker has told the agent
+    }
+    // The person may have moved on while the phone was asked: answer only the page that asked, still in front.
+    if (!(await stillInFront(tabId)) || (await originOf(tabId))?.origin !== site.origin) {
+      await settle(null);
+      throw new Error("the tab was no longer the one in front");
+    }
+    if (!(await settle(answer.credential))) {
+      throw new Error("the page that asked had reloaded or moved on, so its passkey request was not answered");
+    }
+    Object.assign(mine, { status: "done", detail: "The agent asked, you approved, and its passkey answered the page." });
+    await done("filled", "The page's passkey request was answered with the agent's passkey. The page now checks it.");
+  } catch (e) {
+    await settle(null);
+    Object.assign(mine, { status: "failed", detail: `The agent asked to use its passkey here. ${String(e?.message ?? e)}.` });
+    await done("failed", `Nothing was signed: ${String(e?.message ?? e)}.`);
+  } finally {
+    badge(tabId, "");
+  }
+}
+
 function hangUp() {
   const port = agentPort;
   agentPort = null;
@@ -603,7 +695,8 @@ async function listen() {
     if (answer?.status !== "ok") return void setTimeout(askNext, RETRY_MS); // broker not running; do not spin
     if (answer.wish) {
       try {
-        if (validWish(answer.wish)) await (answer.wish.kind === "session" ? agentSession(answer.wish) : agentFill(answer.wish));
+        const wish = answer.wish;
+        if (validWish(wish)) await ({ session: agentSession, passkey: agentPasskey }[wish.kind] ?? agentFill)(wish);
       } catch {
         // one bad request must not end the listening
       }
