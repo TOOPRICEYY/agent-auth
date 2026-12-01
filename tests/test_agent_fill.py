@@ -17,7 +17,7 @@ from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected
 from agent_auth.approvals.models import Method, SignedFillDecision, SignedFillRequest, Verdict
 from agent_auth.policy.engine import PolicyEngine
-from conftest import phone_decide_fill
+from conftest import both_roles, phone_decide_fill
 from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, Extension, _policy, ask, extension, vault  # noqa: F401
 
 REASON = "Signing in to read your invoices."
@@ -175,7 +175,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
     monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
     transport = httpx.ASGITransport(app=daemon.app)
     async with httpx.AsyncClient(
-        transport=transport, base_url=f"http://127.0.0.1:{PORT}", headers=agent_auth.auth_headers()
+        transport=transport, base_url=f"http://127.0.0.1:{PORT}", auth=both_roles()
     ) as client:
         r.http = client
 

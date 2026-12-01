@@ -31,6 +31,57 @@ from agent_auth_relay.store import (
 
 log = logging.getLogger("agent_auth_relay")
 MAX_WAIT_S = 30
+# The largest body any endpoint takes is one hand-off frame; the rest is JSON around it.
+MAX_BODY_BYTES = MAX_FRAME_BYTES + 64 * 1024
+
+
+class BodyLimit:
+    """Refuse a request body over `limit` before it is read into memory.
+
+    The per-endpoint size checks run on a body that has already been parsed,
+    so by themselves they stop nothing: a gigabyte of JSON would be held and
+    decoded first. This counts bytes as they arrive and stops there.
+    """
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self.limit):
+            return await self._refuse(send)
+        seen = 0
+        refused = False
+
+        async def counted():
+            nonlocal seen, refused
+            if refused:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body") or b"")
+                if seen > self.limit:
+                    # Answer now, and tell the application the client is gone
+                    # so it stops reading. Whatever it sends after is dropped.
+                    refused = True
+                    await self._refuse(send)
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def tracked(message):
+            if not refused:
+                await send(message)
+
+        await self.app(scope, counted, tracked)
+
+    @staticmethod
+    async def _refuse(send) -> None:
+        body = b'{"detail":"request body too large"}'
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
 
 
 class PushTargetIn(BaseModel):
@@ -120,7 +171,10 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
     store = store or Store(state_path())
     providers = providers if providers is not None else push.from_env()
     admin_token = load_admin_token()
-    app = FastAPI(title="agent-auth relay")
+    # No interactive documentation or schema: nothing here is for browsing,
+    # and the page would be served to anyone who can reach the port.
+    app = FastAPI(title="agent-auth relay", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
 
     def bearer(authorization: str | None = Header(default=None)) -> str:
         if not authorization or not authorization.startswith("Bearer "):
@@ -164,7 +218,7 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         why = push.check_target(providers[body.provider], body.target)
         if why:
             raise HTTPException(400, why)
-        box.push_provider, box.push_target = body.provider, body.target
+        box.add_push_target(body.provider, body.target)
         store.save()
         return Response(status_code=204)
 
@@ -196,10 +250,13 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
             raise HTTPException(429, "too many pending requests")
         box.requests[body.id] = PendingRequest(body.id, body.expires_at, body.envelope)
         pushed = False
-        provider = providers.get(box.push_provider or "")
-        if provider and box.push_target:
+        # Every approver that registered is woken, not only the one that registered last.
+        for name, target in list(box.push_targets):
+            provider = providers.get(name)
+            if provider is None:
+                continue
             try:
-                await provider.send(box.push_target, body.id, max(1, int(body.expires_at - time.time())))
+                await provider.send(target, body.id, max(1, int(body.expires_at - time.time())))
                 pushed = True
             except Exception as e:  # a failed push must not lose the request
                 log.warning("push failed: %s", type(e).__name__)

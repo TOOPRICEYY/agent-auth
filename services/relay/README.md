@@ -77,7 +77,7 @@ the device's, both issued when the mailbox is created.
 | Method and path | Caller | Purpose |
 |---|---|---|
 | `POST /v1/mailboxes` | admin | Create a mailbox. Returns `mailbox_id`, `broker_token`, `device_token`. |
-| `PUT /v1/mailboxes/{id}/push-target` | device | Register where to push: `{provider, target}`. |
+| `PUT /v1/mailboxes/{id}/push-target` | device | Register where to push: `{provider, target}`. Each approver registers its own; up to 8 are kept and every one is woken for a request. |
 | `POST /v1/mailboxes/{id}/pairing` | device | Send the device's two public keys (signing, encryption) and pairing proof. |
 | `GET /v1/mailboxes/{id}/pairing?wait=25` | broker | Long-poll for that message. |
 | `POST /v1/mailboxes/{id}/requests` | broker | Queue a signed approval request and push. |

@@ -65,6 +65,34 @@ def _current_user() -> str:
         return ""
 
 
+def home_of(user: str) -> Path | None:
+    """The account's home directory as the system records it."""
+    try:
+        import pwd
+
+        return Path(pwd.getpwnam(user).pw_dir)
+    except (ImportError, KeyError):
+        return None
+
+
+def root_only(path: Path) -> Path | None:
+    """None if only root can change what is at `path`; otherwise the first part of it someone else could.
+
+    For programs the broker's account runs. A program is only as fixed as
+    every folder on the way to it: whoever can write a folder can rename
+    what is in it and put something else under the old name.
+    """
+    try:
+        real = Path(os.path.realpath(path))
+        for p in (real, *real.parents):
+            st = p.stat()
+            if st.st_uid != 0 or st.st_mode & 0o022:
+                return p
+    except OSError:
+        return Path(path)
+    return None
+
+
 def _trusted(path: Path) -> bool:
     """Only a file the agent could not have written may switch behaviour.
 

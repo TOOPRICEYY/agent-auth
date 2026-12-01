@@ -34,6 +34,8 @@ SETTABLE: dict[str, type | tuple[type, ...]] = {
     "fill_in_browser": bool,
     "agent_fill": bool,
     "agent_session": bool,
+    "manual_fill": bool,
+    "login_url": str,
 }
 
 

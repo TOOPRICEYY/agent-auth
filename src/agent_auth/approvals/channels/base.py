@@ -5,6 +5,10 @@ from typing import Protocol
 from agent_auth.approvals.models import SignedDecision, SignedRequest
 
 
+class MalformedAnswer(Exception):
+    """What a channel brought back is not a decision at all. Callers report it as a rejected answer."""
+
+
 class ApprovalChannel(Protocol):
     """Carries a signed request to the human and a signed decision back.
 

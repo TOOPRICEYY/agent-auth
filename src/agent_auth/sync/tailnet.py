@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ipaddress
 import os
-import shutil
 import subprocess
 
 # Tailscale gives every device an address in these ranges (carrier-grade NAT
@@ -42,7 +41,11 @@ def bind_address() -> str:
         if not (is_tailnet(override) or is_loopback(override)):
             raise NoTailnet(f"AGENT_AUTH_SYNC_BIND={override} is neither a tailnet nor a loopback address")
         return override
-    exe = shutil.which("tailscale")
+    # Fixed places only, never PATH: the broker's account would otherwise run
+    # whatever program named `tailscale` comes first on a PATH it was handed.
+    from agent_auth.relay_service import find_tailscale
+
+    exe = find_tailscale()
     if exe is None:
         raise NoTailnet("Tailscale is not installed; sync runs only over a tailnet")
     try:

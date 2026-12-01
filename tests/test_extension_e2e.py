@@ -319,6 +319,13 @@ class Rig:
                 pass
 
 
+@pytest.fixture(autouse=True)
+def _a_fresh_prompt_budget(rig):
+    """One daemon serves every test here, and together they ask the phone far more often than
+    the broker lets anyone ask in ten minutes (agent_auth/policy/budget.py). Each test starts the count again."""
+    (rig.home / "prompts.json").unlink(missing_ok=True)
+
+
 @pytest.fixture(scope="module")
 def rig(tmp_path_factory):
     r = Rig.__new__(Rig)

@@ -120,7 +120,7 @@ stop_broker() {  # macOS: stop the broker's boot service and any broker started 
 if [ "$UNINSTALL" = "1" ]; then
   stop_relay
   stop_broker
-  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/relay.json"
+  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   rm -rf "$PREFIX"
   echo "Removed the sudoers rule, the config and $PREFIX."
@@ -414,7 +414,12 @@ as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # directory the login user can write to.
 # The relay goes into the same environment: one root-owned copy of the code,
 # run by two different accounts. Sharing read-only code shares no privilege.
-as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir "$BUILD/src" "$BUILD/src/services/relay"
+# Dependencies first, from the lock file: exact versions, each file checked
+# against its recorded hash, so what goes into the root-owned environment is
+# what was reviewed and not whatever the package index serves today. Then our
+# own code, told to fetch nothing more.
+as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --require-hashes -r "$BUILD/src/requirements.lock"
+as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps "$BUILD/src" "$BUILD/src/services/relay"
 # Compiled now, while the service account may still write here. Once root
 # owns it nothing can write __pycache__, and every start would compile
 # everything again in memory (a minute or more for the relay's first start).
@@ -446,6 +451,16 @@ new_token "$SERVICE_USER" "$TOKEN_FILE"
 as_owner "$SERVICE_USER" /usr/bin/head -c 256 "$TOKEN_FILE" > "$CONFIG_DIR/client.token"
 [ -s "$CONFIG_DIR/client.token" ] || { echo "Could not read the daemon token." >&2; exit 1; }
 chown "$LOGIN_USER:$LOGIN_GROUP" "$CONFIG_DIR/client.token"; chmod 600 "$CONFIG_DIR/client.token"
+# The Chrome extension's own token (agent_auth.browser_token): the calls that
+# collect what a phone approved take this one, not the agent's. Its copy is
+# for the user who runs Chrome. Today that is the same user as the agent, so
+# this separates nothing yet; it is what lets the agent be moved to an
+# account of its own later without the extension's calls going with it.
+BROWSER_TOKEN_FILE="$SERVICE_HOME/.agent-auth/browser.token"
+new_token "$SERVICE_USER" "$BROWSER_TOKEN_FILE"
+as_owner "$SERVICE_USER" /usr/bin/head -c 256 "$BROWSER_TOKEN_FILE" > "$CONFIG_DIR/browser.token"
+[ -s "$CONFIG_DIR/browser.token" ] || { echo "Could not read the extension's token." >&2; exit 1; }
+chown "$LOGIN_USER:$LOGIN_GROUP" "$CONFIG_DIR/browser.token"; chmod 600 "$CONFIG_DIR/browser.token"
 umask 022
 printf '{"service_user": "%s", "binary": "%s", "port": %s}\n' "$SERVICE_USER" "$BINARY" "$PORT" > "$CONFIG_DIR/client.json"
 chown root "$CONFIG_DIR/client.json"; chmod 644 "$CONFIG_DIR/client.json"
@@ -455,7 +470,10 @@ TMP="$(mktemp)"
 cat > "$TMP" <<RULE
 # agent-auth: $LOGIN_USER may start the broker as $SERVICE_USER, with a clean
 # environment, and may run nothing else as that user without a password.
-Defaults!$BINARY env_reset, !setenv
+# always_set_home: HOME is the broker account's own even when sudo is run
+# without -H. secure_path: programs it starts are found in system folders
+# only, never on a PATH the caller chose.
+Defaults!$BINARY env_reset, !setenv, always_set_home, secure_path="/usr/bin:/bin:/usr/sbin:/sbin"
 $LOGIN_USER ALL=($SERVICE_USER) NOPASSWD: $BINARY serve
 RULE
 if [ "$(uname -s)" = "Linux" ]; then

@@ -27,10 +27,14 @@ File: ~/.agent-auth/policy.toml
     [site."https://webauthn.io"]
     passkey_button = "Authenticate"   # the button that starts a passkey sign-in here
 
+    [site."https://pages.example"]
+    login_url = "https://pages.example/account/login"   # the broker signs in on this page, whatever address the agent gives
+
     [site."https://news.example"]
     fill_in_browser = true       # the Chrome extension may fill this site's login, after an approval
     agent_fill = false           # ...but only when you click, never because the agent asked (default: it may ask)
     agent_session = false        # ...and the agent may not have your Chrome signed in by session hand-over either
+    manual_fill = false          # ...or the reverse: no fills from the extension's menu, only ones the agent asked for
 
 By default an approver must be a separate device from the computer the agent
 runs on. `same_machine = true` relaxes that for one site (or under [default]
@@ -93,10 +97,22 @@ class SitePolicy:
     # signed in by session hand-over? The broker signs in in its own browser
     # and passes the session across; the password never enters your Chrome.
     agent_session: bool = True
+    # Where fill_in_browser is on: may a fill be started from the extension's
+    # own menu? The phone shows such a fill as started in Chrome, not by the
+    # agent, and the broker cannot tell who clicked. On a computer the agent
+    # drives unattended nobody is there to click, so `manual_fill = false`
+    # (per site or under [default]) leaves only requests labelled as the agent's.
+    manual_fill: bool = True
     # The agent may not ask for this site at all: no login, no hand-off, no
     # fill, and the phone is never rung for it. Set from the approver apps'
     # "never let the agent ask" list.
     blocked: bool = False
+    # The page the broker signs in on, for this site. An approval names a
+    # site, not a page, and without this the agent names the page. On a site
+    # that also serves other people's pages (a forum, a code host, a site
+    # builder) one of those could carry a password box. Set, the broker goes
+    # here itself and the agent's address is not used for signing in.
+    login_url: str = ""
 
     def accepts(self, device: Device, broker_machine: str) -> bool:
         if device.kind not in self.approvers:
@@ -150,7 +166,7 @@ def parse_ttl(text: str | int) -> int:
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
-_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button", "fill_in_browser", "agent_fill", "agent_session", "blocked"}
+_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button", "fill_in_browser", "agent_fill", "agent_session", "manual_fill", "blocked", "login_url"}
 
 
 def _known(raw: object, allowed: set[str], where: str) -> dict:
@@ -184,8 +200,20 @@ def _site(raw: dict, base: SitePolicy) -> SitePolicy:
         ),
         agent_fill=_flag(raw["agent_fill"], "agent_fill") if "agent_fill" in raw else base.agent_fill,
         agent_session=_flag(raw["agent_session"], "agent_session") if "agent_session" in raw else base.agent_session,
+        manual_fill=_flag(raw["manual_fill"], "manual_fill") if "manual_fill" in raw else base.manual_fill,
         blocked=_flag(raw["blocked"], "blocked") if "blocked" in raw else base.blocked,
+        # Never inherited: a sign-in page belongs to one site.
+        login_url=_login_url(raw["login_url"]) if "login_url" in raw else "",
     )
+
+
+def _login_url(raw: object) -> str:
+    if not isinstance(raw, str) or len(raw) > 2048:
+        raise ValueError("login_url must be a web address")
+    origin = origin_of(raw)
+    if not is_secure_origin(origin):
+        raise ValueError(f"login_url must be https: {raw!r}")
+    return raw
 
 
 def _approvers(raw: object) -> frozenset[str]:
@@ -198,6 +226,14 @@ def _flag(raw: object, name: str = "same_machine") -> bool:
     if not isinstance(raw, bool):
         raise ValueError(f"{name} must be true or false")
     return raw
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
 
 
 class PolicyEngine:
@@ -227,8 +263,44 @@ class PolicyEngine:
         if not isinstance(raw.get("site", {}), dict):
             raise ValueError("policy: [site] must be a table of sites")
         default = _site(raw.get("default", {}), SitePolicy())
+        if default.login_url:
+            raise ValueError("policy: login_url belongs under one [site], not under [default]")
         sites = {origin_of(k): _site(v, default) for k, v in raw.get("site", {}).items()}
+        for origin, site in sites.items():
+            if site.login_url and origin_of(site.login_url) != origin:
+                raise ValueError(f"policy: login_url for {origin} must be a page on {origin}")
         return cls(default, sites)
+
+    @classmethod
+    def following(cls, path: Path) -> "PolicyEngine":
+        """Load, and remember the file so `refresh` can pick up later edits."""
+        engine = cls.load(path)
+        engine._path = path
+        engine._seen = _stamp(path)
+        return engine
+
+    def refresh(self) -> str | None:
+        """Re-read the file if it changed since it was last read. Returns an error if the new file is not valid.
+
+        The file is the owner's standing instruction, and they may tighten it
+        while the daemon runs (`blocked = true`, a narrower `methods`). That
+        must count from the next request, not from the next restart. A file
+        that no longer parses leaves the previous rules standing and is
+        reported; the daemon refuses the agent until it is fixed.
+        """
+        path = getattr(self, "_path", None)
+        if path is None:
+            return None
+        now = _stamp(path)
+        if now == getattr(self, "_seen", None):
+            return getattr(self, "_broken", None)
+        self._seen = now
+        try:
+            self.replace_with(PolicyEngine.load(path))
+            self._broken = None
+        except Exception as e:  # any way of being wrong: a setting of the wrong type raises TypeError, not ValueError
+            self._broken = str(e) or type(e).__name__
+        return self._broken
 
     def replace_with(self, other: "PolicyEngine") -> None:
         """Take another engine's rules in place, so every holder of this one sees them."""

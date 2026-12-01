@@ -81,15 +81,51 @@ def _only_listener(home) -> None:
     path = home / "pairing.pid"
     try:
         earlier = int(path.read_text())
-        if earlier != os.getpid():
+        if earlier != os.getpid() and _is_pairing(earlier, home):
             os.kill(earlier, signal.SIGTERM)
             for _ in range(20):  # gone within a moment; do not race it for the mailbox
                 os.kill(earlier, 0)
                 time.sleep(0.1)
     except (OSError, ValueError):
         pass  # none, or already gone
-    path.write_text(str(os.getpid()))
-    path.chmod(0o600)
+    from agent_auth.files import write_private
+
+    write_private(home / "pairing.started", _started(os.getpid()))
+    write_private(path, str(os.getpid()))
+
+
+def _started(pid: int) -> str:
+    """When that process started, as the system tells it; "" if there is none or it cannot be told."""
+    import subprocess
+
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            # Field 22, counted after the name, which may itself hold spaces and brackets.
+            return f.read().rsplit(b")", 1)[1].split()[19].decode()
+    except (OSError, IndexError):
+        pass
+    try:
+        out = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _is_pairing(pid: int, home) -> bool:
+    """Is that process the pairing that wrote the file? Asked before it is signalled.
+
+    The number comes from a file, and process ids are reused: an old file can
+    name something else entirely by now. The listener records when it started
+    next to its id, and only a process with that id *and* that start time is
+    told to stop.
+    """
+    if pid <= 1:
+        return False
+    try:
+        recorded = (home / "pairing.started").read_text().strip()
+    except OSError:
+        return False
+    return bool(recorded) and recorded == _started(pid)
 
 
 def pair(
@@ -133,7 +169,7 @@ def pair(
     mine = (local_url or relay_url).rstrip("/")
 
     config = state.load_relay_config(home)
-    with httpx.Client(timeout=40.0) as http:
+    with httpx.Client(timeout=40.0, trust_env=False) as http:
         if not config or config["base_url"] != relay_url or not _mailbox_exists(http, mine, config):
             r = http.post(f"{mine}/v1/mailboxes", headers=headers)
             r.raise_for_status()
