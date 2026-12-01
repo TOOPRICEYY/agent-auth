@@ -229,7 +229,8 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     assert (await rig.agent()).json()["status"] == "off"
     rig.load()
     assert (await rig.agent(account="nobody")).json()["status"] == "refused"
-    assert (await rig.agent(fill="passkey")).status_code == 400
+    assert (await rig.agent(fill="passkey")).json()["status"] == "refused"  # none stored
+    assert (await rig.agent(fill="pin")).status_code == 400
     assert (await rig.agent(url="http://example.com/")).status_code == 400
     assert rig.channel.delivered == []
     assert await rig.collect() is None  # and nothing was left for the extension either

@@ -67,6 +67,13 @@ export const macInput = (decision) => {
   return canonicalBytes({ purpose: "agent-auth/fill-mac/v1", decision: body });
 };
 
+export const sessionInfo = (requestId, origin) =>
+  canonicalBytes({ purpose: "agent-auth/session/v1", request_id: requestId, origin });
+export const sessionMacInput = (decision) => {
+  const { browser_mac: _, ...body } = decision;
+  return canonicalBytes({ purpose: "agent-auth/session-mac/v1", decision: body });
+};
+
 // -- sealed boxes -------------------------------------------------------------
 
 export class OpenError extends Error {
@@ -253,4 +260,97 @@ export async function totpCode(seed, atS) {
   const offset = mac[mac.length - 1] & 0x0f;
   const binary = ((mac[offset] & 0x7f) << 24) | (mac[offset + 1] << 16) | (mac[offset + 2] << 8) | mac[offset + 3];
   return String(binary % 10 ** seed.digits).padStart(seed.digits, "0");
+}
+
+// -- a session handed over by the broker ---------------------------------------------
+//
+// The other way to sign this browser in: the broker signs in inside its own
+// browser and sends the session. No password comes here at all. See
+// agent_auth/approvals/handover.py for the whole design.
+
+/**
+ * Verify a hand-over and open it. Returns { origin, landed, cookies }.
+ *
+ * Two different parties are checked. The phone: its MAC over the decision,
+ * which names the request by hash, so the request is the one the phone saw.
+ * The broker: the session box must have been sealed *from* the one-time key
+ * that request names (`sender_key`). Anyone can seal a box to this
+ * extension's public key; only whoever made the approved request holds that
+ * key. Without the second check, something else on this computer could wait
+ * for a real approval and swap in a session for an account of its own.
+ */
+export async function openSession(answer, asked, keys, nowS) {
+  const { request, decision, session } = answer ?? {};
+  const isObject = (v) => typeof v === "object" && v !== null;
+  if (!isObject(request) || !isObject(decision) || !isObject(session)) throw new AnswerError("malformed answer");
+  const browser = request.browser ?? {};
+  if (request.v !== 1 || request.kind !== "browser_session") throw new AnswerError("not a session request");
+  if (request.origin !== asked.origin) throw new AnswerError("answer is for another site");
+  if (browser.enc_public_key !== b64uEncode(keys.publicPoint)) throw new AnswerError("answer is for another browser");
+  if (browser.nonce !== asked.nonce || browser.code !== asked.code) throw new AnswerError("answer is for another question");
+  // Longer than a fill's: the broker signs in after the approval and before this arrives.
+  if (!(nowS < request.expires_at + 240)) throw new AnswerError("answer arrived too late");
+
+  if (decision.v !== 1 || decision.kind !== "browser_session" || decision.verdict !== "approve") throw new AnswerError("not an approval");
+  if (decision.request_id !== request.id) throw new AnswerError("answer is for a different request");
+  if (decision.request_hash !== (await sha256B64u(canonicalBytes(request)))) throw new AnswerError("answer does not match the request");
+  let macOk = false;
+  try {
+    macOk = await subtle.verify("HMAC", keys.macKey, b64uDecode(decision.browser_mac), sessionMacInput(decision));
+  } catch {
+    macOk = false;
+  }
+  if (!macOk) throw new AnswerError("the answer was not written by your phone");
+
+  if (typeof request.sender_key !== "string" || session.epk !== request.sender_key) {
+    throw new AnswerError("the session did not come from the request your phone approved");
+  }
+  let body;
+  try {
+    const plain = await openBox(keys.privateKey, keys.publicPoint, session, sessionInfo(request.id, request.origin));
+    body = JSON.parse(dec.decode(plain));
+  } catch {
+    throw new AnswerError("the session could not be opened");
+  }
+  if (body?.v !== 1 || body.origin !== request.origin || !Array.isArray(body.cookies)) throw new AnswerError("the session is malformed");
+  return { origin: body.origin, landed: typeof body.landed === "string" ? body.landed : "", cookies: body.cookies };
+}
+
+/**
+ * Turn one cookie from the broker's browser into the argument for
+ * chrome.cookies.set, or null if it is not this site's to have.
+ *
+ * The broker is asked for the approved origin's cookies only, and this checks
+ * it again here: a cookie is set only if its domain is the approved host or a
+ * parent of it, which is the set a browser would send there. Chrome itself
+ * refuses a domain that is a public suffix (".com").
+ */
+export function cookieToSet(cookie, origin) {
+  if (typeof cookie !== "object" || cookie === null) return null;
+  const { name, value, path } = cookie;
+  if (typeof name !== "string" || name === "" || typeof value !== "string") return null;
+  const site = new URL(origin);
+  const host = site.hostname;
+  const raw = typeof cookie.domain === "string" ? cookie.domain.toLowerCase() : "";
+  const domain = raw.replace(/^\./, "");
+  if (domain !== host && !host.endsWith(`.${domain}`)) return null;
+  if (domain === "" || (typeof path === "string" && !path.startsWith("/"))) return null;
+  const secure = cookie.secure === true;
+  if (!secure && site.protocol === "https:" && name.startsWith("__")) return null; // __Host-/__Secure- must be secure
+  const out = {
+    // Always the approved host: Chrome sets a cookie only for a URL the extension may reach, and the user
+    // may have granted this host alone. A parent-domain cookie keeps its parent domain through `domain`.
+    url: `${secure ? "https:" : site.protocol}//${secure && site.protocol !== "https:" ? host : site.host}${path || "/"}`,
+    name,
+    value,
+    path: path || "/",
+    secure,
+    httpOnly: cookie.httpOnly === true,
+  };
+  // A leading dot is how the broker's browser marks a cookie that subdomains share; without it, this host only.
+  if (raw.startsWith(".")) out.domain = domain;
+  const sameSite = { Strict: "strict", Lax: "lax", None: "no_restriction" }[cookie.sameSite];
+  if (sameSite && (sameSite !== "no_restriction" || secure)) out.sameSite = sameSite;
+  if (typeof cookie.expires === "number" && cookie.expires > 0) out.expirationDate = cookie.expires;
+  return out;
 }

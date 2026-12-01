@@ -20,14 +20,17 @@
     </p>
     <h1>Let the agent ask</h1>
     <p>
-      An AI agent working for you can ask for a login to be filled into the page in front, instead of you clicking.
+      An AI agent working for you can ask for this browser to be signed in on the page in front, instead of you
+      clicking. Where it can, agent-auth signs in inside its own browser and passes only the signed-in session
+      here, so no password enters this browser; otherwise the login is filled into the page and sent at once.
       Each time, your phone says the agent asked and you approve or deny; the agent never chooses the tab. Chrome
       lets this extension touch a page you did not click on only where you give it access to the site, so choose
       where below. Without a choice here the agent cannot ask at all.
     </p>
     <p class="muted">
-      Know what you are allowing: an agent that drives this browser can read a page it is on, including a password
-      just filled there at its request. The form is submitted at once to keep that short. On sites where that is not
+      Know what you are allowing: Chrome will let this extension read and set cookies for the sites you choose,
+      and an agent that drives this browser can read a page it is on, including a password just filled there at
+      its request. The form is submitted at once to keep that short. On sites where that is not
       acceptable, leave this off, or set <code>agent_fill = false</code> for the site in the agent-auth policy file.
     </p>
     <form id="grant" class="row">

@@ -38,7 +38,7 @@
   },
   "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"keys\":[{\"ct\":\"AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo\",\"device_id\":\"dev_test\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"},{\"ct\":\"AAAA\",\"device_id\":\"dev_other\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"}],\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"reply_key\":\"BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE\",\"v\":1,\"wants_otp\":false}",
   "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
-  "sig": "ENtcLJ45gk59vvU9K0SCdiU_FAffQ-ZRokGwuF644CSo7DLTQWwuEsAb15ki47S-PQ4E_NmeciWq1JbSzfHd6g",
+  "sig": "SnzIkArYQUnoFvuk2THsUKtb96RnMcGC2MDvCmibM2pJ-q_bwHrCJvDX5VjnNdvx00TmlMVqafkCK6QY-W_uZg",
   "device_enc_secret": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
   "reply_secret": "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tbY",
   "item_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
@@ -66,7 +66,7 @@
         }
       ]
     },
-    "sig": "chT2XF4fF71TjG23WAGsI48tAWzubrko1Uc3rWkUBpZIEq_W2q6cWOzS47F5piP0PlTYUi7k_gb19nl4-aTO5Q",
+    "sig": "Cz-XRoO4k6n3ICsuZAELcxkIy7cwKwFxbvtlpGw3jx4lN_LHdvSioV3zMsEaVDgS-GxZ3n5sH83V8TBCmRGLVg",
     "new_device_secret": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
     "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMifQ"
   },
@@ -107,7 +107,7 @@
       "reason": "",
       "tab_title": ""
     },
-    "sig": "zMr-h-BAvNBdJ1P_nWjiRabZJSEg1rR62T8SWQm1M0u7YCOaF9YO3OvBs6tnb6R9Rbp0gAOMYqtQfCCnZS40nw",
+    "sig": "F5mruOZ7uesQqHsPo0NsOrM2R5l3TPUIxqDlC36EqGN0N8y6cV09TIBdxAeBaaISu5N9WE7p4ZamvBrWdBSvKw",
     "browser_secret": "HyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4",
     "browser_card": "agentauth://browser#eyJ2IjoxLCJuYW1lIjoiQ2hyb21lIiwiZW5jX3B1YmxpY19rZXkiOiJCRDFhUzVkcVBzT1lvOG1JTHNyVi1LcldINVhaRHpvZlhXaXJ4Z1NGMXJYZTU3aWJoVnFPeDh1WnNhZk5kdFFyNjJldTVjcWx1dkhhbDIzVmo2dUhRSkUiLCJwaW4iOiJXbHRjWFY1ZllHRmlZMlJsWm1kb2FXcHJiRzF1YjNCeGNuTjBkWFozZUhrIn0",
     "items": [
@@ -157,7 +157,79 @@
       "reason": "Signing in to read your invoices.",
       "tab_title": "Sign in – Example"
     },
-    "agent_sig": "ivOXCH3AguUWlhhAm97M672TFzU4UEVz5nXa0S8bZcMko4-l2HnOPP3uj-55NEpnfJCzcM8OrZBKf2jPYf3UUg"
+    "agent_sig": "1cdEzFDJVwcFAYiEqQBTiC8Vu3CyG1qUEgH3NC0wToLlzR2C7NutIhWAjJrKRg2rppfRBKneeI79WnV0jgoXdA"
+  },
+  "session": {
+    "request": {
+      "v": 1,
+      "kind": "browser_session",
+      "id": "sess_test_0001",
+      "broker_id": "brk_test",
+      "created_at": 1800000000,
+      "expires_at": 1800000120,
+      "origin": "https://github.com",
+      "account": "work – “Gabriel”",
+      "methods": [
+        "password",
+        "totp"
+      ],
+      "browser": {
+        "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "code": "4831"
+      },
+      "reply_key": "BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE",
+      "sender_key": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
+      "keys": [
+        {
+          "item": "itm_test",
+          "device_id": "dev_test",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo"
+        },
+        {
+          "item": "itm_test",
+          "device_id": "dev_other",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAAA"
+        }
+      ],
+      "asked_by": "agent",
+      "reason": "Signing in to read your invoices.",
+      "tab_title": "Sign in – Example"
+    },
+    "sig": "fjZ43vVrYBZ3IlgexKTIiBChdVoLXsanQg_1L_4H_BYPaIl19nulOwdMjmsfiLmWTZxTCwswomBFpuqCQPQmBA",
+    "box": {
+      "epk": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
+      "ct": "KCkqKywtLi8wMTIzNhadUsguWG6j7HyJZ7RqeyPy2E4g6-kZ6p9LhiUaY6iUJSTW9BOk0HtNzaULbdjjDGmVIk4gyeTtO0ltpXEAjDl4AgzKNKABYz1MRvA8DZzjGOQzH2YZdtmYS3Jh6-nGCotMSiK_4kaiA8A7kFTldxC_HPaUHeOHqU25AuFJbgVoTxOUoOyty3I3VJjIOLF5-sLlIoo2T2FIFymYB7EaBzmbIxQq4zhTmWwZ1vSmBglGyT6BWVk6VHD_ZcMgb56vonW5KZTL-V6BFZPI6C6XvCgP15IUFL9ZMX6KavDCe1HR_6cGCF5rhNZe9eAU6YSyxpKGk6Q0P4zIedd5mal6zdDk7efqUN0cYR8zj8hHxewiF4ArVOPoKmnSyzrrS1aQlmXIPnm1IW9YNlBBCWh-XrMMonMyiJJSRXOuSEqV58uG7BWz4X1uY7BBW9QWhhgI8D_R1wdZm5Wxz76yF_mvA0GwyUpOkyHuIsVpzg"
+    },
+    "body": {
+      "v": 1,
+      "origin": "https://github.com",
+      "landed": "https://github.com/home",
+      "cookies": [
+        {
+          "name": "sid",
+          "value": "s3ss10n – é",
+          "domain": "github.com",
+          "path": "/",
+          "expires": -1,
+          "httpOnly": true,
+          "secure": true,
+          "sameSite": "Lax"
+        },
+        {
+          "name": "org",
+          "value": "1",
+          "domain": ".github.com",
+          "path": "/",
+          "expires": 1900000000,
+          "httpOnly": false,
+          "secure": true,
+          "sameSite": "None"
+        }
+      ]
+    }
   },
   "pairing": {
     "secret": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0",

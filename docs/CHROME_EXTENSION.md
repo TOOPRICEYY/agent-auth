@@ -7,7 +7,8 @@ session that results is an ordinary one, made by your own browser: your
 cookies, your profile, nothing automated.
 
 It fills a username and password, an authenticator (TOTP) code, or a code you
-type on your phone. It does not fill passkeys yet.
+type on your phone. For the agent, it can also sign a page in with the agent's
+passkey (below); the passkey's private key stays with the broker.
 
 ## Set it up
 
@@ -47,7 +48,39 @@ When the code is asked for on a later page, open the menu again there and
 choose **Fill the code**. The same goes for sites that ask for the username
 first and the password on the next page.
 
-## Letting the agent ask
+## Signing your Chrome in for the agent, without the password going there
+
+For a machine nobody sits at, where an agent drives your everyday Chrome (a
+browsing extension of its own, for example) and reaches a sign-in page. The
+agent calls the MCP tool `sign_in_my_browser(url, account, reason)`. Your
+phone shows **Sign in your Chrome** with the site, the account, the agent's
+reason marked unverified, and four digits that are also on the extension's
+toolbar button. Approving is all you do. Then:
+
+1. agent-auth signs in to the site **inside its own browser**, in a profile
+   made for this and deleted after, using the password, authenticator code or
+   passkey your approval released. This is the same sign-in it does for any
+   login, and it never shows the agent that page.
+2. It takes the cookies that browser would send to that one site, and seals
+   them to the extension's key from a one-time key named in the request you
+   approved.
+3. The extension checks your phone's MAC and that the session came from that
+   request, sets the cookies in Chrome, and sends the tab to where the sign-in
+   ended up.
+4. If the page still asks for a password, the site did not take the session.
+   Some sites tie a session to the browser that made it. The agent is told
+   so, and is told to use `fill_in_my_browser` instead.
+
+No password, code or passkey enters the Chrome the agent can read. The agent
+gets what it would after any login it is allowed to do: a signed-in session on
+that site, and nothing for any other.
+
+It is on by default where `fill_in_browser = true`, uses the same "Let the
+agent ask" grant on the options page (which now includes Chrome's cookie
+permission for those sites), and is turned off per site with
+`agent_session = false`. The phone's "never for this site" covers it too.
+
+## Letting the agent ask for a fill
 
 An agent that drives your Chrome (through a browsing extension of its own, for
 example) can reach a sign-in page with nobody at the keyboard. It can then ask
@@ -86,6 +119,9 @@ Ways to say no:
 | `agent_fill = false` under the site in the policy file | The agent cannot ask on that site; the phone never rings. |
 | Remove the site under **Let the agent ask** | The extension stops acting for the agent there. |
 
+Prefer the hand-over above; this is the fallback for sites that refuse it,
+and for a code asked for on a later page.
+
 **What you are trusting when you approve one.** The agent that asked is
 driving that browser. It can read the page it is on, so it can read a password
 that was just put into that page, in the moment before the form is sent, and
@@ -95,6 +131,30 @@ for any agent that is watching the tab. If the agent must never be able to
 read a site's password, do not allow agent fills there: let agent-auth sign in
 inside its own browser instead, where the agent never sees the page while the
 secret is in it.
+
+### Passkeys, at the agent's request
+
+`fill_in_my_browser(url, fill="passkey", account, reason)` signs a page in your
+Chrome in with a passkey stored for the agent (`agent-auth passkey add`).
+
+1. As for a fill, the extension checks the tab in front is on the site named.
+2. It wraps the page's `navigator.credentials.get` for that one question,
+   then presses the page's passkey button (the same button rule as
+   `passkey_button` in policy) unless the page asked by itself already.
+3. The page's question (its challenge, its relying-party id and the passkeys it
+   will take) goes to the broker. A relying-party id that is not the tab's own
+   host or one of its parent domains is refused before your phone is asked.
+4. Your phone shows an ordinary passkey sign-in for that site and account,
+   marked as asked by the agent for a page in your Chrome. Each one is its
+   own Approve: an earlier "for an hour" approval does not cover it, and it
+   cannot be approved for longer than once.
+5. On Approve the broker signs a WebAuthn assertion, the same bytes a
+   hardware authenticator would sign, naming the tab's origin and the site's
+   relying-party id. The extension hands it to the page's waiting promise and
+   puts `navigator.credentials.get` back.
+
+The private key never leaves the broker. What crosses is the signature, which
+is good for that site and that one challenge.
 
 An older phone app, from before this existed, would show an agent's request as
 "You asked Chrome to fill". The broker therefore accepts an approval of an

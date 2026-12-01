@@ -49,6 +49,9 @@ export default function ApprovalScreen() {
       if (inbox.fills.some((f) => f.signed.request.id === id)) {
         return router.replace({ pathname: "/fill/[id]", params: { id } });
       }
+      if (inbox.sessions.some((f) => f.signed.request.id === id)) {
+        return router.replace({ pathname: "/session/[id]", params: { id } });
+      }
       const match = inbox.requests.find((r) => r.signed.request.id === id);
       setState(match ? { kind: "ready", pairing: match.pairing, request: match.signed.request } : { kind: "gone" });
     })().catch(() => alive && setState({ kind: "gone" }));

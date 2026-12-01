@@ -15,12 +15,15 @@ import {
   browserCardUri,
   canonicalBytes,
   canonicalString,
+  cookieToSet,
   fillKeyInfo,
   fillOtpInfo,
   itemInfo,
   macInput,
   newAsk,
   openAnswer,
+  openSession,
+  sessionMacInput,
   sha256B64u,
   totpCode,
 } from "../../src/agent_auth/chrome_extension/lib.js";
@@ -252,3 +255,79 @@ function base32(text) {
   for (let i = 0; i < bits.length; i += 5) out += alphabet[parseInt(bits.slice(i, i + 5).padEnd(5, "0"), 2)];
   return out;
 }
+
+// -- a session handed over by the broker -------------------------------------------------
+
+const sessionRequest = broker.session.request;
+const sessionAnswer = () =>
+  structuredClone({ request: sessionRequest, decision: device.session.decision, session: broker.session.box });
+const sessionAsked = () => ({ origin: sessionRequest.origin, nonce: sessionRequest.browser.nonce, code: sessionRequest.browser.code });
+
+test("opens a session the broker sealed, under the phone's approval of that very request", async () => {
+  const opened = await openSession(sessionAnswer(), sessionAsked(), await keys(), LIVE);
+  assert.deepEqual(opened, { origin: broker.session.body.origin, landed: broker.session.body.landed, cookies: broker.session.body.cookies });
+});
+
+test("refuses a session sealed by anyone but the request's own sender key", async () => {
+  // A box anyone could make: sealed to this extension's public key from a throwaway key.
+  const k = await keys();
+  const forged = sessionAnswer();
+  forged.session = { epk: broker.request.reply_key, ct: forged.session.ct };
+  await refused(openSession(forged, sessionAsked(), k, LIVE), /did not come from the request/);
+  // The right sender key named, but a box it did not make.
+  const swapped = sessionAnswer();
+  swapped.session.ct = b64uEncode(new Uint8Array(b64uDecode(swapped.session.ct)).map((b, i) => (i === 20 ? b ^ 1 : b)));
+  await refused(openSession(swapped, sessionAsked(), k, LIVE), /could not be opened/);
+});
+
+test("refuses a hand-over the paired phone did not approve, or approved for something else", async () => {
+  const k = await keys();
+  await refused(openSession(sessionAnswer(), sessionAsked(), await keys(new Uint8Array(32)), LIVE), /not written by your phone/);
+  // Request changed on the way: another sender key, another site, the agent's mark removed.
+  for (const change of [{ sender_key: broker.request.reply_key }, { asked_by: "person" }, { account: "x" }]) {
+    const a = sessionAnswer();
+    Object.assign(a.request, change);
+    await refused(openSession(a, sessionAsked(), k, LIVE), /does not match|did not come from/);
+  }
+  const elsewhere = sessionAnswer();
+  await refused(openSession(elsewhere, { ...sessionAsked(), origin: "https://bank.example" }, k, LIVE), /another site/);
+  await refused(openSession(sessionAnswer(), { ...sessionAsked(), code: "0000" }, k, LIVE), /another question/);
+  // A fill's answer is not a session's, and the reverse: different kinds and different MAC purposes.
+  const crossed = sessionAnswer();
+  crossed.decision = structuredClone(device.fill.decision);
+  await refused(openSession(crossed, sessionAsked(), k, LIVE), /not an approval/);
+  await refused(openAnswer({ request: sessionRequest, decision: device.session.decision, items: [] }, asked(), k, LIVE), /not a fill/);
+  const remac = sessionAnswer();
+  const pin = await subtle.importKey("raw", b64uDecode(card.pin), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  remac.decision.browser_mac = b64uEncode(new Uint8Array(await subtle.sign("HMAC", pin, macInput(remac.decision))));
+  await refused(openSession(remac, sessionAsked(), k, LIVE), /not written by your phone/);
+  remac.decision.browser_mac = b64uEncode(new Uint8Array(await subtle.sign("HMAC", pin, sessionMacInput(remac.decision))));
+  assert.ok(await openSession(remac, sessionAsked(), k, LIVE));
+  await refused(openSession(sessionAnswer(), sessionAsked(), k, sessionRequest.expires_at + 240), /too late/);
+});
+
+test("sets only cookies a browser would send to the approved site", () => {
+  const site = "https://app.example.com";
+  const base = { name: "sid", value: "v", path: "/", secure: true, httpOnly: true, sameSite: "Lax", expires: -1 };
+  assert.deepEqual(cookieToSet({ ...base, domain: "app.example.com" }, site), {
+    url: "https://app.example.com/", name: "sid", value: "v", path: "/", secure: true, httpOnly: true, sameSite: "lax",
+  });
+  // A parent domain's cookie is sent there too, so it may be set; as a shared one, with its domain.
+  const parent = cookieToSet({ ...base, domain: ".example.com", expires: 1900000000, sameSite: "None" }, site);
+  assert.equal(parent.domain, "example.com");
+  assert.equal(parent.url, "https://app.example.com/"); // the host the user granted, not the parent
+  assert.equal(parent.expirationDate, 1900000000);
+  assert.equal(parent.sameSite, "no_restriction");
+  // Anything for another site, a sibling, or a look-alike is not this one's to set.
+  for (const domain of ["bank.example", "other.example.com", "evilexample.com", "example.com.evil", "", ".com.example"]) {
+    assert.equal(cookieToSet({ ...base, domain }, site), null, domain);
+  }
+  assert.equal(cookieToSet({ ...base, domain: "app.example.com", name: "" }, site), null);
+  assert.equal(cookieToSet({ ...base, domain: "app.example.com", value: 5 }, site), null);
+  assert.equal(cookieToSet({ ...base, domain: "app.example.com", path: "x" }, site), null);
+  assert.equal(cookieToSet({ ...base, domain: "app.example.com", name: "__Host-sid", secure: false }, site), null);
+  // SameSite=None without Secure is not something Chrome will keep: left to its default instead.
+  assert.equal(cookieToSet({ ...base, domain: "app.example.com", sameSite: "None", secure: false }, site).sameSite, undefined);
+  // localhost on a port, as in the end-to-end test.
+  assert.equal(cookieToSet({ ...base, domain: "localhost", secure: false }, "http://localhost:4321").url, "http://localhost:4321/");
+});

@@ -74,6 +74,8 @@ Only a password, an authenticator code or a typed code can be filled, and only
 the methods the site's `methods` allow. Where it is on, the agent may also ask
 for a fill of the tab in front (you approve each on the phone, which says the
 agent asked); `agent_fill = false` keeps a site to fills you start yourself.
+The agent may also ask for your Chrome to be signed in by session hand-over,
+where no password enters that browser; `agent_session = false` turns that off.
 See [CHROME_EXTENSION.md](CHROME_EXTENSION.md).
 
 **What policy cannot protect against.** An agent with a shell as your OS user

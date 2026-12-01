@@ -24,7 +24,7 @@ function waiting(job) {
     el("p", {
       className: job.agent ? "warn" : "",
       textContent: job.agent
-        ? `The agent asked to fill “${job.account}” here. Approve on your phone only if you expected that.`
+        ? `The agent asked to ${job.session ? "sign this browser in as" : "fill"} “${job.account}” here. Approve on your phone only if you expected that.`
         : `Approve on your phone to fill “${job.account}”.`,
     }),
     el("p", { className: "muted", textContent: "Your phone should show these digits. If it shows others, deny." }),

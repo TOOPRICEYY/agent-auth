@@ -82,5 +82,26 @@
       "browser_mac": "kyMSmaqy3AuaG9o2Ku6_OLbkBtQgRVLumHbAxwIqV2g"
     },
     "sig": "vP0OToT_yh3nSkkQnRceiaJlgg-QKiZn8AMUKL9a-VpUlG85ADDyb11KP8T51Y4E3tHBfz-9gdkmWDJdf_tHGw"
+  },
+  "session": {
+    "decision": {
+      "v": 1,
+      "kind": "browser_session",
+      "request_id": "sess_test_0001",
+      "request_hash": "x4MHNWGlJu9YeCZZTpWzVygMXTgyzJg38WU6DuQltUA",
+      "verdict": "approve",
+      "device_id": "dev_test",
+      "decided_at": 1800000010,
+      "keys": [
+        {
+          "item": "itm_test",
+          "epk": "BKKOONyrFom5wvQTFBk5QW_qncyOatdqihNCK7TBHm4yaVsaDRQAM-fg6qVjT7Xm02vu3LxnrT7rWot_R3pZv9o",
+          "ct": "JygpKissLS4vMDEylyIZAqUHE1t9y3zZVlFqyG0S2-6NVDvrOt3hLbAsa2Tf480rz6elrDB3OmWijvvN"
+        }
+      ],
+      "never_for_agent": false,
+      "browser_mac": "d500dJJgZaShj-0OeKxysSY9eUflwd4I7mmFElGVJdc"
+    },
+    "sig": "5i-Bxrbs_pYR2yBdJsJFLAwCx_fwRT6K6GiBOuyo1P8zqWb06x8M725OrIZWkjSkqUkSOjJLAf8o1NzaeLx8CQ"
   }
 }

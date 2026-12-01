@@ -35,6 +35,7 @@ EXTENSION_ID = "ecmkbkoofakmhpolaildkllaghjkohkm"
 MAX_IN = 64 * 1024  # what we accept from Chrome
 MAX_OUT = 1024 * 1024  # Chrome's own limit for a message to the extension
 FILL_WAIT_S = 180.0
+SESSION_WAIT_S = 320.0  # the phone, then a whole sign-in in the broker's own browser
 
 
 def config_path() -> Path:
@@ -86,6 +87,24 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 body["agent_request"] = str(message["agent_request"])
                 body["tab_title"] = str(message.get("tab_title") or "")[:120]
             r = http.post("/browser/fill", json=body, timeout=FILL_WAIT_S)
+        elif kind == "session":
+            body = {
+                "url": str(message.get("url", "")),
+                "browser": message.get("browser"),
+                "agent_request": str(message.get("agent_request", "")),
+                "tab_title": str(message.get("tab_title") or "")[:120],
+            }
+            r = http.post("/browser/session", json=body, timeout=SESSION_WAIT_S)
+        elif kind == "passkey":
+            body = {
+                "url": str(message.get("url", "")),
+                "agent_request": str(message.get("agent_request", "")),
+                "challenge": str(message.get("challenge", ""))[:2048],
+                "rp_id": str(message.get("rp_id", ""))[:253],
+                "allow": [str(a)[:1400] for a in (message.get("allow") or [])][:20],
+                "tab_title": str(message.get("tab_title") or "")[:120],
+            }
+            r = http.post("/browser/passkey", json=body, timeout=FILL_WAIT_S)
         elif kind == "agent_next":
             r = http.get("/browser/agent-fill/next", params={"wait": 25}, timeout=40.0)
         elif kind == "agent_done":
