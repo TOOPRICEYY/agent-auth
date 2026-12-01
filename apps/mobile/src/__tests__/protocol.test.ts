@@ -245,10 +245,13 @@ describe("helpers", () => {
   });
 
   it("parses a pairing code and rejects anything else", () => {
-    const body = { v: 1, relay: "https://r.example", mailbox: "m", device_token: "t", broker_id: "b", broker_pub: "p", secret: "s" };
+    const body = { v: 2, relay: "https://r.example", mailbox: "m", device_token: "t", broker_id: "b", broker_pub: "p", secret: "s" };
     const uri = `agentauth://pair#${b64uEncode(utf8(JSON.stringify(body)))}`;
     expect(parseOffer(uri).relay).toBe("https://r.example");
     expect(() => parseOffer("https://example.com")).toThrow();
+    const versioned = (v: number) => `agentauth://pair#${b64uEncode(utf8(JSON.stringify({ ...body, v })))}`;
+    expect(() => parseOffer(versioned(1))).toThrow(/older/);
+    expect(() => parseOffer(versioned(3))).toThrow(/newer/);
     expect(() => parseOffer(`agentauth://pair#${b64uEncode(utf8(JSON.stringify({ ...body, relay: "javascript:1" })))}`)).toThrow();
   });
 
