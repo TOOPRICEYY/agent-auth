@@ -27,6 +27,10 @@ from dataclasses import dataclass
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_bytes
 
 SCHEME = "agentauth"
+# Version 2: the pairing proof also covers the approver's kind and machine id.
+# A version 1 phone would compute a different proof, so it is refused up front
+# with "update" instead of failing later with a bad proof.
+OFFER_VERSION = 2
 PAIRING_TTL_S = 300
 
 
@@ -44,7 +48,7 @@ class PairingOffer:
 
     def to_uri(self) -> str:
         body = {
-            "v": 1,
+            "v": OFFER_VERSION,
             "relay": self.relay,
             "mailbox": self.mailbox,
             "device_token": self.device_token,
@@ -61,7 +65,7 @@ class PairingOffer:
         if not uri.startswith(prefix):
             raise ValueError("not an agent-auth pairing link")
         body = json.loads(b64u_decode(uri[len(prefix) :]))
-        if body.get("v") != 1:
+        if body.get("v") != OFFER_VERSION:
             raise ValueError("unsupported pairing version")
         fields = {k: body[k] for k in ("relay", "mailbox", "device_token", "broker_id", "broker_pub", "secret")}
         return cls(**fields, broker_machine=body.get("broker_machine", ""))

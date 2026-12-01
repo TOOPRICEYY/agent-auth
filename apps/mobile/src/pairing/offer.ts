@@ -16,12 +16,22 @@ export interface PairingOffer {
 }
 
 const PREFIX = "agentauth://pair#";
+// Version 2: the pairing proof also covers the approver's kind and machine id.
+// A version 1 side would compute a different proof, so it is refused up front.
+const OFFER_VERSION = 2;
 const FIELDS = ["relay", "mailbox", "device_token", "broker_id", "broker_pub", "secret"] as const;
 
 export function parseOffer(uri: string): PairingOffer {
   if (!uri.startsWith(PREFIX)) throw new Error("This is not an agent-auth pairing code.");
   const body = JSON.parse(new TextDecoder().decode(b64uDecode(uri.slice(PREFIX.length)))) as Record<string, unknown>;
-  if (body.v !== 1) throw new Error("This pairing code is from a newer version. Update the app.");
+  if (body.v !== OFFER_VERSION) {
+    const older = typeof body.v === "number" && body.v < OFFER_VERSION;
+    throw new Error(
+      older
+        ? "This pairing code is from an older agent-auth. Update agent-auth on the computer."
+        : "This pairing code is from a newer version. Update the app.",
+    );
+  }
   for (const field of FIELDS) {
     if (typeof body[field] !== "string" || !body[field]) throw new Error("The pairing code is incomplete.");
   }
