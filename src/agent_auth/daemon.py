@@ -37,13 +37,34 @@ from playwright.async_api import Browser, BrowserContext, Playwright, async_play
 from pydantic import BaseModel
 
 from agent_auth import HOME, ensure_home
-from agent_auth.hardening import check_request, harden_process
+from agent_auth.hardening import check_request, harden_process, needs_admin
 
 NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 META_PATH = HOME / "meta.json"
 # True unless the user attached a browser they started themselves. The name is
 # historical: isolated profiles used to be the opt-in, now they are the rule.
 ISOLATED = not os.environ.get("AGENT_AUTH_CDP", "").strip()
+
+
+def _login_headless() -> bool:
+    """Whether broker-driven logins run without a window.
+
+    A window is on your screen, and anything else on your screen can look at
+    it and click in it. In separate-user mode that is the one way left for an
+    agent to reach a login in progress (press "show password", take a
+    screenshot), so there the broker types credentials only into a browser
+    with no window. The hand-off to you (`sign_in`) still opens one, and holds
+    no secret of the broker's.
+    """
+    setting = os.environ.get("AGENT_AUTH_LOGIN_HEADLESS", "").strip().lower()
+    if setting in ("1", "true", "yes"):
+        return True
+    if setting in ("0", "false", "no"):
+        return False
+    from agent_auth import separate
+
+    installed = separate.load()
+    return bool(installed and installed.is_service_process())
 
 pw: Playwright | None = None
 live: dict[str, BrowserContext] = {}
@@ -184,7 +205,11 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 @app.middleware("http")
 async def _guard(request: Request, call_next):
-    problem = check_request(request.headers.get("host"), request.headers.get("authorization"))
+    problem = check_request(
+        request.headers.get("host"),
+        request.headers.get("authorization"),
+        admin=needs_admin(request.method, request.url.path),
+    )
     if problem:
         return JSONResponse({"detail": problem}, status_code=401)
     return await call_next(request)
@@ -430,7 +455,7 @@ async def login(name: str, body: LoginIn):
     # already be signed in, and if not the answer is a clean human hand-off.
     account = candidates[0] if candidates else Account(origin=origin, label=body.account or "default")
 
-    ctx = await _ctx_for(name, headless=False)
+    ctx = await _ctx_for(name, headless=_login_headless())
     page = await ctx.new_page() if not ISOLATED else (ctx.pages[0] if ctx.pages else await ctx.new_page())
     await page.goto(body.url, wait_until="domcontentloaded", timeout=45000)
     _touch(name, body.url)

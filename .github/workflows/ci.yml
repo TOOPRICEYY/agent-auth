@@ -32,3 +32,14 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+  separate-user:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Creates real accounts and a sudoers rule on the throwaway runner, then
+      # plays the agent against them.
+      - run: sudo env "PATH=$PATH" tests/separate_user_e2e.sh

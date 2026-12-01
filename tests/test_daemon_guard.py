@@ -47,7 +47,7 @@ def test_api_docs_are_not_served(client):
 
 
 def test_passkey_enrolment_refuses_insecure_and_malformed_addresses(client):
-    headers = agent_auth.auth_headers()
+    headers = agent_auth.admin_headers()  # enrolling adds a credential, so it is an administrator call
     for url in ("http://example.com/settings", "ftp://example.com", "not a url"):
         r = client.post("/sessions/demo/passkey", json={"url": url}, headers=headers)
         assert r.status_code == 400, url

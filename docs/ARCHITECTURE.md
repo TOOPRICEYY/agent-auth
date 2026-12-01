@@ -389,8 +389,9 @@ Being honest about this matters more than any feature.
 | **1. Shell, same OS user** (Claude Code default) | Agent can run commands as you | It cannot read the vault: the keys are on the phone. It can read the daemon token and your browser's cookie jar, so it can take sessions that are already signed in. It can also modify the broker's own code or files, and a modified broker can leak a secret *the next time you approve its use*. So approval stays a hard gate on each secret, but not on what a tampered broker does with it afterwards. Two concrete forms of this need no code change at all, only file access: it can add an approver key of its own to `devices.json`, after which every secret you store *from then on* is also sealed to that key; and it can use `broker_key.pem` to send your phone a correctly signed request whose reply key is its own, so that if you approve it, the released vault keys open for the agent instead of the broker. Neither reaches a secret you never approve after the tampering, and neither can be closed by more cryptography on this side, because whatever the broker can read and sign with, a same-user agent can too. Only level 2 closes them |
 | **2. Separate OS user** | Daemon, vault and browser profile run as another user (`DavidJDrake/secure-browser`'s pattern) | Back to level 0. This is the configuration to aim for |
 
-It runs at whatever level you run it. Level 2 packaging (a system service and
-a socket the agent's user can reach) is not built yet. On Linux the daemon
+It runs at whatever level you run it. Level 2 is `scripts/install-separate-user.sh`,
+described in `docs/SEPARATE_USER.md`; `agent-auth doctor` says which level an
+installation actually gives and what weakens it. On Linux the daemon
 also marks itself non-dumpable and turns off core dumps, which stops another
 process of the same user from reading its memory through `/proc` or a
 debugger. Note also what approval does *not* cover:

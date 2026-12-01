@@ -118,3 +118,11 @@ def chromium_path() -> str | None:
         if candidate and Path(candidate).is_file():
             return candidate
     return None
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_separate_user_mode(tmp_path, monkeypatch):
+    """Tests must not pick up a real /etc/agent-auth on the machine running them."""
+    from agent_auth import separate
+
+    monkeypatch.setattr(separate, "CONFIG_DIR", tmp_path / "no-system-config")

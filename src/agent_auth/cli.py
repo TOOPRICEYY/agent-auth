@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 import urllib.request
+
+
+# Commands that touch the vault, the approvers, the policy or the audit log.
+_SERVICE_COMMANDS = {"serve", "pair", "devices", "audit", "vault", "passkey", "sync"}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -66,8 +71,31 @@ def main(argv: list[str] | None = None) -> None:
     srm.add_argument("node_id")
     ssub.add_parser("serve", help="run the sync listener in the foreground")
 
+    sub.add_parser("doctor", help="show which isolation level this installation gives, and what weakens it")
+
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
+
+    if cmd == "doctor":
+        from agent_auth.doctor import run as doctor
+
+        sys.exit(doctor())
+
+    # Separate-user mode: everything that reads or changes the broker's own
+    # files has to run as the service user. Hand over through sudo, which asks
+    # for your password; that prompt is what keeps an agent from doing this.
+    if cmd in _SERVICE_COMMANDS:
+        from agent_auth import separate
+
+        installed = separate.load()
+        if installed and not installed.is_service_process():
+            if cmd == "serve":
+                command = ["sudo", "-n", *installed.sudo("serve")[1:]]
+            else:
+                given = list(sys.argv[1:] if argv is None else argv)
+                command = installed.sudo(*given)
+                print(f"This runs as {installed.service_user}: {' '.join(command)}", file=sys.stderr)
+            os.execvp("sudo", command)
 
     if cmd == "serve":
         import uvicorn

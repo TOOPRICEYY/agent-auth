@@ -310,7 +310,7 @@ def vault_add(url: str, label: str, username: str | None, want_password: bool, w
 
 def passkey_add(url: str, label: str, session: str, wait_s: int) -> int:
     """Have the daemon open the page and capture the passkey the person registers there."""
-    from agent_auth import BASE, auth_headers
+    from agent_auth import BASE, admin_headers
     from agent_auth.ensure import ensure_daemon
 
     ensure_daemon()
@@ -324,7 +324,7 @@ def passkey_add(url: str, label: str, session: str, wait_s: int) -> int:
             r = http.post(
                 f"{BASE}/sessions/{session}/passkey",
                 json={"url": url, "account": label, "wait_s": wait_s},
-                headers=auth_headers(),
+                headers=admin_headers(),
             )
     except httpx.HTTPError as e:
         print(f"Could not reach the daemon: {type(e).__name__}")

@@ -1,0 +1,96 @@
+# Separate-user mode
+
+The broker runs as its own operating-system account, so an agent that can run
+commands as you cannot read or change the broker's files, keys or code.
+
+## Why this is the fix, and cryptography is not
+
+The broker's promises (the agent never sees a secret, every use is approved)
+rest on the broker keeping some things from the agent: its signing key, the
+list of approvers, the policy file, its own code.
+
+An operating system does not separate two programs run by the same user. If
+the agent has a shell as you and the broker also runs as you, the agent can
+read and rewrite all of those. Two attacks follow that need no code change:
+
+- **Add an approver.** Write a key of the agent's own into `devices.json`.
+  Every secret you store from then on is also sealed to that key.
+- **Forge a request.** Use `broker_key.pem` to send your phone a correctly
+  signed request whose reply key is the agent's. If you approve it, the vault
+  keys you release open for the agent, not the broker.
+
+More signatures inside the broker cannot stop this: whatever the broker can
+read or sign with, a same-user agent can too, and it can replace the code
+that checks. The operating system *does* separate different users. That is
+the boundary this mode uses.
+
+## What it sets up
+
+| Thing | Where | Who can touch it |
+|---|---|---|
+| Vault, approvers, keys, policy, audit log, browser profiles | the service account's home (`/var/db/agent-auth` on macOS, `/var/lib/agent-auth` on Linux), mode 700 | the service account only |
+| The program | `/opt/agent-auth` | root only |
+| Config saying "the broker is that account, that program" | `/etc/agent-auth/client.json` | root writes, everyone reads. The client refuses it if anyone else could have written it |
+| The agent's token | `/etc/agent-auth/client.token` | you (and so the agent). Opens the agent's tools only |
+| The administrator token | in the service account's home | the service account only |
+| One sudoers line | `/etc/sudoers.d/agent-auth` | lets you run exactly `<program> serve` as the service account, with a cleaned environment, and nothing else |
+
+The agent can still do what its tools allow: ask for a login, use a session,
+start the daemon. It cannot administer the broker, because that means running
+a command as the service account, and that asks for your password.
+
+## Install
+
+```bash
+sudo scripts/install-separate-user.sh              # for the user who ran sudo
+sudo scripts/install-separate-user.sh --migrate    # also copy your existing ~/.agent-auth state
+/opt/agent-auth/bin/agent-auth doctor              # run as yourself; says which level you have and why
+```
+
+Point the agent's MCP configuration at `/opt/agent-auth/bin/agent-auth`.
+
+`--migrate` copies files that were writable by you until now. If an agent with
+a shell has already run as you, look at `devices` afterwards for approvers you
+do not recognise, or start clean and pair again.
+
+## Day to day
+
+```bash
+sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth vault add https://github.com/login --label work
+sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth pair --relay https://your-relay
+sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth devices
+```
+
+(The account is `agentauth` on Linux.) Running `agent-auth vault add …` as
+yourself hands over through `sudo` in the same way.
+
+**Type the full path.** A same-user agent can put its own `agent-auth` on your
+`PATH`, or alias it in your shell profile, and collect the password you type
+into it. It cannot change `/opt/agent-auth`.
+
+## What it does not fix
+
+- **Passwordless sudo.** If you (and so the agent) can `sudo` anything without
+  a password, there is no boundary. `doctor` checks and says so.
+- **Your screen.** A window the broker opens for you to sign in by hand is on
+  your display, where other programs of yours can look and click (always on
+  X11; on macOS only programs you gave Accessibility or Screen Recording
+  permission, which often includes your terminal). So in this mode the broker
+  types credentials only into a browser with no window. The hand-off window
+  holds no secret of the broker's, only what you type into it.
+- **The hand-off window may not open at all.** A process of another account
+  needs permission to use your display. On Linux/X11: `xhost
+  +SI:localuser:agentauth`. On macOS this is unverified; if it fails, sign in
+  by storing the login in the vault instead of by hand.
+- **Phishing you.** The agent can still write to your terminal, your shell
+  profile and your files. It cannot approve on your phone.
+- **Root.** Anything running as root owns the machine.
+
+## Checked how
+
+`tests/separate_user_e2e.sh` installs the mode for a fresh account on Linux and
+then plays the agent: reading the broker's files, writing next to its program,
+running a shell or an admin command as the service account, passing extra
+arguments or environment to the daemon, using its token on an administrator
+call, and planting a config of its own. Each must fail. CI runs it. The macOS
+account creation (`dscl`) has not been run yet.

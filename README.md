@@ -124,13 +124,6 @@ logged in". That is removed, because live testing showed it is harmful:
 
 ## Install
 
-> **Until the open pull requests are merged, the default branch of this
-> repository is still upstream's code**, without the approval, vault or
-> hardening work, and with the browser mode described above as harmful. The
-> commands below install the default branch. To run the work in progress, add
-> `#<branch>` to the repository in each command, for example
-> `github:TOOPRICEYY/agent-auth#fix/live-chrome`.
-
 Needs [Node](https://nodejs.org) (for `npx`). Nothing else — the first run installs its Python runtime by itself.
 
 ### Cursor
@@ -157,6 +150,13 @@ claude mcp add agent-auth -- npx -y github:TOOPRICEYY/agent-auth
 ```
 
 First launch takes a minute: it installs `uv` (a Python runner) if you don't have it, then fetches the server. After that it's instant.
+
+### Keeping the agent out of the broker
+
+If your agent can run shell commands, install separate-user mode, or the
+agent can rewrite the broker's own files: see
+[`docs/SEPARATE_USER.md`](docs/SEPARATE_USER.md). `agent-auth doctor` tells you
+which protection you currently have.
 
 ## Try it
 
