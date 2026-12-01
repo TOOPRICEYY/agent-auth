@@ -14,7 +14,7 @@ import httpx
 
 from agent_auth import ensure_home, pairing, state
 from agent_auth.approvals import signing
-from agent_auth.approvals.devices import KINDS, DeviceRegistry
+from agent_auth.approvals.devices import KINDS, DeviceRegistry, RegistryCorrupt
 from agent_auth.audit.log import AuditLog
 from agent_auth.machine import machine_id
 
@@ -81,19 +81,31 @@ def pair(relay_url: str, relay_token: str | None = None, *, timeout_s: int = pai
             if not ok:
                 print("Rejected a pairing attempt that did not come from the device that scanned this code.")
                 continue
-            device = DeviceRegistry(home / "devices.json").add(
-                msg["device_id"],
-                msg["name"],
-                msg["public_key"],
-                msg["enc_public_key"],
-                msg.get("kind", "phone"),
-                msg.get("machine_id", ""),
-            )
+            try:
+                device = DeviceRegistry(home / "devices.json").add(
+                    msg["device_id"],
+                    msg["name"],
+                    msg["public_key"],
+                    msg["enc_public_key"],
+                    msg.get("kind", "phone"),
+                    msg.get("machine_id", ""),
+                )
+            except ValueError as e:
+                print(e)
+                return 1
             local = bool(device.machine_id) and device.machine_id == machine_id()
             AuditLog(home / "audit.jsonl").append(
                 "device.paired", device=device.device_id, name=device.name, kind=device.kind, same_machine=local
             )
-            print(f"Paired with {device.name} ({device.device_id}, {device.kind}). The running daemon picks it up by itself.")
+            if device.root:
+                print(f"Paired with {device.name} ({device.device_id}, {device.kind}). The running daemon picks it up by itself.")
+            else:
+                print(
+                    f"Paired with {device.name} ({device.device_id}, {device.kind}), but it does not count yet.\n"
+                    "An approver you already have must confirm it. Run:\n"
+                    f"  agent-auth devices --grant {device.device_id}\n"
+                    "then scan the new device's code with your existing phone."
+                )
             if local:
                 print(
                     "This approver runs on this same computer. It can approve for your other computers.\n"
@@ -115,12 +127,23 @@ def devices(remove: str | None = None) -> int:
         AuditLog(home / "audit.jsonl").append("device.removed", device=remove)
         print(f"removed {remove}")
         return 0
-    rows = registry.list()
-    if not rows:
+    try:
+        rows, waiting = registry.list(), registry.pending()
+    except RegistryCorrupt as e:
+        print(e)
+        return 2
+    if not rows and not waiting:
         print("No paired devices. Run `agent-auth pair --relay <url>`.")
-    for d in rows:
+    for d in rows + waiting:
         where = " (this computer)" if d.machine_id and d.machine_id == machine_id() else ""
-        print(f"{d.device_id}\t{d.kind}{where}\t{d.name}\tpaired {time.strftime('%Y-%m-%d', time.localtime(d.paired_at))}")
+        if d in waiting:
+            standing = f"NOT AN APPROVER YET: run `agent-auth devices --grant {d.device_id}`"
+        elif d.root:
+            standing = "first approver"
+        else:
+            standing = f"confirmed by {d.endorser_id}"
+        paired = time.strftime("%Y-%m-%d", time.localtime(d.paired_at))
+        print(f"{d.device_id}\t{d.kind}{where}\t{d.name}\tpaired {paired}\t{standing}")
     return 0
 
 
@@ -135,18 +158,24 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
 
     home = ensure_home()
     registry = DeviceRegistry(home / "devices.json")
-    new = registry.get(new_id)
-    if new is None or not new.enc_public_key:
-        print(f"{new_id} is not a paired phone. Pair it first with `agent-auth pair`.")
+    new = registry.known(new_id)
+    if new is None or new.removed or not new.enc_public_key:
+        print(f"{new_id} is not a paired device. Pair it first with `agent-auth pair`.")
         return 1
+    waiting = registry.get(new_id) is None  # paired, but no approver has signed for it
     vault = LocalVault(home / "vault.json", registry, _policy(home).may_approve)
     holders = [d for d in registry.list() if d.device_id != new_id and (via is None or d.device_id == via)]
+    # Only phones can do this today: it takes a camera to read the new device's code.
+    holders.sort(key=lambda d: d.kind != "phone")
     holder, items = None, []
     for candidate in holders:  # the phone that can hand over the most
         found = vault.missing_for(new_id, candidate.device_id)
-        if len(found) > len(items):
+        if len(found) > len(items) or (waiting and holder is None):
             holder, items = candidate, found
     if holder is None:
+        if waiting:
+            print(f"No approver that counts is available to confirm {new.name}." + (f" ({via} is not one.)" if via else ""))
+            return 1
         print(f"Nothing to do: {new.name} can already unlock everything another paired phone can.")
         return 0
     relay = state.load_relay_config(home)
@@ -160,19 +189,31 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
 
     async def run() -> int:
         total = 0
-        for start in range(0, len(items), transfer.MAX_ITEMS):
+        # A waiting device with nothing to receive still needs the signature,
+        # so one request goes out even when there are no items.
+        for start in range(0, max(len(items), 1), transfer.MAX_ITEMS):
             signed = transfer.build_request(
                 broker_id=broker_id, key=key, holder=holder, new=new, items=items[start : start + transfer.MAX_ITEMS]
             )
             await channel.deliver(signed)
-            print(f"Open agent-auth on {holder.name}, then scan the code shown on {new.name} (Settings, This phone's code).")
+            print(f"Open agent-auth on {holder.name}, then scan the code shown on {new.name} (Settings, This device's code).")
             try:
                 answer = await channel.wait(signed.request.id, timeout_s or TRANSFER_TTL_S, SignedTransferDecision)
             finally:
                 await channel.cancel(signed.request.id)
             if answer is None:
                 raise transfer.TransferRejected("no answer before the request expired")
-            total += vault.add_keys(new.device_id, transfer.accept(signed, answer, registry))
+            boxes = transfer.accept(signed, answer, registry)
+            if registry.get(new.device_id) is None:
+                # Keys are stored only for a device that counts, and it counts
+                # only with the old phone's signature for it.
+                if transfer.endorse(signed, answer, registry) is None:
+                    raise transfer.TransferRejected(
+                        f"{holder.name} approved but did not sign for the new device. "
+                        "Update the agent-auth app on it and run this again."
+                    )
+                log.append("device.endorsed", device=new.device_id, by=holder.device_id)
+            total += vault.add_keys(new.device_id, boxes)
         return total
 
     try:
@@ -185,6 +226,8 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
         print(f"Transfer failed: {e}")
         return 1
     log.append("vault.keys_transferred", to=new.device_id, via=holder.device_id, items=total)
+    if waiting:
+        print(f"{new.name} is now an approver, confirmed by {holder.name}. Restart the daemon to pick it up.")
     print(f"{new.name} can now unlock {total} more item(s).")
     _sync(home)
     return 0

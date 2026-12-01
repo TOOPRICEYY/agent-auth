@@ -62,7 +62,11 @@ describe("interop with the Python broker", () => {
       note: "Signed with a fixed test key.",
       device_public_key: publicKeyOf(DEVICE_SK),
       ...out,
-      transfer: { decision: built.decision, sig: signObject(DEVICE_SK, built.decision) },
+      transfer: {
+        decision: built.decision,
+        sig: signObject(DEVICE_SK, built.decision),
+        endorsement: { endorsement: built.endorsement, sig: signObject(DEVICE_SK, built.endorsement!) },
+      },
     };
     const file = new URL("device-v1.json", VECTORS);
     if (process.env.GEN_VECTORS === "1" || !existsSync(file)) {
@@ -143,6 +147,30 @@ describe("key transfer to a second phone", () => {
     const info = vaultKeyInfo(broker.request.origin, broker.request.account, "itm_test");
     expect(b64uEncode(openBox(NEW_PHONE_SK, decision.keys[0], info))).toBe(broker.item_key);
     expect(() => openBox(REPLY_SK, decision.keys[0], info)).toThrow(OpenError);
+  });
+
+  it("signs for the device exactly as scanned, so the computer cannot relabel it", () => {
+    const mac = { ...newPhone, kind: "mac" as const, machine_id: "0123456789abcdef0123456789abcdef" };
+    expect(parseDeviceCard(deviceCardUri(mac))).toEqual(mac);
+    // A code from before kind and machine_id were on it reads as a phone.
+    const { kind: _k, machine_id: _m, ...old } = newPhone;
+    expect(parseDeviceCard(`agentauth://device#${b64uEncode(utf8(JSON.stringify({ v: 1, ...old })))}`)).toEqual(newPhone);
+    expect(() => parseDeviceCard(deviceCardUri({ ...newPhone, kind: "toaster" as never }))).toThrow();
+    const { endorsement } = buildTransferDecision(transfer.request, "dev_test", "approve", LIVE, mac, releaser());
+    expect(endorsement).toEqual({
+      v: 1,
+      kind: "approver_endorsement",
+      device_id: "dev_new",
+      name: "New phone",
+      public_key: mac.public_key,
+      enc_public_key: mac.enc_public_key,
+      device_kind: "mac",
+      machine_id: mac.machine_id,
+      endorser_id: "dev_test",
+      endorsed_at: LIVE,
+    });
+    // A denial signs for nobody.
+    expect(buildTransferDecision(transfer.request, "dev_test", "deny", LIVE).endorsement).toBeUndefined();
   });
 
   it("shares nothing when the scanned phone is not the one the computer named", () => {

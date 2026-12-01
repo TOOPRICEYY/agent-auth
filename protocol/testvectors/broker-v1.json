@@ -38,7 +38,7 @@
   },
   "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"keys\":[{\"ct\":\"AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo\",\"device_id\":\"dev_test\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"},{\"ct\":\"AAAA\",\"device_id\":\"dev_other\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"}],\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"reply_key\":\"BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE\",\"v\":1,\"wants_otp\":false}",
   "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
-  "sig": "3mR6FyWpfiw5xgFiqXBcc1G42W5HPRx7F69mSU9FV4zk_H0l0tHLKvAGuuVq7UinyBTI0xFgvWhsdpuEJT6ySA",
+  "sig": "i_w5AxVzrDUMwOJGqPzvEYloGSLHwaf1mv0HpEl-nWityzb6yyNP2hVQqRu2MJnsAK4ZjRKzGYvk5OIuWYFdyQ",
   "device_enc_secret": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
   "reply_secret": "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tbY",
   "item_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
@@ -66,9 +66,9 @@
         }
       ]
     },
-    "sig": "feBve_p1CMcen9-SPx0-GinOEkDxIhKNlgVJnK_A-6Z1CnCZhSKz_zGwfnnhcy2C57w1ql7gvaoDkvsyJ1Kv2Q",
+    "sig": "VUtwtlYJnUJgq2BeFkM4NjjySW57A5qgQyMQUBH31YG2GSewNEowmWfQZwn5oVSbtaSGxvwObKvkWei5gPBevg",
     "new_device_secret": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
-    "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMifQ"
+    "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMiLCJraW5kIjoicGhvbmUiLCJtYWNoaW5lX2lkIjoiIn0"
   },
   "pairing": {
     "secret": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0",
@@ -124,7 +124,7 @@
           "user_name": ""
         }
       },
-      "sig": "Zsux7ycR_O9WHQi8sjvZJ6pAf1shX_Z05krDwFkLwSbSQZGH5_szMOkUuIwqHzFtQcWdmhZZUZ9N_0uBf_-2iw",
+      "sig": "wRGewZgolZ_VjZuvnUMcvhwMNRPQqYKBru8mDKSccUqq1k6RP1XxbYEKTT8Sp0ZIJd76GTJcuzG3TK7GDVoxGw",
       "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAA",
       "message": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAG12dZSC0alA1wVAFLEEKztE_LAtNhp149Z0XKnJmlf1"
     },
@@ -158,7 +158,7 @@
           "user_name": "gabriel"
         }
       },
-      "sig": "m2wRQ-fMpAESzEYuRJEA-0DXG9GSZxaYcRt_qqhar4MRnC3BqIz8GR6vDOGWKFW3f2OzxtkOpFQVvFUEpCR_mA",
+      "sig": "ggnZF41bNshPVKpvjC-glYssQYBlHyOgrS67c0bzLaXki4mkqRHRKMzwmOkLVawQUjfKt8dK2TV8syJm3DdfrQ",
       "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIMjJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebnpQECAyYgASFYIDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDIlggAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4"
     },
     "refuse": {
@@ -194,7 +194,7 @@
             "user_name": ""
           }
         },
-        "sig": "raV4EcQlMh1TGVPRut0DZm4B5FONs-O3PAZEL-BtEJO8xd04YCNtrQ8PGy33ru5E35uG2GSM0MNaqxMYtzoMbg"
+        "sig": "yqpzLirthf9E344ZKn-vEE16ql88YkCNbiXf_H3iqY2e9AHcxV44zZVbUSu_JbUeviIYpg3LZatmlQadehDbcA"
       },
       "wrong_type": {
         "request": {
@@ -228,7 +228,7 @@
             "user_name": ""
           }
         },
-        "sig": "g9lTogcRIwe05fJVQlYTeMcQSBPZ3onJy5h6G1h6UxafVNcsXIhuu6NlPiMna04f6BgArUYFzxcmZat0VBNLhw"
+        "sig": "XxfmDaMplrnGkWNfMVNiSBYMiv7HNRmkKZplkgkxizZS9zH1iF_-TY4tAlhIkj4WJi9QUt9BI_CGcjKOQjuyPA"
       },
       "cross_origin": {
         "request": {
@@ -262,7 +262,7 @@
             "user_name": ""
           }
         },
-        "sig": "lXUZxqrIqX-KYKW6sYVxAgWH2Xu0F44YK_vdSG2H9mJmdAl6WwCYgIeQqUAFS0zq6cIHzgZRKWkHLhV2inF3Cw"
+        "sig": "RPMO-JRvVyJxR6EJqUimSo2TrRRSGYSIFzlYXZ13OF-3MSteovhpmfWwbSYzgdzwgr1cAHqwO2IfEGSx0XVA8g"
       },
       "rp_id_foreign": {
         "request": {
@@ -296,7 +296,7 @@
             "user_name": ""
           }
         },
-        "sig": "KSJyOXVHni9tsXUcs3sJILvRFkuAiTToaQPXApdtofKeHav8qFDf9t-jtw-nqjA65zLvegUfs3gP35KE2X12Dw"
+        "sig": "hwwCfybI30OzbbrDSA7lYl_MBKyNC91k1I3aytJ3DQsn1hGecG_HOb-OT_dN2lVMtKrAUOtXWKOgsv-jHPT5Sw"
       },
       "rp_id_suffix_trick": {
         "request": {
@@ -330,7 +330,7 @@
             "user_name": ""
           }
         },
-        "sig": "i7Wky9fXQlRowMznsZ1klPUJqL6cjJMWB9c-hO46WwNu3eTjDUbV4PC673vq8gtJhiPUPc1uEZmHHOsa4nglTA"
+        "sig": "fJKwYp9wg90WMBiza_gq2OWNbLIVpI5rMT3ke5x4LtW5OU-2xLzUEMQo6sObEyVnnDclnPw9jkZjCwKdQKZGWw"
       },
       "other_device": {
         "request": {
@@ -364,7 +364,7 @@
             "user_name": ""
           }
         },
-        "sig": "UkeXk6Se-B2NQzNs32Q0YTZzflMVrTrW1qRgylSwYDnNVdV_w983SWbgR0-J8SOB_g2ktBfwIqiPXMqwdzGGZg"
+        "sig": "2mrFDLURFhw9igOFzdPHCnYSJvn1T12nmULbyfrlgy6Lg9rqxAedmAnFpICXfL5O9BlYPrAT5CeaA-R18dA1zA"
       },
       "not_held": {
         "request": {
@@ -398,7 +398,7 @@
             "user_name": ""
           }
         },
-        "sig": "11MYfDZTk8dFo8G-iNlaRYpbSuU6fNN8QBCji-ySVqxf3HSWZItOijAzd2v4o3T-3-iIXJt9SoHYvthmSfEqpA"
+        "sig": "lMIoF9rO5QliDafD57A1h71truTxvuquT3Xzg_xrqIBA0jAUySuIXul7VxvnIPwpqSaoPnbLq1O37Zkj-Gaq6w"
       },
       "insecure_origin": {
         "request": {
@@ -432,7 +432,7 @@
             "user_name": ""
           }
         },
-        "sig": "QGnhymSFfAgKfAq9g41XJKjLNLlOv5f7LEUIvsPDXFil801ZGiNdO5dopOGe830QFqZoW49josD-kN5_QguBRA"
+        "sig": "h4m6P7lPWQO1RH1AHYUOXahsd6Lk0yZRMXNQENUUkx0Xhu6wJtBPld_SixkYaLU2g9FPRXwi4uIYsq-huRSthQ"
       },
       "short_challenge": {
         "request": {
@@ -466,7 +466,7 @@
             "user_name": ""
           }
         },
-        "sig": "1belg-qJoyljHNiIHehLWo_GsGVjz6SDvIA1uWE8TxIlr79-_EuH42BtcaM_eY95cldTOUDtNdeYiXiY3kCGUQ"
+        "sig": "TF5ZeR9NQPdG208bnf6C0zMKyNSrUyzaCyfPlAG_92wGx1xo3E9WD4pXY5nSOGuR_S5m7Pl8kc4DVyVO58pR8g"
       }
     }
   }

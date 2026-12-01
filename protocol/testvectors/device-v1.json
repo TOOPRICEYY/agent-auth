@@ -37,6 +37,21 @@
         }
       ]
     },
-    "sig": "YOW0ibsCRaoL1ZlPbcYodCV11TLyADSx0FytdWkT4hEo1i_JmTeWdGUuE80LJAPqSPFh_PVl1GC2sVtQ9O5A6Q"
+    "sig": "YOW0ibsCRaoL1ZlPbcYodCV11TLyADSx0FytdWkT4hEo1i_JmTeWdGUuE80LJAPqSPFh_PVl1GC2sVtQ9O5A6Q",
+    "endorsement": {
+      "endorsement": {
+        "v": 1,
+        "kind": "approver_endorsement",
+        "device_id": "dev_new",
+        "name": "New phone",
+        "public_key": "BPUBLICKEY",
+        "enc_public_key": "BN9AZooNuBKMicY0_mnqNOq80J50s3V9VlN4gtHqadvGss7H6nY7jtTDPRydB9mtYNf5nbHCYgcf_4Flhf2G1Is",
+        "device_kind": "phone",
+        "machine_id": "",
+        "endorser_id": "dev_test",
+        "endorsed_at": 1800000010
+      },
+      "sig": "e858BavZpJIRMOzerPUTELhgU886a_AD7nT6e66wXAcJL6sOWsEN2BLUQskWOKSr-M0XFEa8j7_HJnWb0qZHqA"
+    }
   }
 }
