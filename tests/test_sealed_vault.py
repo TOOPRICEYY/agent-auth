@@ -257,3 +257,22 @@ def test_parse_totp_accepts_seeds_and_otpauth_links():
 def test_parse_totp_rejects_everything_else(text):
     with pytest.raises(ValueError):
         parse_totp(text)
+
+
+def test_a_standing_grant_is_not_reused_once_its_secret_was_replaced(vault, devices, audit, phone):
+    svc = service(devices, audit)
+    signed = svc.build_request(
+        origin=ORIGIN,
+        account="work",
+        methods=[Method.PASSWORD],
+        agent=AGENT,
+        max_ttl_s=3600,
+        keys=vault.key_requests(ORIGIN, "work", [Method.PASSWORD]),
+    )
+    from agent_auth.approvals.models import GrantScope
+
+    svc.accept(signed, phone.decide(signed, scope=GrantScope.TIMED, ttl_s=3600))
+    current = lambda: {k.item for k in vault.key_requests(ORIGIN, "work", [Method.PASSWORD])}  # noqa: E731
+    assert svc.find_grant(ORIGIN, "work", Method.PASSWORD, current()) is not None
+    vault.set_password(ORIGIN, "work", PasswordLogin("gabriel", Secret("rotated")))
+    assert svc.find_grant(ORIGIN, "work", Method.PASSWORD, current()) is None  # so the login asks the phone again
