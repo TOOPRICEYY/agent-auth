@@ -351,7 +351,7 @@ def _set_unset(args: dict) -> tuple[dict, list]:
 def policy_get(broker, args: dict, ctx: Ctx) -> dict:
     from agent_auth.approvals.devices import KINDS
     from agent_auth.approvals.models import Method
-    from agent_auth.policy.store import SETTABLE
+    from agent_auth.policy.store import settable
 
     raw = _store(broker, ctx).raw()
     written = {_origin_of(k): v for k, v in raw.get("site", {}).items()}
@@ -368,7 +368,7 @@ def policy_get(broker, args: dict, ctx: Ctx) -> dict:
             for o in known
         ],
         "blocked": sorted(o for o, p in broker.policy.sites.items() if p.blocked),
-        "settable": sorted(SETTABLE),
+        "settable": sorted(settable()),
         "methods": [m.value for m in Method],
         "approver_kinds": list(KINDS),
     }

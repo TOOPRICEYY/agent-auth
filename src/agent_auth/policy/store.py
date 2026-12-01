@@ -37,6 +37,21 @@ SETTABLE: dict[str, type | tuple[type, ...]] = {
 }
 
 
+def settable() -> dict[str, type | tuple[type, ...]]:
+    """The settings this broker's policy engine actually knows.
+
+    The Chrome extension's settings exist only on a broker that has that
+    support; offering them elsewhere would let a change pass here and then
+    be refused by the parser.
+    """
+    from dataclasses import fields
+
+    from agent_auth.policy.engine import SitePolicy
+
+    have = {f.name for f in fields(SitePolicy)} | {"max_grant_ttl"}
+    return {k: v for k, v in SETTABLE.items() if k in have}
+
+
 class PolicyError(ValueError):
     """The change was refused; the file is unchanged."""
 
@@ -80,9 +95,10 @@ class PolicyStore:
         return tomllib.loads(self.path.read_text())
 
     def _check(self, key: str, value: object) -> None:
-        if key not in SETTABLE:
-            raise PolicyError(f"{key!r} cannot be set from an app")
-        if not isinstance(value, SETTABLE[key]) or (isinstance(value, bool) and SETTABLE[key] in (int, (str, int))):
+        known = settable()
+        if key not in known:
+            raise PolicyError(f"{key!r} cannot be set on this broker")
+        if not isinstance(value, known[key]) or (isinstance(value, bool) and known[key] in (int, (str, int))):
             raise PolicyError(f"{key!r} has the wrong type")
         if isinstance(value, list) and not all(isinstance(v, str) for v in value):
             raise PolicyError(f"{key!r} must be a list of names")
@@ -121,7 +137,7 @@ class PolicyStore:
             self._check(k, v)
             row[k] = v
         for k in unset or []:
-            if k not in SETTABLE:
+            if k not in settable():
                 raise PolicyError(f"{k!r} cannot be changed from an app")
             row.pop(k, None)
         sites.pop(key, None)

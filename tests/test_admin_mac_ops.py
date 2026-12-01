@@ -204,3 +204,20 @@ def test_admin_vectors_are_what_the_broker_makes():
     assert signing.verify(stored["device_public_key"], signable(SignedAdminCall.model_validate(call).call), call["sig"])
     result = SignedAdminResult.model_validate(stored["result"])
     assert signing.verify(stored["broker_public_key"], signable(result.result), result.sig)
+
+
+def test_only_settings_this_broker_knows_are_settable(rig):
+    from dataclasses import fields
+
+    from agent_auth.policy.engine import SitePolicy
+
+    broker, api, app, home = rig
+    settable = ok(app.ask(api, "policy.get"))["settable"]
+    assert "blocked" in settable and "max_grant_ttl" in settable
+    have_chrome = "fill_in_browser" in {f.name for f in fields(SitePolicy)}
+    assert ("fill_in_browser" in settable) == have_chrome
+    if not have_chrome:
+        before = (home / "policy.toml").read_text() if (home / "policy.toml").exists() else None
+        code = refused(app.write(api, "policy.set_site", {"origin": "https://a.example", "set": {"fill_in_browser": True}}))
+        assert code == "bad_policy"
+        assert ((home / "policy.toml").read_text() if (home / "policy.toml").exists() else None) == before
