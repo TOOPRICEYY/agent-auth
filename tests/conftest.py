@@ -82,6 +82,52 @@ class Phone:
         return SignedDecision(decision=decision, sig=signing.sign(self.key, decision.model_dump(mode="json")))
 
 
+def phone_decide_fill(
+    phone: Phone, signed_request, pin: bytes, verdict: Verdict = Verdict.APPROVE, *, otp: str | None = None,
+    pinned_key: str | None = None, decided_at: int | None = None,
+):
+    """What the app does for a browser fill: re-seal the item keys to the Chrome it pinned, and MAC the answer.
+
+    `pinned_key` is the extension key the phone scanned; it defaults to the one
+    in the request, i.e. a phone that has pinned exactly the browser asking.
+    """
+    import hashlib
+    import hmac
+
+    from agent_auth.approvals import fill
+    from agent_auth.approvals.models import FillDecision, SignedFillDecision
+
+    request = signed_request.request
+    target = pinned_key or request.browser.enc_public_key
+    keys, sealed_otp = [], None
+    if verdict is Verdict.APPROVE:
+        for k in request.keys:
+            if k.device_id != phone.device_id:
+                continue
+            key = sealed.open_box(
+                phone.enc_key, sealed.SealedBox(epk=k.epk, ct=k.ct), sealed.vault_key_info(request.origin, request.account, k.item)
+            )
+            box = sealed.seal(target, key, sealed.fill_key_info(request.id, k.item))
+            keys.append(ReleasedKey(item=k.item, epk=box.epk, ct=box.ct))
+        if otp:
+            box = sealed.seal(target, otp.encode(), sealed.fill_otp_info(request.id))
+            sealed_otp = SealedText(epk=box.epk, ct=box.ct)
+    decision = FillDecision(
+        kind="browser_fill",
+        request_id=request.id,
+        request_hash=sha256_b64u(canonical_bytes(request.model_dump(mode="json"))),
+        verdict=verdict,
+        device_id=phone.device_id,
+        decided_at=decided_at if decided_at is not None else int(time.time()),
+        keys=keys,
+        otp=sealed_otp,
+    )
+    from agent_auth.approvals.canonical import b64u_encode
+
+    decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())
+    return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, decision.model_dump(mode="json")))
+
+
 @pytest.fixture
 def phone() -> Phone:
     return Phone()

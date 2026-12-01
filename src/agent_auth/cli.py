@@ -7,6 +7,13 @@ import urllib.request
 
 
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["native-host"]:
+        # Started by Chrome for the extension, never by a person, and Chrome
+        # chooses the arguments: handled before the parser sees them.
+        from agent_auth import native_host
+
+        sys.exit(native_host.main(argv[1:]))
     p = argparse.ArgumentParser(
         prog="agent-auth",
         description="Named website sessions for agents. Password never enters the agent.",
@@ -66,8 +73,44 @@ def main(argv: list[str] | None = None) -> None:
     srm.add_argument("node_id")
     ssub.add_parser("serve", help="run the sync listener in the foreground")
 
+    chrome = sub.add_parser("chrome", help="set up the Chrome extension that fills logins into your own browser")
+    csub = chrome.add_subparsers(dest="chrome_cmd", required=True)
+    cinst = csub.add_parser("install", help="let the extension reach agent-auth, and say where to load it from")
+    cinst.add_argument("--browser", choices=["chrome", "chromium", "brave", "edge"], default="chrome")
+    cinst.add_argument(
+        "--extension-id",
+        action="append",
+        default=None,
+        help="only if you load the extension under an ID other than its built-in one",
+    )
+    csub.add_parser("path", help="print the folder to choose under chrome://extensions, Load unpacked")
+
     args = p.parse_args(argv)
     cmd = args.cmd or "mcp"
+
+    if cmd == "chrome":
+        from agent_auth import HOME, native_host
+
+        folder = native_host.extension_dir()
+        if args.chrome_cmd == "path":
+            print(folder)
+            return
+        ids = args.extension_id or [native_host.EXTENSION_ID]
+        if any(not (len(i) == 32 and set(i) <= set("abcdefghijklmnop")) for i in ids):
+            print("An extension ID is 32 letters from a to p, as shown on chrome://extensions.")
+            sys.exit(2)
+        manifest = native_host.install(args.browser, ids, HOME / "chrome-native-host")
+        print(f"Wrote {manifest}")
+        print()
+        print("Now, in the browser:")
+        print("  1. Open chrome://extensions and switch on Developer mode.")
+        print(f"  2. Load unpacked, and choose: {folder}")
+        print("  3. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
+        print()
+        print("Filling is off for every site until you allow it. In the policy file, for each site:")
+        print('  [site."https://example.com"]')
+        print("  fill_in_browser = true")
+        return
 
     if cmd == "serve":
         import uvicorn

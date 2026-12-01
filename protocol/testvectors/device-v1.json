@@ -38,5 +38,26 @@
       ]
     },
     "sig": "YOW0ibsCRaoL1ZlPbcYodCV11TLyADSx0FytdWkT4hEo1i_JmTeWdGUuE80LJAPqSPFh_PVl1GC2sVtQ9O5A6Q"
+  },
+  "fill": {
+    "decision": {
+      "v": 1,
+      "kind": "browser_fill",
+      "request_id": "fill_test_0001",
+      "request_hash": "HC_E9PL2JSWZs4f2qsLa5CBAq_hun6RYjj5KOh76fLk",
+      "verdict": "approve",
+      "device_id": "dev_test",
+      "decided_at": 1800000010,
+      "keys": [
+        {
+          "item": "itm_test",
+          "epk": "BKKOONyrFom5wvQTFBk5QW_qncyOatdqihNCK7TBHm4yaVsaDRQAM-fg6qVjT7Xm02vu3LxnrT7rWot_R3pZv9o",
+          "ct": "JygpKissLS4vMDEyiVoRZYMO86YHToynmmOCfMUSfVXptWtXBJmJvaJGCsu8zmViAqtPMZ2ySR88Sp0f"
+        }
+      ],
+      "otp": null,
+      "browser_mac": "grGXu97vHUYJ_bRja3pJtgyz4tTymD60FCJmcSkKjbY"
+    },
+    "sig": "9GxdYumVi4o-O9H8UtmvXY9Tl8P2HsgsAU9YMpT1OVFHOu2Foa2tiWIbcZhCbbvMkeWmXdukgpb7TGiyyKpxZQ"
   }
 }

@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from agent_auth import pairing, sealed
 from agent_auth.approvals import signing
@@ -22,8 +23,12 @@ from agent_auth.approvals.canonical import b64u_encode, canonical_bytes, sha256_
 from agent_auth.approvals.models import (
     AgentInfo,
     ApprovalRequest,
+    FillBrowser,
+    FillRequest,
     Method,
     SignedDecision,
+    SignedFillDecision,
+    SignedFillRequest,
     NewDevice,
     SignedRequest,
     SignedTransferDecision,
@@ -49,13 +54,22 @@ DEVICE_ENC_RAW, DEVICE_ENC = _fixed(101)
 REPLY_RAW, REPLY = _fixed(151)
 NEW_DEVICE_RAW, NEW_DEVICE = _fixed(61)  # a second phone's encryption key
 _, EPHEMERAL = _fixed(201)
+BROWSER_RAW, BROWSER = _fixed(31)  # the Chrome extension's encryption key
+BROWSER_PIN = bytes(range(90, 122))
 ITEM_KEY = bytes(range(32, 64))
 ORIGIN = "https://github.com"
 ACCOUNT = "work – “Gabriel”"  # non-ASCII on purpose
 
 
 def main() -> None:
-    for model in (SignedRequest, SignedDecision, SignedTransferRequest, SignedTransferDecision):
+    for model in (
+        SignedRequest,
+        SignedDecision,
+        SignedTransferRequest,
+        SignedTransferDecision,
+        SignedFillRequest,
+        SignedFillDecision,
+    ):
         path = HERE / "schemas" / f"{model.__name__}.schema.json"
         path.write_text(json.dumps(model.model_json_schema(), indent=2, sort_keys=True) + "\n")
 
@@ -113,6 +127,29 @@ def main() -> None:
         "public_key": "BPUBLICKEY",
         "enc_public_key": new_device.enc_public_key,
     }
+    fill = FillRequest(
+        kind="browser_fill",
+        id="fill_test_0001",
+        broker_id="brk_test",
+        created_at=1_800_000_000,
+        expires_at=1_800_000_120,
+        origin=ORIGIN,
+        account=ACCOUNT,
+        methods=[Method.PASSWORD],
+        browser=FillBrowser(
+            enc_public_key=signing.public_key_b64u(BROWSER), nonce=b64u_encode(bytes(range(16))), code="4831"
+        ),
+        keys=[
+            WrappedKey(item="itm_test", device_id="dev_test", epk=wrapped.epk, ct=wrapped.ct),
+            WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
+        ],
+    ).model_dump(mode="json")
+    login = {"username": "gabriel", "password": "hunter2 – “quoted” 日本"}
+    item_nonce = bytes(range(100, 112))
+    item_ct = item_nonce + AESGCM(ITEM_KEY).encrypt(
+        item_nonce, json.dumps(login).encode(), sealed.item_info(ORIGIN, ACCOUNT, "itm_test")
+    )
+    browser_card = {"v": 1, "name": "Chrome", "enc_public_key": fill["browser"]["enc_public_key"], "pin": b64u_encode(BROWSER_PIN)}
     vector = {
         "note": "Every key in this file is a fixed, public test value. Never use them for anything.",
         "broker_public_key": signing.public_key_b64u(TEST_KEY),
@@ -128,6 +165,15 @@ def main() -> None:
             "sig": signing.sign(TEST_KEY, transfer),
             "new_device_secret": b64u_encode(NEW_DEVICE_RAW),
             "new_device_card": "agentauth://device#" + b64u_encode(json.dumps(card, separators=(",", ":")).encode()),
+        },
+        "fill": {
+            "request": fill,
+            "sig": signing.sign(TEST_KEY, fill),
+            "browser_secret": b64u_encode(BROWSER_RAW),
+            "browser_card": "agentauth://browser#"
+            + b64u_encode(json.dumps(browser_card, separators=(",", ":"), ensure_ascii=False).encode()),
+            "items": [{"item": "itm_test", "kind": "password", "ct": b64u_encode(item_ct)}],
+            "login": login,
         },
         "pairing": {"secret": secret, "device": device, "proof": pairing.proof(secret, **device)},
     }

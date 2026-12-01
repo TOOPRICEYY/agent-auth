@@ -1,3 +1,5 @@
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -5,11 +7,22 @@ import { classify } from "../approvals/classify";
 import { type Releaser, buildDecision, checkRequest, grantChoices, signDecision } from "../approvals/decide";
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
 import { OpenError, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
+import { fillKeyInfo, fillOtpInfo } from "../crypto/sealed";
+import {
+  FillMismatch,
+  browserCardUri,
+  browserMatches,
+  buildFillDecision,
+  checkFill,
+  fillWhat,
+  macInput,
+  parseBrowserCard,
+} from "../fill/fill";
 import { extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalString, sha256B64u } from "../protocol/canonical";
-import type { SignedRequest, SignedTransferRequest } from "../protocol/types";
+import type { SignedFillRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
 import {
   TransferMismatch,
   buildTransferDecision,
@@ -63,6 +76,7 @@ describe("interop with the Python broker", () => {
       device_public_key: publicKeyOf(DEVICE_SK),
       ...out,
       transfer: { decision: built.decision, sig: signObject(DEVICE_SK, built.decision) },
+      fill: fillAnswer(),
     };
     const file = new URL("device-v1.json", VECTORS);
     if (process.env.GEN_VECTORS === "1" || !existsSync(file)) {
@@ -258,5 +272,87 @@ describe("helpers", () => {
   it("finds the code in an SMS", () => {
     expect(extractCode("Your GitHub code is 482913. Don't share it.")).toBe("482913");
     expect(extractCode("Call 18005551234 now")).toBeNull();
+  });
+});
+
+// -- filling a login into the person's own Chrome ---------------------------------
+
+const fill: SignedFillRequest = { request: broker.fill.request, sig: broker.fill.sig };
+const chrome = parseBrowserCard(broker.fill.browser_card);
+const CHROME_SK = b64uDecode(broker.fill.browser_secret);
+
+function fillAnswer() {
+  const decision = buildFillDecision(fill.request, "dev_test", "approve", LIVE, chrome, releaser());
+  return { decision, sig: signObject(DEVICE_SK, decision) };
+}
+
+describe("filling a login into Chrome", () => {
+  it("accepts a fill the broker signed and keeps it apart from every other kind", () => {
+    expect(checkFill(fill, brokerKey, LIVE)).toBeNull();
+    expect(checkFill(fill, brokerKey, fill.request.expires_at)).toBe("expired");
+    expect(classify(fill, brokerKey, "dev_test", LIVE).kind).toBe("fill");
+    // Validly signed, but it must never reach the agent sign-in screen or the transfer screen.
+    expect(checkRequest(fill as unknown as SignedRequest, brokerKey, LIVE)).toBe("bad_version");
+    expect(checkTransfer(fill as unknown as SignedTransferRequest, brokerKey, "dev_test", LIVE)).toBe("bad_version");
+    expect(checkFill(signed as unknown as SignedFillRequest, brokerKey, LIVE)).toBe("bad_version");
+    // Changing the site, the browser key or the digits breaks the broker's signature.
+    for (const change of [{ origin: "https://bank.example" }, { browser: { ...fill.request.browser, code: "0000" } }]) {
+      expect(checkFill({ ...fill, request: { ...fill.request, ...change } }, brokerKey, LIVE)).toBe("bad_signature");
+    }
+    expect(classify({ ...fill, request: { ...fill.request, account: "x" } }, brokerKey, "dev_test", LIVE).kind).toBe("dropped");
+    expect(fillWhat(fill.request)).toBe("your username and password");
+  });
+
+  it("reads the code Chrome shows and refuses anything else", () => {
+    expect(chrome.enc_public_key).toBe(publicKeyOf(CHROME_SK));
+    expect(parseBrowserCard(browserCardUri(chrome))).toEqual(chrome);
+    expect(() => parseBrowserCard(broker.transfer.new_device_card)).toThrow(/not the agent-auth code from Chrome/);
+    expect(() => parseBrowserCard("agentauth://browser#AAAA")).toThrow();
+    const short = browserCardUri({ ...chrome, pin: "AAAA" });
+    expect(() => parseBrowserCard(short)).toThrow(/damaged/);
+  });
+
+  it("seals the item key to the Chrome it pinned, and to nothing else", () => {
+    const { decision } = fillAnswer();
+    expect(decision.keys.map((k) => k.item)).toEqual(["itm_test"]);
+    const info = fillKeyInfo(fill.request.id, "itm_test");
+    expect(b64uEncode(openBox(CHROME_SK, decision.keys[0], info))).toBe(broker.item_key);
+    // Not the broker's reply key, not this phone, not under another request or the agent's context.
+    expect(() => openBox(REPLY_SK, decision.keys[0], info)).toThrow(OpenError);
+    expect(() => openBox(DEVICE_ENC_SK, decision.keys[0], info)).toThrow(OpenError);
+    expect(() => openBox(CHROME_SK, decision.keys[0], fillKeyInfo("fill_other", "itm_test"))).toThrow(OpenError);
+    expect(() => openBox(CHROME_SK, decision.keys[0], replyKeyInfo(fill.request.id, "itm_test"))).toThrow(OpenError);
+  });
+
+  it("will not approve for a Chrome it has not scanned, whatever the computer says", () => {
+    // No scan at all.
+    expect(() => buildFillDecision(fill.request, "dev_test", "approve", LIVE, undefined, releaser())).toThrow(/Scan/);
+    // A scan of some other browser: the computer named a key the camera never saw.
+    const other = { ...chrome, enc_public_key: publicKeyOf(REPLY_SK) };
+    expect(browserMatches(fill.request, other)).toBe(false);
+    expect(() => buildFillDecision(fill.request, "dev_test", "approve", LIVE, other, releaser())).toThrow(FillMismatch);
+    // Denying needs neither a scan nor the device key.
+    const deny = buildFillDecision(fill.request, "dev_test", "deny", LIVE);
+    expect(deny.keys).toEqual([]);
+    expect(deny.browser_mac).toBe("");
+  });
+
+  it("MACs the whole answer with the secret from the scanned code", () => {
+    const { decision } = fillAnswer();
+    const mac = (d: typeof decision) => b64uEncode(hmac(sha256, b64uDecode(chrome.pin), macInput(d)));
+    expect(decision.browser_mac).toBe(mac(decision));
+    // The MAC does not cover itself, and does cover everything else.
+    expect(mac({ ...decision, browser_mac: "" })).toBe(decision.browser_mac);
+    expect(mac({ ...decision, keys: [] })).not.toBe(decision.browser_mac);
+    expect(mac({ ...decision, request_hash: "x" })).not.toBe(decision.browser_mac);
+  });
+
+  it("seals a typed code to Chrome and insists on one when asked", () => {
+    const request = { ...fill.request, methods: ["otp" as const], wants_otp: true, keys: [] };
+    expect(() => buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser())).toThrow(/code/);
+    const decision = buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser(), " 482913 ");
+    expect(JSON.stringify(decision)).not.toContain("482913");
+    expect(new TextDecoder().decode(openBox(CHROME_SK, decision.otp!, fillOtpInfo(request.id)))).toBe("482913");
+    expect(fillWhat(request)).toBe("the code you type below");
   });
 });

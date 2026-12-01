@@ -9,7 +9,7 @@ import { useTheme } from "@/ui/theme";
 export default function InboxScreen() {
   const theme = useTheme();
   const [pairings, setPairings] = useState<Pairing[] | undefined>(undefined);
-  const [inbox, setInbox] = useState<Inbox>({ requests: [], transfers: [], dropped: 0, unreachable: 0 });
+  const [inbox, setInbox] = useState<Inbox>({ requests: [], transfers: [], fills: [], dropped: 0, unreachable: 0 });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -68,6 +68,16 @@ export default function InboxScreen() {
             <Text style={{ color: theme.warnText }}>
               {signed.request.new_device.name} · {signed.request.items.length} saved login
               {signed.request.items.length === 1 ? "" : "s"}
+            </Text>
+          </Pressable>
+        </Link>
+      ))}
+      {inbox.fills.map(({ signed }) => (
+        <Link key={signed.request.id} href={{ pathname: "/fill/[id]", params: { id: signed.request.id } }} asChild>
+          <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.card, borderColor: theme.accent }])}>
+            <Text style={[styles.cardTitle, { color: theme.text }]}>Fill in Chrome: {signed.request.origin}</Text>
+            <Text style={{ color: theme.muted }}>
+              {signed.request.account} · Chrome shows {signed.request.browser.code}
             </Text>
           </Pressable>
         </Link>

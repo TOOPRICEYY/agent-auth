@@ -1,10 +1,11 @@
 # Protocol v1
 
-Four signed JSON messages cross the trust boundary between the broker and the phone.
+Six signed JSON messages cross the trust boundary between the broker and the phone.
 
 - `SignedRequest`: broker to phone. "May I use these methods on this origin, as this account?" Carries the sealed vault keys the login needs.
 - `SignedDecision`: phone to broker. "Approve / deny the request with this hash." Carries those keys re-sealed to the request's one-time key.
 - `SignedTransferRequest` / `SignedTransferDecision`: the same pair for giving a second phone the vault keys. They carry a required `kind`, so they cannot be read as the login messages.
+- `SignedFillRequest` / `SignedFillDecision`: the pair for filling a login into the person's own Chrome (`kind: "browser_fill"`). The decision carries the item keys sealed to the Chrome extension's key rather than to the broker, and `browser_mac`, an HMAC-SHA256 over the decision (without that field) under a secret only the phone and the extension hold. See `docs/CHROME_EXTENSION.md`.
 
 Sealed boxes (ECDH P-256, HKDF-SHA256, AES-256-GCM) are specified in
 `src/agent_auth/sealed.py`. The vectors include boxes sealed in Python and
@@ -17,7 +18,7 @@ base64url. Canonical form: UTF-8 JSON, keys sorted, no whitespace, no floats.
 | File | Written by | Checked by |
 |---|---|---|
 | `schemas/*.schema.json` | `python protocol/gen.py` (from the pydantic models) | reference |
-| `testvectors/broker-v1.json` | `python protocol/gen.py` | `apps/mobile` tests |
+| `testvectors/broker-v1.json` | `python protocol/gen.py` | `apps/mobile` tests, `tests/extension` |
 | `testvectors/device-v1.json` | `GEN_VECTORS=1 npm test` in `apps/mobile` | `tests/test_vectors.py` |
 
 The keys in the vectors are fixed and public. They exist only so each side can

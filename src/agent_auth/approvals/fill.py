@@ -1,0 +1,274 @@
+"""Filling a login into the person's own Chrome, approved on their phone.
+
+The agent's browser is one consumer of the vault; the person's everyday Chrome
+is another. A companion extension sees which site the active tab is on, and
+the person asks it to fill one account there. The broker turns that into a
+signed request, the phone shows it, and on Approve:
+
+    phone   : opens each item key (sealed to the phone, as stored) and seals it
+              again to the extension's key. That key is one the phone pinned by
+              scanning a code on the extension's options page; a key the
+              computer merely names is refused.
+    phone   : MACs the decision under a secret that was in the same code, so
+              the extension can tell the phone wrote it. Anyone can seal to a
+              public key; only the phone and the extension know that secret.
+    broker  : checks the phone's signature like any approval, then hands the
+              extension the decision and the item ciphertexts. It cannot open
+              either, so neither can anything else on this computer that talks
+              to the daemon, the agent included.
+    extension: checks the MAC, opens the keys, decrypts the items and fills
+              them into frames of the approved origin only.
+
+What this buys: the secret never exists in plaintext anywhere on the computer
+except inside Chrome, which is where it is going to be typed anyway. What it
+does not: once filled, the page and any other extension that can read that
+page can read the field. That is true of every password manager.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import secrets
+import time
+from collections.abc import Callable
+
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from agent_auth.approvals import signing
+from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_b64u
+from agent_auth.approvals.channels.base import ApprovalChannel
+from agent_auth.approvals.devices import Device, DeviceRegistry
+from agent_auth.approvals.models import (
+    FILL_TTL_S,
+    FillBrowser,
+    FillDecision,
+    FillRequest,
+    Method,
+    SignedFillDecision,
+    SignedFillRequest,
+    Verdict,
+    WrappedKey,
+)
+from agent_auth.audit.log import AuditLog
+
+FILL_METHODS = frozenset({Method.PASSWORD, Method.TOTP, Method.OTP})
+# Shorter than the agent's ten minutes: here the person is the one asking, and
+# a mistaken Deny should not lock them out of their own site for long. It is
+# still long enough that something else on the computer asking over and over
+# cannot wear them down.
+DENY_COOLDOWN_S = 60
+
+_CODE = re.compile(r"^\d{4}$")
+
+
+class FillError(Exception):
+    """Base class. The message is safe to show in the extension."""
+
+
+class FillRejected(FillError):
+    pass
+
+
+class FillDenied(FillError):
+    pass
+
+
+class FillUnavailable(FillError):
+    pass
+
+
+def check_browser(browser: FillBrowser) -> None:
+    """Shape checks on what the extension sent. The phone checks the key itself."""
+    if not _CODE.match(browser.code):
+        raise FillRejected("the match code must be four digits")
+    try:
+        nonce = b64u_decode(browser.nonce)
+        point = b64u_decode(browser.enc_public_key)
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+    except (ValueError, TypeError) as e:
+        raise FillRejected("the extension's key or nonce is malformed") from e
+    if len(nonce) != 16 or len(point) != 65:
+        raise FillRejected("the extension's key or nonce is malformed")
+
+
+def mac_input(decision: FillDecision | dict) -> bytes:
+    """What `browser_mac` covers: the whole decision except the MAC itself."""
+    body = decision.model_dump(mode="json") if isinstance(decision, FillDecision) else dict(decision)
+    body.pop("browser_mac", None)
+    return canonical_bytes({"purpose": "agent-auth/fill-mac/v1", "decision": body})
+
+
+def build_request(
+    *,
+    broker_id: str,
+    key: ec.EllipticCurvePrivateKey,
+    origin: str,
+    account: str,
+    methods: list[Method],
+    browser: FillBrowser,
+    keys: list[WrappedKey],
+    now: int | None = None,
+) -> SignedFillRequest:
+    now = int(time.time()) if now is None else now
+    request = FillRequest(
+        kind="browser_fill",
+        id=secrets.token_urlsafe(16),
+        broker_id=broker_id,
+        created_at=now,
+        expires_at=now + FILL_TTL_S,
+        origin=origin,
+        account=account,
+        methods=methods,
+        browser=browser,
+        wants_otp=Method.OTP in methods,
+        keys=keys,
+    )
+    return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
+
+
+def accept(
+    signed_request: SignedFillRequest,
+    signed_decision: SignedFillDecision,
+    devices: DeviceRegistry,
+    may_approve: Callable[[Device, str], bool],
+    now: int | None = None,
+) -> FillDecision:
+    """Verify the phone's answer. Returns the decision for the extension to open.
+
+    The broker checks everything it can: who signed, for which request, in
+    time, and that every key the fill needs is present. It cannot check the
+    boxes or the MAC, which is the point; the extension does.
+    """
+    now = int(time.time()) if now is None else now
+    request, decision = signed_request.request, signed_decision.decision
+    device = devices.get(decision.device_id)
+    if device is None:
+        raise FillRejected("answer from an unknown device")
+    if not signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
+        raise FillRejected("bad signature")
+    if not may_approve(device, request.origin):
+        raise FillRejected("policy does not accept this approver for this site")
+    if decision.request_id != request.id:
+        raise FillRejected("answer is for a different request")
+    if decision.request_hash != sha256_b64u(canonical_bytes(request.model_dump(mode="json"))):
+        raise FillRejected("answer does not match the request contents")
+    if now >= request.expires_at:
+        raise FillRejected("answer arrived after the request expired")
+    if decision.verdict is Verdict.DENY:
+        raise FillDenied("the fill was denied on the phone")
+    needed = {k.item for k in request.keys if k.device_id == device.device_id}
+    if needed - {k.item for k in decision.keys}:
+        raise FillRejected("the phone did not release every key this fill needs")
+    if request.wants_otp and decision.otp is None:
+        raise FillRejected("no code came back from the phone")
+    if not decision.browser_mac:
+        raise FillRejected("the answer carries no proof for the extension")
+    return decision
+
+
+class BrowserFills:
+    """Runs fill requests: one at a time, with a short cooldown after a Deny."""
+
+    def __init__(
+        self,
+        *,
+        broker_id: str,
+        key: ec.EllipticCurvePrivateKey,
+        devices: DeviceRegistry,
+        channels: list[ApprovalChannel],
+        audit: AuditLog,
+        may_approve: Callable[[Device, str], bool],
+        clock: Callable[[], float] = time.time,
+    ):
+        self._broker_id = broker_id
+        self._key = key
+        self._devices = devices
+        self._channels = [c for c in channels if c.signed]
+        self._audit = audit
+        self._may_approve = may_approve
+        self._clock = clock
+        self._busy = False
+        self._used: set[str] = set()
+        self._cooldown: dict[tuple[str, str], int] = {}
+
+    async def fill(
+        self,
+        *,
+        origin: str,
+        account: str,
+        methods: list[Method],
+        browser: FillBrowser,
+        keys: list[WrappedKey],
+        timeout_s: float = FILL_TTL_S,
+    ) -> tuple[SignedFillRequest, FillDecision]:
+        if not self._channels:
+            raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
+        if set(methods) - FILL_METHODS or not methods:
+            raise FillRejected("only a password, an authenticator code or a code from the phone can be filled")
+        check_browser(browser)
+        now = int(self._clock())
+        until = self._cooldown.get((origin, account), 0)
+        if now < until:
+            raise FillDenied(f"denied a moment ago; ask again in {until - now}s")
+        if self._busy:
+            # One at a time is what makes the match code meaningful: there is
+            # never a second request on the phone to confuse with yours.
+            raise FillUnavailable("another fill is waiting for the phone; answer or deny that one first")
+        self._busy = True
+        signed = build_request(
+            broker_id=self._broker_id,
+            key=self._key,
+            origin=origin,
+            account=account,
+            methods=methods,
+            browser=browser,
+            keys=keys,
+            now=now,
+        )
+        request = signed.request
+        self._audit.append(
+            "fill.requested",
+            request_id=request.id,
+            origin=origin,
+            account=account,
+            methods=[m.value for m in methods],
+        )
+        try:
+            await asyncio.gather(*(c.deliver(signed) for c in self._channels))
+            waits = [
+                asyncio.create_task(c.wait(request.id, timeout_s, model=SignedFillDecision)) for c in self._channels
+            ]
+            try:
+                for finished in asyncio.as_completed(waits):
+                    answer = await finished
+                    if answer is None:
+                        continue
+                    if request.id in self._used:
+                        raise FillRejected("request already decided (replay)")
+                    self._used.add(request.id)
+                    try:
+                        decision = accept(signed, answer, self._devices, self._may_approve, int(self._clock()))
+                    except FillDenied:
+                        self._cooldown[(origin, account)] = int(self._clock()) + DENY_COOLDOWN_S
+                        self._audit.append("fill.denied", request_id=request.id, origin=origin)
+                        raise
+                    self._audit.append(
+                        "fill.approved", request_id=request.id, origin=origin, account=account, device=decision.device_id
+                    )
+                    return signed, decision
+            finally:
+                for task in waits:
+                    task.cancel()
+            self._audit.append("fill.timeout", request_id=request.id)
+            raise FillUnavailable("nobody answered on the phone in time")
+        except FillRejected as e:
+            self._audit.append("fill.rejected", request_id=request.id, why=str(e))
+            raise
+        finally:
+            self._busy = False
+            for channel in self._channels:
+                try:
+                    await channel.cancel(request.id)
+                except Exception:
+                    pass

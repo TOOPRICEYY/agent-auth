@@ -218,6 +218,30 @@ later approve. Pin a reviewed commit with `uvx --from
 git+https://github.com/TOOPRICEYY/agent-auth@<commit-sha>`, and install uv
 yourself.
 
+### Filling into your own Chrome
+
+The companion extension ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)) puts a
+stored login into the browser you use yourself, for sites where you set
+`fill_in_browser = true`. What that changes:
+
+- **For an agent with MCP tools only (level 0): nothing.** No tool starts a
+  fill, and a fill answers to the extension, not to the agent.
+- **For a web page: nothing new to ask with.** Pages cannot message the
+  extension. A secret is filled only into frames of the origin Chrome itself
+  reports for the tab, which is the origin the phone showed and the stored
+  item is bound to. What a page can do is read a field once it is filled on
+  that page, as with any password manager.
+- **For the broker, relay and network: nothing readable.** The phone seals the
+  item keys to a key generated inside the extension and pinned by the phone's
+  camera, and the extension accepts only an answer carrying the phone's MAC.
+- **For an agent with a shell as your OS user (level 1): a new place to look.**
+  The extension's key and the secret it shares with the phone are in your
+  Chrome profile, and the native messaging launcher is a file you own. Such an
+  agent can copy the one and replace the other, and then read what you next
+  approve a fill for. It still cannot obtain anything without an approval.
+  This is point 2 above, applied to your browser. Level 2 does not close it,
+  because Chrome runs as you.
+
 ## What approval does not cover
 
 - **Actions after login.** Once signed in, the agent can do anything the

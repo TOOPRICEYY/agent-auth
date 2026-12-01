@@ -1,0 +1,141 @@
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+
+import type { Releaser } from "../approvals/decide";
+import { verifyObject } from "../crypto/p256";
+import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
+import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
+import { canonicalBytes, sha256B64u } from "../protocol/canonical";
+import type { FillDecision, FillRequest, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
+
+/**
+ * Filling a login into the person's own Chrome. Twin of
+ * agent_auth/approvals/fill.py, which explains the design.
+ *
+ * The rule this file enforces: item keys are sealed only to a Chrome
+ * extension this phone pinned by scanning its code. What the computer says
+ * the extension's key is counts for nothing until the camera has seen it.
+ */
+
+/** What the extension's options page shows as a QR code. */
+export interface BrowserCard {
+  name: string;
+  enc_public_key: string;
+  /** Shared secret for the MAC that lets the extension tell this phone wrote the answer. */
+  pin: string;
+}
+
+const PREFIX = "agentauth://browser#";
+
+export function browserCardUri(card: BrowserCard): string {
+  const body = { v: 1, name: card.name, enc_public_key: card.enc_public_key, pin: card.pin };
+  return PREFIX + b64uEncode(utf8(JSON.stringify(body)));
+}
+
+export function parseBrowserCard(uri: string): BrowserCard {
+  if (!uri.startsWith(PREFIX)) throw new Error("That is not the agent-auth code from Chrome's extension.");
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(new TextDecoder().decode(b64uDecode(uri.slice(PREFIX.length)))) as Record<string, unknown>;
+  } catch {
+    throw new Error("The code could not be read. Try again.");
+  }
+  if (body.v !== 1) throw new Error("That code is from a newer version. Update the app.");
+  const { name, enc_public_key, pin } = body;
+  if (typeof name !== "string" || typeof enc_public_key !== "string" || typeof pin !== "string") {
+    throw new Error("The code is incomplete.");
+  }
+  if (b64uDecode(enc_public_key).length !== 65 || b64uDecode(pin).length !== 32) throw new Error("The code is damaged.");
+  return { name: name.slice(0, 64), enc_public_key, pin };
+}
+
+export type FillProblem = "bad_signature" | "wrong_broker" | "expired" | "bad_version" | "malformed";
+
+const FILLABLE = new Set(["password", "totp", "otp"]);
+
+export function checkFill(
+  signed: SignedFillRequest,
+  broker: { id: string; publicKey: string },
+  nowS: number,
+): FillProblem | null {
+  const request = signed.request;
+  if (request.v !== 1 || request.kind !== "browser_fill") return "bad_version";
+  if (!verifyObject(broker.publicKey, request, signed.sig)) return "bad_signature";
+  if (request.broker_id !== broker.id) return "wrong_broker";
+  if (nowS >= request.expires_at) return "expired";
+  if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
+  if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
+  return null;
+}
+
+/** For the screen: what will be put into Chrome, in words. */
+export function fillWhat(request: FillRequest): string {
+  const parts: string[] = [];
+  if (request.methods.includes("password")) parts.push("your username and password");
+  if (request.methods.includes("totp")) parts.push("an authenticator code");
+  if (request.methods.includes("otp")) parts.push("the code you type below");
+  return parts.join(" and ");
+}
+
+export class FillMismatch extends Error {
+  constructor() {
+    super("The Chrome you scanned is not the one asking. Nothing was shared. Deny this request.");
+  }
+}
+
+export const browserMatches = (request: FillRequest, card: BrowserCard): boolean =>
+  card.enc_public_key === request.browser.enc_public_key;
+
+/** What `browser_mac` covers: the whole decision except the MAC itself. */
+export function macInput(decision: Omit<FillDecision, "browser_mac"> | FillDecision): Uint8Array {
+  const { browser_mac: _, ...body } = decision as FillDecision;
+  return canonicalBytes({ purpose: "agent-auth/fill-mac/v1", decision: body });
+}
+
+export function buildFillDecision(
+  request: FillRequest,
+  deviceId: string,
+  verdict: Verdict,
+  nowS: number,
+  /** The extension, as pinned by this phone's camera. Required to approve. */
+  pinned?: BrowserCard,
+  releaser?: Releaser,
+  otp?: string,
+): FillDecision {
+  const approve = verdict === "approve";
+  const keys: ReleasedKey[] = [];
+  let sealedOtp = null;
+  if (approve) {
+    if (!pinned || !releaser) throw new Error("Scan the code in Chrome's agent-auth extension first.");
+    if (!browserMatches(request, pinned)) throw new FillMismatch();
+    if (request.wants_otp && !otp?.trim()) throw new Error("Type the code first.");
+    for (const k of request.keys.filter((k) => k.device_id === deviceId)) {
+      // Opened under the site and account on screen, as for any sign-in, so
+      // a request that shows one site cannot carry another site's key.
+      const key = releaser.open({ epk: k.epk, ct: k.ct }, vaultKeyInfo(request.origin, request.account, k.item));
+      try {
+        // Sealed to the pinned key, not the one in the request. They are equal
+        // (checked above); using the pin makes that structural.
+        keys.push({ item: k.item, ...seal(pinned.enc_public_key, key, fillKeyInfo(request.id, k.item), releaser.random) });
+      } finally {
+        key.fill(0);
+      }
+    }
+    if (request.wants_otp && otp) {
+      sealedOtp = seal(pinned.enc_public_key, utf8(otp.trim()), fillOtpInfo(request.id), releaser.random);
+    }
+  }
+  const body: Omit<FillDecision, "browser_mac"> = {
+    v: 1,
+    kind: "browser_fill",
+    request_id: request.id,
+    request_hash: sha256B64u(canonicalBytes(request)),
+    verdict,
+    device_id: deviceId,
+    decided_at: nowS,
+    keys,
+    otp: sealedOtp,
+  };
+  const mac = pinned ? b64uEncode(hmac(sha256, b64uDecode(pinned.pin), macInput(body))) : "";
+  return { ...body, browser_mac: mac };
+}

@@ -345,6 +345,14 @@ class LocalVault:
             if self._devices.get(device_id) is None or self.eligible(device_id, origin)
         ]
 
+    def ciphertexts(self, origin: str, label: str, methods: list[Method]) -> list[dict]:
+        """The stored items as ciphertext, for a reader that holds its own keys (the Chrome extension).
+
+        Nothing here is secret: the extension can open these only with keys
+        the phone sealed to it for one approved fill.
+        """
+        return [{"item": item_id, "kind": item["kind"], "ct": item["ct"]} for item_id, item in self._items(origin, label, methods)]
+
     def unlock(self, origin: str, label: str, methods: list[Method], keys: dict[str, bytes]) -> Unlocked:
         out = Unlocked()
         for item_id, item in self._items(origin, label, methods):

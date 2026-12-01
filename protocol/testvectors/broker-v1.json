@@ -38,7 +38,7 @@
   },
   "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"keys\":[{\"ct\":\"AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo\",\"device_id\":\"dev_test\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"},{\"ct\":\"AAAA\",\"device_id\":\"dev_other\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"}],\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"reply_key\":\"BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE\",\"v\":1,\"wants_otp\":false}",
   "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
-  "sig": "oGrgN6KX5idflqe4hIzBBgzCnJVUXC7e6LH0fOcBQgvqlHHg-gYQX2jyXJPp1fOfM8R7IbiLUkNnxI7f3f3J6w",
+  "sig": "h-0HKGyyAVZsbXLo_iIGZ1iU4gCMQ81NR6dGp8O2vFvMth9FGz2LnI8OXuyzCLoicPgnBbGHCjvPdQ94XxZp1g",
   "device_enc_secret": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
   "reply_secret": "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tbY",
   "item_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
@@ -66,9 +66,58 @@
         }
       ]
     },
-    "sig": "T1pmI5r5OC2D5cwYLNqAWHDDkKKPRk-ZLb4zsGA20mZ4xfiYo-HOHThr32kqWs7g7KuNxh5FcziwfNuN3Ft_GA",
+    "sig": "3svQ-y4S1MT-d9YFTSX76-S29_Chgdvvx90WwaMj-r6QK_sf-ps9PSkitTftFJp1Q6Ucue_q1IDTjAplNR0FRA",
     "new_device_secret": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
     "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMifQ"
+  },
+  "fill": {
+    "request": {
+      "v": 1,
+      "kind": "browser_fill",
+      "id": "fill_test_0001",
+      "broker_id": "brk_test",
+      "created_at": 1800000000,
+      "expires_at": 1800000120,
+      "origin": "https://github.com",
+      "account": "work – “Gabriel”",
+      "methods": [
+        "password"
+      ],
+      "browser": {
+        "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "code": "4831"
+      },
+      "wants_otp": false,
+      "keys": [
+        {
+          "item": "itm_test",
+          "device_id": "dev_test",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo"
+        },
+        {
+          "item": "itm_test",
+          "device_id": "dev_other",
+          "epk": "BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg",
+          "ct": "AAAA"
+        }
+      ]
+    },
+    "sig": "K5Xd1pHuAxvRFQBw8citUlRZDmauc8OFamAy-7eKFhY6ed2f_uol1tUgwd6S6fOkZ9Qe7Qh4UDeyqdH8x1U3Aw",
+    "browser_secret": "HyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4",
+    "browser_card": "agentauth://browser#eyJ2IjoxLCJuYW1lIjoiQ2hyb21lIiwiZW5jX3B1YmxpY19rZXkiOiJCRDFhUzVkcVBzT1lvOG1JTHNyVi1LcldINVhaRHpvZlhXaXJ4Z1NGMXJYZTU3aWJoVnFPeDh1WnNhZk5kdFFyNjJldTVjcWx1dkhhbDIzVmo2dUhRSkUiLCJwaW4iOiJXbHRjWFY1ZllHRmlZMlJsWm1kb2FXcHJiRzF1YjNCeGNuTjBkWFozZUhrIn0",
+    "items": [
+      {
+        "item": "itm_test",
+        "kind": "password",
+        "ct": "ZGVmZ2hpamtsbW5vzk_7oLrDmqyxMf3iqjX5DKvwjBtS6EJt4TAPDAQ-SFEKNC9TfBzZI33rz4d9I3LtAzz-OE0oiHVMqlmii7pbxDVX0cFCWpWVpt-FoAd3Dm7TldQNtTQdJSPi5Z9ALQNx14YUcb4"
+      }
+    ],
+    "login": {
+      "username": "gabriel",
+      "password": "hunter2 – “quoted” 日本"
+    }
   },
   "pairing": {
     "secret": "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LTMyYnl0",

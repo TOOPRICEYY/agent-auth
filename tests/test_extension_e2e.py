@@ -1,0 +1,394 @@
+"""The Chrome extension for real: Chromium, the extension, Chrome's native messaging,
+the daemon, the relay, and a phone that answers.
+
+Nothing here is stubbed between the page and the phone. The only stand-ins are
+the phone itself (conftest's, which does what the app does) and two lines of
+the extension's manifest: the test copy is given access to localhost up
+front, because the real grant (`activeTab`) is made by a person clicking the
+toolbar button, which a test cannot do. The test then speaks to the
+background script the way the popup does, from one of the extension's own
+pages.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+relay_app = pytest.importorskip("agent_auth_relay.app")
+
+from conftest import Phone, chromium_path, phone_decide_fill  # noqa: E402
+from fakesite import PASSWORD, SEED, USERNAME, Site  # noqa: E402
+
+from agent_auth import native_host, state  # noqa: E402
+from agent_auth.approvals import signing  # noqa: E402
+from agent_auth.approvals.canonical import b64u_encode  # noqa: E402
+from agent_auth.approvals.devices import DeviceRegistry  # noqa: E402
+from agent_auth.approvals.models import SignedFillRequest, Verdict  # noqa: E402
+from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
+from agent_auth.vault.local import LocalVault  # noqa: E402
+
+CHROMIUM = chromium_path()
+pytestmark = [pytest.mark.browser, pytest.mark.skipif(CHROMIUM is None, reason="no Chromium to run")]
+EXT_ID = native_host.EXTENSION_ID
+EXT = f"chrome-extension://{EXT_ID}"
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def until(check, timeout=20.0, what="condition"):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.1)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+class Rig:
+    """Everything running, with the handles a test needs."""
+
+    def __init__(self, tmp: Path):
+        import uvicorn
+        from playwright.sync_api import sync_playwright
+
+        self.site = Site()
+        # The same server under its other name: a different origin as far as a browser is concerned.
+        self.other_origin = f"http://127.0.0.1:{self.site.port}"
+
+        # -- relay, in a thread
+        relay_port = free_port()
+        self._relay = uvicorn.Server(uvicorn.Config(relay_app.create_app(), host="127.0.0.1", port=relay_port, log_level="error"))
+        threading.Thread(target=self._relay.run, daemon=True).start()
+        relay_url = f"http://127.0.0.1:{relay_port}"
+        self.relay = httpx.Client(base_url=relay_url, trust_env=False, timeout=10)
+        until(lambda: self._relay.started, what="the relay")
+        box = self.relay.post("/v1/mailboxes").json()
+        self.mailbox = box["mailbox_id"]
+        self.relay.headers["Authorization"] = f"Bearer {box['device_token']}"
+
+        # -- the broker's home: a paired phone, a stored login, and policy that allows this one site
+        self.home = tmp / "agent-auth"
+        self.home.mkdir(mode=0o700)
+        self.phone = Phone()
+        devices = DeviceRegistry(self.home / "devices.json")
+        devices.add(self.phone.device_id, self.phone.name, self.phone.public_key, self.phone.enc_public_key)
+        vault = LocalVault(self.home / "vault.json", devices)
+        for label in ("work", "spare"):
+            vault.set_password(self.site.origin, label, PasswordLogin(USERNAME, Secret(PASSWORD)))
+        vault.set_totp(self.site.origin, "work", SEED)
+        vault.set_password(self.other_origin, "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
+        (self.home / "policy.toml").write_text(f'[site."{self.site.origin}"]\nfill_in_browser = true\n')
+        state.save_relay_config(
+            self.home, {"base_url": relay_url, "mailbox_id": self.mailbox, "broker_token": box["broker_token"]}
+        )
+        _, broker_key = state.load_identity(self.home)
+        self.broker_public = signing.public_key_b64u(broker_key)
+
+        # -- the daemon, as its own process
+        port = free_port()
+        env = {
+            **os.environ,
+            "AGENT_AUTH_HOME": str(self.home),
+            "AGENT_AUTH_PORT": str(port),
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+        }
+        # The token every local caller presents. Normally made on first use; made here so the test holds it too.
+        token = secrets.token_urlsafe(32)
+        (self.home / "daemon.token").write_text(token)
+        (self.home / "daemon.token").chmod(0o600)
+        self.daemon_log = open(tmp / "daemon.log", "w")
+        self._daemon = subprocess.Popen(
+            [sys.executable, "-m", "agent_auth", "serve"], env=env, stdout=self.daemon_log, stderr=subprocess.STDOUT
+        )
+        daemon = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": f"Bearer {token}"}, trust_env=False)
+
+        def up():
+            try:
+                return daemon.get("/health").status_code == 200
+            except httpx.HTTPError:
+                return False
+
+        until(up, 60, "the daemon")
+
+        # -- Chromium with the extension and the native messaging host
+        ext = tmp / "extension"
+        shutil.copytree(native_host.extension_dir(), ext)
+        manifest = json.loads((ext / "manifest.json").read_text())
+        manifest["host_permissions"] = ["http://localhost/*", "http://127.0.0.1/*"]
+        (ext / "manifest.json").write_text(json.dumps(manifest))
+        profile = tmp / "profile"
+        launcher = tmp / "native-host"
+        launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' -m agent_auth native-host \"$@\"\n")
+        launcher.chmod(0o755)
+        # Chromium on Linux looks for per-user hosts under its user data directory.
+        hosts = profile / "NativeMessagingHosts"
+        hosts.mkdir(parents=True)
+        (hosts / f"{native_host.HOST_NAME}.json").write_text(
+            json.dumps(
+                {
+                    "name": native_host.HOST_NAME,
+                    "description": "test",
+                    "path": str(launcher),
+                    "type": "stdio",
+                    "allowed_origins": [f"{EXT}/"],
+                }
+            )
+        )
+        self._pw = sync_playwright().start()
+        self.context = self._pw.chromium.launch_persistent_context(
+            str(profile),
+            executable_path=CHROMIUM,
+            headless=False,  # extensions need the full browser; --headless=new gives it without a display
+            args=["--headless=new", f"--disable-extensions-except={ext}", f"--load-extension={ext}", "--no-sandbox"],
+            env=env,
+        )
+        if not self.context.service_workers:
+            self.context.wait_for_event("serviceworker", timeout=20000)
+        # One of the extension's own pages, to speak to the background script from.
+        self.ext_page = self.context.new_page()
+        self.ext_page.goto(f"{EXT}/options.html")
+        keys = until(
+            lambda: self.ext_page.evaluate(
+                "import('./keys.js').then(m => m.loadKeys()).then(k => k && ({pub: Array.from(k.publicPoint), pin: Array.from(k.pin)}))"
+            ),
+            what="the extension's keys",
+        )
+        self.browser_key = b64u_encode(bytes(keys["pub"]))
+        self.pin = bytes(keys["pin"])
+        self.page = self.context.new_page()
+
+    # -- the extension, as its popup drives it
+
+    def tab(self, page=None) -> int:
+        page = page or self.page
+        tabs = self.ext_page.evaluate("chrome.tabs.query({}).then(ts => ts.map(t => [t.id, t.url]))")
+        return next(i for i, url in tabs if url == page.url)
+
+    def send(self, message: dict):
+        return self.ext_page.evaluate("m => chrome.runtime.sendMessage(m)", message)
+
+    def outcome(self, tab: int) -> dict:
+        """Wait for the fill in flight to finish and return how it ended."""
+        job = until(
+            lambda: (j := self.send({"type": "progress", "tabId": tab})["job"]) and j["status"] != "waiting" and j,
+            what="the fill to finish",
+        )
+        self.send({"type": "seen", "tabId": tab})
+        return job
+
+    # -- the phone
+
+    def pending(self) -> list[SignedFillRequest]:
+        waiting = self.relay.get(f"/v1/mailboxes/{self.mailbox}/requests").json()["requests"]
+        return [SignedFillRequest.model_validate(w["envelope"]) for w in waiting]
+
+    def phone_answers(self, verdict=Verdict.APPROVE, *, pin: bytes | None = None, before=None) -> SignedFillRequest:
+        """What the app does: fetch, verify the broker's signature, decide, send."""
+        signed = until(lambda: (p := self.pending()) and p[0], what="a request on the phone")
+        assert signing.verify(self.broker_public, signed.request.model_dump(mode="json"), signed.sig)
+        assert signed.request.browser.enc_public_key == self.browser_key  # the phone seals only to the Chrome it pinned
+        if before:
+            before()
+        answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict)
+        r = self.relay.post(
+            f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
+            json={"envelope": answer.model_dump(mode="json")},
+        )
+        assert r.status_code == 202
+        return signed
+
+    def close(self):
+        for step in (self.context.close, self._pw.stop, self._daemon.terminate, self.site.close):
+            try:
+                step()
+            except Exception:
+                pass
+        self._daemon.wait(timeout=10)
+        self._relay.should_exit = True
+        self.daemon_log.close()
+
+
+@pytest.fixture(scope="module")
+def rig(tmp_path_factory):
+    r = Rig(tmp_path_factory.mktemp("extension"))
+    yield r
+    r.close()
+
+
+def test_the_options_page_shows_a_code_and_the_popup_loads(rig):
+    assert rig.ext_page.evaluate("document.getElementById('qr').width") > 100
+    assert "Your phone will call this browser" in rig.ext_page.text_content("#name")
+    popup = rig.context.new_page()
+    errors = []
+    popup.on("pageerror", lambda e: errors.append(e))
+    popup.goto(f"{EXT}/popup.html")
+    # Opened as a tab, the "current page" is the extension's own, where nothing is ever filled.
+    until(lambda: "Nothing is filled on this kind of page" in popup.text_content("#main"), what="the popup to draw")
+    assert errors == []
+    popup.close()
+
+
+def test_a_login_is_filled_after_the_phone_approves_and_the_code_follows(rig):
+    rig.site.posts.clear()
+    rig.page.goto(f"{rig.site.origin}/login")
+    tab = rig.tab()
+    listed = rig.send({"type": "state", "tabId": tab})
+    assert listed["site"] == rig.site.origin and listed["enabled"] is True
+    assert {"label": "work", "methods": ["password", "totp", "otp"]} in listed["accounts"]
+
+    started = rig.send({"type": "fill", "tabId": tab, "account": "work", "methods": ["password", "totp"]})
+    # While it waits, nothing else can start: the digits on the phone are always this request's.
+    assert "waiting for your phone" in rig.send({"type": "fill", "tabId": tab, "account": "spare", "methods": ["password"]})["error"]
+    assert rig.page.input_value("input[name=password]") == ""  # nothing before approval
+    seen = rig.phone_answers()
+    # What the phone was shown: the tab's real origin, the account, and the digits Chrome displays.
+    assert (seen.request.origin, seen.request.account) == (rig.site.origin, "work")
+    assert seen.request.browser.code == started["code"] and len(started["code"]) == 4
+
+    done = rig.outcome(tab)
+    assert done["status"] == "done" and "Filled the password and username" in done["detail"]
+    assert rig.page.input_value("input[name=username]") == USERNAME
+    assert rig.page.input_value("input[name=password]") == PASSWORD
+    # The authenticator code had no field on this page. It waits, briefly, for the next one.
+    assert "code stays ready" in done["detail"]
+    assert rig.send({"type": "progress", "tabId": tab})["held"]["what"] == ["code"]
+
+    rig.page.click("button")
+    rig.page.wait_for_url("**/login/totp")
+    assert "Filled the code" in rig.send({"type": "fillHeld", "tabId": tab})["detail"]
+    assert rig.send({"type": "progress", "tabId": tab})["held"] is None  # used once, then gone
+    assert "run out" in rig.send({"type": "fillHeld", "tabId": tab})["error"]
+    rig.page.click("button")
+    rig.page.wait_for_url("**/home")  # the site checked the code itself
+    assert [path for path, _ in rig.site.posts] == ["/login", "/login/totp"]
+
+    # Nothing the computer stored or logged holds the password or the seed.
+    for path in rig.home.rglob("*"):
+        if path.is_file():
+            text = path.read_bytes()
+            assert PASSWORD.encode() not in text and SEED.secret.reveal().encode() not in text, path
+
+
+def test_nothing_is_filled_if_the_tab_has_moved_to_another_site(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    tab = rig.tab()
+    rig.send({"type": "fill", "tabId": tab, "account": "work", "methods": ["password"]})
+    # Approved for localhost; by the time the answer arrives the tab shows a
+    # look-alike login form on another origin.
+    seen = rig.phone_answers(before=lambda: rig.page.goto(f"{rig.other_origin}/login"))
+    assert seen.request.origin == rig.site.origin
+    done = rig.outcome(tab)
+    assert done["status"] == "failed" and "moved to another site" in done["detail"]
+    assert rig.page.input_value("input[name=password]") == "" and rig.page.input_value("input[name=username]") == ""
+    assert rig.send({"type": "progress", "tabId": tab})["held"] is None
+
+
+def test_only_frames_of_the_approved_origin_are_filled(rig):
+    rig.page.goto(f"{rig.site.origin}/blank")
+    rig.page.evaluate(
+        """([same, other]) => { for (const [id, src] of [["same", same], ["other", other]]) {
+             const f = document.createElement("iframe"); f.id = id; f.src = src; document.body.append(f); } }""",
+        [f"{rig.site.origin}/login", f"{rig.other_origin}/login"],
+    )
+    same = rig.page.frame_locator("#same")
+    other = rig.page.frame_locator("#other")
+    for frame in (same, other):
+        frame.locator("input[name=password]").wait_for()
+    tab = rig.tab()
+    rig.send({"type": "fill", "tabId": tab, "account": "work", "methods": ["password"]})
+    rig.phone_answers()
+    assert rig.outcome(tab)["status"] == "done"
+    assert same.locator("input[name=password]").input_value() == PASSWORD
+    assert same.locator("input[name=username]").input_value() == USERNAME
+    # The embedded page from elsewhere got nothing, though the extension could reach it.
+    for field in ("username", "password"):
+        assert other.locator(f"input[name={field}]").input_value() == ""
+
+
+def test_a_site_not_named_in_policy_is_never_filled_and_never_rings_the_phone(rig):
+    rig.page.goto(f"{rig.other_origin}/login")  # a login is stored for it, but policy does not allow filling
+    tab = rig.tab()
+    listed = rig.send({"type": "state", "tabId": tab})
+    assert listed["enabled"] is False and "fill_in_browser" in listed["detail"]
+    rig.send({"type": "fill", "tabId": tab, "account": "work", "methods": ["password"]})
+    done = rig.outcome(tab)
+    assert done["status"] == "failed" and "filling is off" in done["detail"]
+    assert rig.pending() == [] and rig.page.input_value("input[name=password]") == ""
+
+
+def test_an_answer_from_a_phone_that_never_scanned_this_browser_fills_nothing(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    tab = rig.tab()
+    rig.send({"type": "fill", "tabId": tab, "account": "work", "methods": ["password"]})
+    # A correctly signed approval from the paired phone, with valid boxes, but
+    # without the secret from this browser's code: what anything able to seal
+    # to the extension's public key could produce.
+    rig.phone_answers(pin=os.urandom(32))
+    done = rig.outcome(tab)
+    assert done["status"] == "failed" and "not written by your phone" in done["detail"]
+    assert rig.page.input_value("input[name=password]") == ""
+
+
+def test_a_deny_fills_nothing(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    tab = rig.tab()
+    rig.send({"type": "fill", "tabId": tab, "account": "spare", "methods": ["password"]})
+    rig.phone_answers(Verdict.DENY)
+    done = rig.outcome(tab)
+    assert done["status"] == "failed" and "Denied on your phone" in done["detail"]
+    assert rig.page.input_value("input[name=password]") == ""
+    # And asking again straight away does not ring the phone a second time.
+    rig.send({"type": "fill", "tabId": tab, "account": "spare", "methods": ["password"]})
+    assert "was not asked again" in rig.outcome(tab)["detail"] and rig.pending() == []
+
+
+def username_only_page(rig):
+    """A username-first sign-in: the password box is on the next page."""
+    rig.page.goto(f"{rig.site.origin}/blank")
+    rig.page.evaluate("""() => { document.body.innerHTML = '<input name="q" placeholder="Search"><form><input name="email" type="email"></form>'; }""")
+    tab = rig.tab()
+    rig.send({"type": "fill", "tabId": tab, "account": "work", "methods": ["password"]})
+    rig.phone_answers()
+    done = rig.outcome(tab)
+    assert "Filled the username" in done["detail"] and "password stays ready" in done["detail"]
+    assert rig.page.input_value("input[name=email]") == USERNAME and rig.page.input_value("input[name=q]") == ""
+    return tab
+
+
+def test_on_a_username_first_sign_in_the_password_waits_for_its_page(rig):
+    tab = username_only_page(rig)
+    assert rig.send({"type": "progress", "tabId": tab})["held"]["what"] == ["password"]
+    rig.page.goto(f"{rig.site.origin}/login")  # the next step of the same site's sign-in
+    assert "Filled the password" in rig.send({"type": "fillHeld", "tabId": tab})["detail"]
+    assert rig.page.input_value("input[name=password]") == PASSWORD
+    assert rig.send({"type": "progress", "tabId": tab})["held"] is None
+
+
+def test_a_waiting_password_is_dropped_when_the_tab_leaves_the_site(rig):
+    tab = username_only_page(rig)
+    rig.page.goto(f"{rig.other_origin}/login")
+    assert rig.send({"type": "progress", "tabId": tab})["held"] is None
+    assert "run out" in rig.send({"type": "fillHeld", "tabId": tab})["error"]
+    assert rig.page.input_value("input[name=password]") == ""
+    # Going back does not bring it back.
+    rig.page.goto(f"{rig.site.origin}/login")
+    assert "run out" in rig.send({"type": "fillHeld", "tabId": tab})["error"]
+    assert rig.page.input_value("input[name=password]") == ""

@@ -27,6 +27,9 @@ File: ~/.agent-auth/policy.toml
     [site."https://webauthn.io"]
     passkey_button = "Authenticate"   # the button that starts a passkey sign-in here
 
+    [site."https://news.example"]
+    fill_in_browser = true       # the Chrome extension may fill this site's login, after an approval
+
 By default an approver must be a separate device from the computer the agent
 runs on. `same_machine = true` relaxes that for one site (or under [default]
 for all).
@@ -72,6 +75,11 @@ class SitePolicy:
     # Per-site recipe: the label of the button that starts a passkey sign-in,
     # for sites whose wording the built-in patterns do not recognise.
     passkey_button: str = ""
+    # Whether the Chrome companion extension may ask to fill this site's
+    # login into your own browser. Off unless you name the site (or set it
+    # under [default]): a secret that only the agent's browser ever needed
+    # should not start appearing in the one you browse with.
+    fill_in_browser: bool = False
 
     def accepts(self, device: Device, broker_machine: str) -> bool:
         if device.kind not in self.approvers:
@@ -125,7 +133,7 @@ def parse_ttl(text: str | int) -> int:
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
-_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button"}
+_SITE_KEYS = {"approval", "max_grant_ttl", "methods", "approvers", "same_machine", "passkey_button", "fill_in_browser"}
 
 
 def _known(raw: object, allowed: set[str], where: str) -> dict:
@@ -152,8 +160,11 @@ def _site(raw: dict, base: SitePolicy) -> SitePolicy:
         ),
         methods=frozenset(Method(m) for m in raw["methods"]) if "methods" in raw else base.methods,
         approvers=_approvers(raw["approvers"]) if "approvers" in raw else base.approvers,
-        same_machine=_flag(raw["same_machine"]) if "same_machine" in raw else base.same_machine,
+        same_machine=_flag(raw["same_machine"], "same_machine") if "same_machine" in raw else base.same_machine,
         passkey_button=str(raw["passkey_button"])[:80] if "passkey_button" in raw else base.passkey_button,
+        fill_in_browser=(
+            _flag(raw["fill_in_browser"], "fill_in_browser") if "fill_in_browser" in raw else base.fill_in_browser
+        ),
     )
 
 
@@ -163,9 +174,9 @@ def _approvers(raw: object) -> frozenset[str]:
     return frozenset(raw)
 
 
-def _flag(raw: object) -> bool:
+def _flag(raw: object, name: str) -> bool:
     if not isinstance(raw, bool):
-        raise ValueError("same_machine must be true or false")
+        raise ValueError(f"{name} must be true or false")
     return raw
 
 

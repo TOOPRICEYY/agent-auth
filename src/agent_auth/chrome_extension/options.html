@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>agent-auth: link your phone</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body class="page">
+    <h1>Link your phone to this browser</h1>
+    <p>
+      Logins are filled here only after you approve on your phone, and they travel sealed to this browser's own key, so
+      nothing in between can read them. Your phone learns that key by scanning this code. Scan it when the agent-auth
+      app asks to “Scan Chrome's code”, the first time you fill something.
+    </p>
+    <canvas id="qr" width="10" height="10" aria-label="This browser's code"></canvas>
+    <p id="name" class="muted"></p>
+    <p class="muted">
+      Treat the code like a key: show it only to your own phone. Anyone who photographs it could make this browser
+      accept a login they chose, though they still could not read yours.
+    </p>
+    <h1>Start over</h1>
+    <p>
+      If you think the code was seen, or you want to unlink every phone, make a new key. Phones that scanned the old
+      code will ask to scan again.
+    </p>
+    <button id="reset" class="quiet">Make a new key</button>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

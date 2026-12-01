@@ -1,5 +1,5 @@
 import type { PairingDevice } from "@/pairing/offer";
-import type { PendingEnvelope, SignedDecision, SignedTransferDecision } from "@/protocol/types";
+import type { PendingEnvelope, SignedDecision, SignedFillDecision, SignedTransferDecision } from "@/protocol/types";
 
 /** The phone's side of the relay API (services/relay/README.md). */
 export class RelayClient {
@@ -32,7 +32,7 @@ export class RelayClient {
     return ((await response.json()) as { requests: PendingEnvelope[] }).requests;
   }
 
-  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision): Promise<void> {
+  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedFillDecision): Promise<void> {
     await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
   }
 }

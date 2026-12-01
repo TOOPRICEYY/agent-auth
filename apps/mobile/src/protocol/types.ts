@@ -81,7 +81,7 @@ export interface PendingEnvelope {
   id: string;
   expires_at: number;
   /** Unverified, and of either kind. See approvals/classify.ts. */
-  envelope: SignedRequest | SignedTransferRequest;
+  envelope: SignedRequest | SignedTransferRequest | SignedFillRequest;
 }
 
 // -- key transfer: giving a second phone the vault keys --------------------------
@@ -133,5 +133,52 @@ export interface TransferDecision {
 
 export interface SignedTransferDecision {
   decision: TransferDecision;
+  sig: string;
+}
+
+// Browser fill: a login for the person's own Chrome. Twin of the Fill* models in
+// agent_auth/approvals/models.py.
+
+export interface FillBrowser {
+  enc_public_key: string;
+  nonce: string;
+  code: string;
+}
+
+export interface FillRequest {
+  v: 1;
+  kind: "browser_fill";
+  id: string;
+  broker_id: string;
+  created_at: number;
+  expires_at: number;
+  origin: string;
+  account: string;
+  methods: Method[];
+  browser: FillBrowser;
+  wants_otp: boolean;
+  keys: WrappedKey[];
+}
+
+export interface SignedFillRequest {
+  request: FillRequest;
+  sig: string;
+}
+
+export interface FillDecision {
+  v: 1;
+  kind: "browser_fill";
+  request_id: string;
+  request_hash: string;
+  verdict: Verdict;
+  device_id: string;
+  decided_at: number;
+  keys: ReleasedKey[];
+  otp: SealedText | null;
+  browser_mac: string;
+}
+
+export interface SignedFillDecision {
+  decision: FillDecision;
   sig: string;
 }

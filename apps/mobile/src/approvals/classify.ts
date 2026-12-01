@@ -1,4 +1,5 @@
-import type { SignedRequest, SignedTransferRequest } from "../protocol/types";
+import { checkFill } from "../fill/fill";
+import type { SignedFillRequest, SignedRequest, SignedTransferRequest } from "../protocol/types";
 import { checkTransfer } from "../transfer/transfer";
 
 import { checkRequest } from "./decide";
@@ -6,6 +7,7 @@ import { checkRequest } from "./decide";
 export type Classified =
   | { kind: "approval"; signed: SignedRequest }
   | { kind: "transfer"; signed: SignedTransferRequest }
+  | { kind: "fill"; signed: SignedFillRequest }
   /** Expired, or meant for another phone. Nothing to show, nothing wrong. */
   | { kind: "ignore" }
   /** Failed verification. Counted, never displayed. */
@@ -25,6 +27,12 @@ export function classify(
   const request = (envelope as { request?: Record<string, unknown> } | null)?.request;
   if (typeof request !== "object" || request === null) return { kind: "dropped" };
   try {
+    if (request.kind === "browser_fill") {
+      const signed = envelope as SignedFillRequest;
+      const problem = checkFill(signed, broker, nowS);
+      if (problem === null) return { kind: "fill", signed };
+      return problem === "expired" ? { kind: "ignore" } : { kind: "dropped" };
+    }
     if ("kind" in request) {
       const signed = envelope as SignedTransferRequest;
       const problem = checkTransfer(signed, broker, deviceId, nowS);

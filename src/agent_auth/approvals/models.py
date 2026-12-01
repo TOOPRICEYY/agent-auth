@@ -192,6 +192,74 @@ class SignedTransferDecision(BaseModel):
     sig: str
 
 
+# -- browser fill: a secret for the person's own Chrome, not for the agent --------
+#
+# The companion extension asks for one login to be filled into the page the
+# person is looking at. The phone re-seals the item keys to the extension's own
+# key, which it learnt by scanning a code on the extension's options page, so
+# the computer carries only boxes it cannot open. A separate `kind` again: an
+# approval to fill Chrome must never be readable as an approval for the agent.
+
+FILL_TTL_S = 120
+
+
+class FillBrowser(BaseModel):
+    """The extension that asked, as it described itself to the broker."""
+
+    model_config = ConfigDict(extra="forbid")
+    enc_public_key: str = Field(description="The extension's P-256 key. The phone seals only to a key it has pinned.")
+    nonce: str = Field(description="base64url, 16 random bytes from the extension. Ties the answer to its question.")
+    code: str = Field(description="Four digits the extension shows. The phone shows them too, to be compared.")
+
+
+class FillRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = PROTOCOL_VERSION
+    kind: Literal["browser_fill"]
+    id: str
+    broker_id: str
+    created_at: int
+    expires_at: int
+    origin: str = Field(description="The tab's origin, read by the extension from Chrome, not from the page.")
+    account: str
+    methods: list[Method] = Field(description="password, totp or otp; nothing else is filled.")
+    browser: FillBrowser
+    wants_otp: bool = False
+    keys: list[WrappedKey] = Field(default_factory=list)
+
+
+class SignedFillRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: FillRequest
+    sig: str
+
+
+class FillDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    v: Literal[1] = PROTOCOL_VERSION
+    kind: Literal["browser_fill"]
+    request_id: str
+    request_hash: str
+    verdict: Verdict
+    device_id: str
+    decided_at: int
+    keys: list[ReleasedKey] = Field(default_factory=list, description="Item keys, sealed to browser.enc_public_key.")
+    otp: SealedText | None = None
+    browser_mac: str = Field(
+        default="",
+        description="HMAC-SHA256 under the secret the phone scanned from the extension. Proves to the extension "
+        "that its own phone wrote these keys, since anyone can seal to a public key.",
+    )
+
+
+class SignedFillDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: FillDecision
+    sig: str
+
+
 class Grant(BaseModel):
     """What an approval turns into inside the broker. Never leaves the machine."""
 

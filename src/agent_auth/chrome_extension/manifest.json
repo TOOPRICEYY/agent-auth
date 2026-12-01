@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "agent-auth",
+  "version": "0.1.0",
+  "description": "Fill a login into this page after you approve it on your phone.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmmpmSnE8f0qW6fL0Y1FDCPTkc+el7ANJxDYCic3aSKQ4EonKi6tJra9nava5i3mH+eFdbIJUbGySnPHQcBcx24cl48e+B8D0irvcfvHRwU+UxTgHIUXsTKhFoD8izUAzNirH94DCvF/2tMYtIgvs384B8exnDwAZjGuuOLaZ3l5SnPQWfkEG8JFvXIXje2oLB1jJkwlm4uvKZRKzZKLFmKM/nHrew75QM7aAcp9svF0seF7SMNL9pLAjzmrYgHVATXaJJjbQmvGgMvq6kaBTshpWQV/tyAXty5BuMHpPzqIElYlTBGqNS5+aclRLMMtMWjgFBThGqAQ3RW2JJ+RZBQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["nativeMessaging", "activeTab", "scripting"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "agent-auth", "default_popup": "popup.html" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'"
+  }
+}

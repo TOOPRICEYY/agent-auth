@@ -80,3 +80,9 @@ export const replyKeyInfo = (requestId: string, item: string): Uint8Array =>
 
 export const otpInfo = (requestId: string): Uint8Array =>
   canonicalBytes({ purpose: "agent-auth/otp/v1", request_id: requestId });
+
+export const fillKeyInfo = (requestId: string, item: string): Uint8Array =>
+  canonicalBytes({ purpose: "agent-auth/fill-key/v1", request_id: requestId, item });
+
+export const fillOtpInfo = (requestId: string): Uint8Array =>
+  canonicalBytes({ purpose: "agent-auth/fill-otp/v1", request_id: requestId });

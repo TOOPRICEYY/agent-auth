@@ -39,6 +39,9 @@ agent-auth = "agent_auth.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+agent_auth = ["chrome_extension/*", "chrome_extension/vendor/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

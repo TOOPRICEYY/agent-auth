@@ -450,6 +450,112 @@ async def login(name: str, body: LoginIn):
     return outcome.as_dict()
 
 
+# -- the Chrome companion extension ------------------------------------------
+#
+# Reached through `agent-auth native-host`, which Chrome starts for the
+# extension. Nothing here returns a secret: an approved fill comes back as
+# boxes sealed to the extension's key and ciphertext only that key's holder,
+# given those boxes, can read. See agent_auth/approvals/fill.py.
+
+
+def _fill_site(url: str):
+    from agent_auth.policy.engine import is_secure_origin, origin_of
+
+    try:
+        origin = origin_of(url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not is_secure_origin(origin):
+        raise HTTPException(400, f"{origin} is not HTTPS; nothing is filled there")
+    return origin, _broker().policy.for_origin(origin)
+
+
+@app.get("/browser/accounts")
+async def browser_accounts(url: str):
+    """What the extension may offer on this page. Labels only."""
+    from agent_auth.approvals.models import Method
+
+    origin, site = _fill_site(url)
+    if not site.fill_in_browser:
+        return {
+            "origin": origin,
+            "enabled": False,
+            "detail": f'Filling is off for {origin}. To allow it, add fill_in_browser = true under [site."{origin}"] '
+            "in the agent-auth policy file.",
+            "accounts": [],
+        }
+    return {
+        "origin": origin,
+        "enabled": True,
+        "accounts": [
+            {
+                "label": a.label,
+                "methods": [m for m, have in (("password", a.has_password), ("totp", a.has_totp)) if have]
+                + (["otp"] if site.allows(Method.OTP) else []),
+            }
+            for a in _broker().vault.accounts(origin)
+        ],
+    }
+
+
+class FillIn(BaseModel):
+    url: str
+    account: str
+    methods: list[str]
+    browser: dict
+
+
+@app.post("/browser/fill")
+async def browser_fill(body: FillIn):
+    from pydantic import ValidationError
+
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected
+    from agent_auth.approvals.models import FillBrowser, Method
+
+    origin, site = _fill_site(body.url)
+    if not site.fill_in_browser:
+        return {"status": "off", "detail": f"filling is off for {origin}"}
+    try:
+        methods = sorted({Method(m) for m in body.methods}, key=lambda m: m.value)
+        browser = FillBrowser.model_validate(body.browser)
+    except (ValueError, ValidationError) as e:
+        raise HTTPException(400, "malformed fill request") from e
+    if not methods or set(methods) - FILL_METHODS or not all(site.allows(m) for m in methods):
+        return {"status": "refused", "detail": "policy does not allow filling that here"}
+
+    broker = _broker()
+    vault = broker.vault
+    if not hasattr(vault, "ciphertexts"):
+        return {"status": "refused", "detail": "this vault cannot be read from the browser"}
+    labels = {a.label: a for a in vault.accounts(origin)}
+    account = labels.get(body.account)
+    stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
+    if stored and (
+        account is None
+        or (Method.PASSWORD in stored and not account.has_password)
+        or (Method.TOTP in stored and not account.has_totp)
+    ):
+        return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]"}
+    keys = vault.key_requests(origin, body.account, stored) if stored else []
+    items = vault.ciphertexts(origin, body.account, stored) if stored else []
+    try:
+        signed, decision = await broker.fills.fill(
+            origin=origin, account=body.account, methods=methods, browser=browser, keys=keys
+        )
+    except FillDenied as e:
+        return {"status": "denied", "detail": str(e)}
+    except FillRejected as e:
+        return {"status": "rejected", "detail": str(e)}
+    except FillError as e:
+        return {"status": "unavailable", "detail": str(e)}
+    return {
+        "status": "approved",
+        "request": signed.request.model_dump(mode="json"),
+        "decision": decision.model_dump(mode="json"),
+        "items": items,
+    }
+
+
 class EnrolIn(BaseModel):
     url: str
     account: str = "default"

@@ -106,3 +106,12 @@ def otp_info(request_id: str) -> bytes:
 def item_info(origin: str, account: str, item: str) -> bytes:
     """AAD for the item ciphertext itself, so items cannot be swapped between accounts."""
     return canonical_bytes({"purpose": "agent-auth/vault-item/v1", "origin": origin, "account": account, "item": item})
+
+
+def fill_key_info(request_id: str, item: str) -> bytes:
+    """Context for an item key the phone seals to the Chrome extension."""
+    return canonical_bytes({"purpose": "agent-auth/fill-key/v1", "request_id": request_id, "item": item})
+
+
+def fill_otp_info(request_id: str) -> bytes:
+    return canonical_bytes({"purpose": "agent-auth/fill-otp/v1", "request_id": request_id})
