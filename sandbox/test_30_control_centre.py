@@ -191,7 +191,7 @@ def test_admin_call_right_after_a_broker_restart(world):
     """
     phone = world.phone
     phone.admin("session.close")
-    w.restart_daemon(settle=False)
+    w.restart_daemon()
     started = time.time()
     r = phone.admin("status.get", interactive=True, ok=False)
     world.notes["admin_after_restart_s"] = round(time.time() - started, 1)

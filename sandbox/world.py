@@ -289,18 +289,10 @@ def stop_daemon() -> None:
     until(lambda: run(["pgrep", "-u", SERVICE, "-f", "agent-auth serve"], check=False).returncode != 0, 20, "the daemon to stop")
 
 
-# The relay keeps a dropped long-poll waiting for up to 25 s, and a call that
-# arrives then goes to it and is lost (sandbox finding: test_admin_call_right_after_a_broker_restart).
-# Until that is fixed, scenarios that are about something else wait it out.
-ORPHAN_POLL_S = 27
-
-
-def restart_daemon(settle: bool = True) -> None:
+def restart_daemon() -> None:
     """After a policy change: stop it; the agent's next call starts it again through the sudoers rule."""
     stop_daemon()
     as_agent(f"{B} status >/dev/null")
-    if settle:
-        time.sleep(ORPHAN_POLL_S)
 
 
 def write_service_file(name: str, text: str) -> None:
