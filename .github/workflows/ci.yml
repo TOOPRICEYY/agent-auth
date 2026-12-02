@@ -66,3 +66,21 @@ jobs:
       # Close it on this throwaway machine first, as a real one would be.
       - run: sudo chmod go-w /opt
       - run: sudo env "PATH=$PATH" tests/separate_user_e2e.sh
+
+  sandbox:
+    # The whole system end to end in a throwaway container: the real installer,
+    # relay behind HTTPS, the broker, the agent over MCP, Chromium with the
+    # extension, and a virtual phone running the app's own code. sandbox/README.md.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: sandbox/run.sh
+      - name: Report
+        if: always()
+        run: cat sandbox/out/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sandbox-out
+          path: sandbox/out

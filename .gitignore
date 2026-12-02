@@ -7,3 +7,4 @@ dist/
 node_modules/
 .pytest_cache/
 .expo/
+sandbox/out/
