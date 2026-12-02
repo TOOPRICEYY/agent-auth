@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, type TextInputProps, View } from "react-native";
 
 import { useTheme } from "./theme";
 
@@ -12,8 +12,12 @@ export function Banner({ text, tone = "warn" }: { text: string | null | undefine
   const theme = useTheme();
   if (!text) return null;
   const bg = tone === "warn" ? theme.warnBg : theme.card;
-  const fg = tone === "warn" ? theme.warnText : theme.text;
-  return <Text style={[styles.banner, { backgroundColor: bg, color: fg, borderColor: theme.border }]}>{text}</Text>;
+  const fg = tone === "warn" ? theme.warnText : theme.approve;
+  return (
+    <Text accessibilityRole="alert" style={[styles.banner, { backgroundColor: bg, color: fg, borderColor: theme.border }]}>
+      {text}
+    </Text>
+  );
 }
 
 export function Row({
@@ -38,32 +42,93 @@ export function Row({
       {onPress && !right ? <Text style={{ color: theme.muted }}>›</Text> : null}
     </View>
   );
-  return onPress ? <Pressable onPress={onPress}>{body}</Pressable> : body;
+  return onPress ? (
+    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => (pressed ? styles.pressed : null)}>
+      {body}
+    </Pressable>
+  ) : (
+    body
+  );
 }
 
 export function Toggle({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return <Switch value={value} onValueChange={onChange} disabled={disabled} />;
 }
 
-export function LinkText({ children, onPress, danger }: { children: ReactNode; onPress: () => void; danger?: boolean }) {
+export function LinkText({
+  children,
+  onPress,
+  danger,
+  disabled,
+}: {
+  children: ReactNode;
+  onPress: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+}) {
   const theme = useTheme();
   return (
-    <Pressable onPress={onPress} hitSlop={12}>
-      <Text style={{ color: danger ? theme.deny : theme.accent }}>{children}</Text>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      hitSlop={12}
+      style={({ pressed }) => [styles.link, disabled ? styles.disabled : null, pressed ? styles.pressed : null]}
+    >
+      <Text style={{ color: danger ? theme.deny : theme.accent, fontSize: 15 }}>{children}</Text>
     </Pressable>
   );
 }
 
-export function Button({ label, onPress, danger, filled }: { label: string; onPress: () => void; danger?: boolean; filled?: boolean }) {
+export function Button({
+  label,
+  onPress,
+  danger,
+  filled,
+  disabled,
+  busy,
+}: {
+  label: string;
+  onPress: () => void;
+  danger?: boolean;
+  filled?: boolean;
+  disabled?: boolean;
+  /** Shows a spinner in place of the label, and takes no taps. */
+  busy?: boolean;
+}) {
   const theme = useTheme();
   const color = danger ? theme.deny : theme.accent;
+  const text = filled ? theme.onFill : color;
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled || !!busy, busy: !!busy }}
+      disabled={disabled || busy}
       onPress={onPress}
-      style={[styles.button, { borderColor: color, backgroundColor: filled ? color : "transparent" }]}
+      style={({ pressed }) => [
+        styles.button,
+        { borderColor: color, backgroundColor: filled ? color : "transparent" },
+        disabled ? styles.disabled : null,
+        pressed ? styles.pressed : null,
+      ]}
     >
-      <Text style={[styles.buttonText, { color: filled ? "#FFFFFF" : color }]}>{label}</Text>
+      {busy ? <ActivityIndicator color={text} /> : <Text style={[styles.buttonText, { color: text }]}>{label}</Text>}
     </Pressable>
+  );
+}
+
+/** A text field styled like the rest of the control centre. */
+export function Field(props: TextInputProps) {
+  const theme = useTheme();
+  return (
+    <TextInput
+      placeholderTextColor={theme.muted}
+      autoCapitalize="none"
+      autoCorrect={false}
+      {...props}
+      style={[styles.field, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card }, props.style]}
+    />
   );
 }
 
@@ -85,6 +150,10 @@ export const styles = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   grow: { flex: 1, gap: 2 },
   title: { fontSize: 16 },
-  button: { marginTop: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, alignItems: "center" },
+  button: { marginTop: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, alignItems: "center", minHeight: 50, justifyContent: "center" },
   buttonText: { fontSize: 16, fontWeight: "600" },
+  link: { minHeight: 44, justifyContent: "center" },
+  field: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+  disabled: { opacity: 0.4 },
+  pressed: { opacity: 0.6 },
 });

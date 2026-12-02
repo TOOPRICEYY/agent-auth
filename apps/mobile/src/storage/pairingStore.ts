@@ -44,29 +44,47 @@ async function migrateLegacy(): Promise<void> {
   await SecureStore.deleteItemAsync(LEGACY);
 }
 
-export async function loadPairings(): Promise<Pairing[]> {
-  await migrateLegacy();
-  const found: Pairing[] = [];
-  for (const brokerId of await index()) {
-    const raw = await SecureStore.getItemAsync(entry(brokerId));
-    if (raw) found.push(JSON.parse(raw) as Pairing);
-  }
-  return found;
+// Secure storage is a native round trip per entry, and every screen asks for
+// the pairings. They change only through this module, so one read is kept.
+let migrated: Promise<void> | null = null;
+let cached: Promise<Pairing[]> | null = null;
+
+async function readAll(): Promise<Pairing[]> {
+  migrated ??= migrateLegacy();
+  await migrated;
+  const raws = await Promise.all((await index()).map((brokerId) => SecureStore.getItemAsync(entry(brokerId))));
+  return raws.filter((raw): raw is string => !!raw).map((raw) => JSON.parse(raw) as Pairing);
 }
+
+export async function loadPairings(): Promise<Pairing[]> {
+  cached ??= readAll().catch((e: unknown) => {
+    cached = null;
+    migrated = null;
+    throw e;
+  });
+  return [...(await cached)];
+}
+
+/** What to call a computer on screen: its name, never the bare id when a name is known. */
+export const computerLabel = (pairing: Pairing): string =>
+  pairing.computerName?.trim() || `computer ${pairing.brokerId.replace(/^brk_/, "").slice(0, 6)}`;
 
 /** Add a computer, or replace the entry for one paired before. */
 export async function savePairing(pairing: Pairing): Promise<void> {
   await SecureStore.setItemAsync(entry(pairing.brokerId), JSON.stringify(pairing));
   const ids = await index();
   if (!ids.includes(pairing.brokerId)) await SecureStore.setItemAsync(INDEX, JSON.stringify([...ids, pairing.brokerId]));
+  cached = null;
 }
 
 export async function removePairing(brokerId: string): Promise<void> {
   await SecureStore.deleteItemAsync(entry(brokerId));
   await SecureStore.setItemAsync(INDEX, JSON.stringify((await index()).filter((id) => id !== brokerId)));
+  cached = null;
 }
 
 export async function clearPairings(): Promise<void> {
   for (const brokerId of await index()) await SecureStore.deleteItemAsync(entry(brokerId));
   await SecureStore.deleteItemAsync(INDEX);
+  cached = null;
 }

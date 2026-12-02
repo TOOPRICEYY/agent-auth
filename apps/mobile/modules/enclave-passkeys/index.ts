@@ -34,8 +34,4 @@ export const signWithKey = (credentialId: string, message: string, reason: strin
   need().sign(credentialId, message, reason);
 export const removeKey = (credentialId: string) => need().remove(credentialId);
 
-/** True if `error` is the person cancelling Face ID rather than a failure. */
-export function isCancelled(error: unknown): boolean {
-  const e = error as { code?: string; message?: string } | null;
-  return e?.code === "ERR_CANCELLED" || /cancel/i.test(e?.message ?? "");
-}
+export { isCancelled } from "@/crypto/cancelled";

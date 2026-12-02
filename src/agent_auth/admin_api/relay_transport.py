@@ -37,7 +37,19 @@ async def serve(api: AdminAPI, base_url: str, mailbox_id: str, broker_token: str
                     except AdminError as e:
                         log.info("admin call dropped: %s", e.code)
                         continue
-                    await http.post(f"/v1/mailboxes/{mailbox_id}/admin/{item['id']}/result", json={"envelope": result})
+                    path = f"/v1/mailboxes/{mailbox_id}/admin/{item['id']}/result"
+                    posted = await http.post(path, json={"envelope": result})
+                    if posted.status_code == 413:
+                        # The answer is more than the relay carries. Say so, or the
+                        # phone waits out its whole timeout and blames the computer.
+                        log.warning("admin answer too large for the relay")
+                        try:
+                            small = api.refuse(item["envelope"], "too_large", "the answer is too large for the relay to carry")
+                        except AdminError:
+                            continue
+                        await http.post(path, json={"envelope": small})
+                    elif posted.status_code >= 400:
+                        log.warning("admin answer refused by the relay: %s", posted.status_code)
             elif r.status_code != 204:
                 r.raise_for_status()
             backoff = 1.0

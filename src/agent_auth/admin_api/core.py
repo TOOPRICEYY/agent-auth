@@ -175,6 +175,19 @@ class AdminAPI:
                 self.broker.audit.append("admin.refused", device_id=call.device_id, code=e.code, transport=transport)
         return self._answer(call, body).model_dump(mode="json")
 
+    def refuse(self, raw: dict | str | bytes, code: str, message: str) -> dict:
+        """An error answer to a call, for when its real answer cannot be delivered (too big for the relay).
+
+        Sealed and signed like any answer. The call was already admitted by
+        `dispatch`, so nothing is checked again here.
+        """
+        try:
+            data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+            call = SignedAdminCall.model_validate(data).call
+        except (ValueError, ValidationError) as e:
+            raise AdminError("malformed", "not an admin call") from e
+        return self._answer(call, {"ok": False, "error": {"code": code, "message": message}}).model_dump(mode="json")
+
     # -- checks ----------------------------------------------------------
 
     def _admit(self, signed: SignedAdminCall, transport: str) -> tuple[Ctx, Op, dict]:
@@ -228,7 +241,7 @@ class AdminAPI:
         if admin_op.owner and device.device_id != self.broker.devices.owner_id():
             raise AdminError(
                 "owner_only",
-                f"{op_name} can only be done from the first approver paired with this computer",
+                "only the first approver paired with this computer can do this",
             )
         return Ctx(device, transport, call.id, call.session, self), admin_op, args
 

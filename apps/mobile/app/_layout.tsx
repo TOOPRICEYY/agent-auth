@@ -15,11 +15,24 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    // Tapping the push opens that request's screen.
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+    // Tapping the push opens that request's screen. That screen finds out
+    // which kind of request it is and moves on if it belongs to another.
+    const opened = new Set<string>();
+    const open = (response: Notifications.NotificationResponse | null) => {
+      if (!response || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
       const id = requestIdFrom(response);
-      if (id) router.push({ pathname: "/approval/[id]", params: { id } });
-    });
+      if (!id || opened.has(id)) return;
+      opened.add(id);
+      router.push({ pathname: "/approval/[id]", params: { id } });
+    };
+    // The tap that started the app arrives before this listener exists; it is kept as the "last response".
+    try {
+      open(Notifications.getLastNotificationResponse());
+      Notifications.clearLastNotificationResponse();
+    } catch {
+      // Not available on this platform.
+    }
+    const sub = Notifications.addNotificationResponseReceivedListener(open);
     return () => sub.remove();
   }, []);
 
@@ -33,10 +46,11 @@ export default function RootLayout() {
           contentStyle: { backgroundColor: theme.bg },
         }}
       >
-        <Stack.Screen name="index" options={{ title: "Approvals" }} />
+        <Stack.Screen name="index" options={{ title: "agent-auth" }} />
         <Stack.Screen name="pair" options={{ title: "Pair a computer", presentation: "modal" }} />
-        <Stack.Screen name="approval/[id]" options={{ title: "Sign-in request" }} />
-        <Stack.Screen name="transfer/[id]" options={{ title: "Add a phone" }} />
+        <Stack.Screen name="approval/[id]" options={{ title: "Request" }} />
+        <Stack.Screen name="transfer/[id]" options={{ title: "Confirm a device" }} />
+        <Stack.Screen name="handoff/[id]" options={{ title: "Sign in by hand" }} />
         <Stack.Screen name="fill/[id]" options={{ title: "Fill in Chrome" }} />
         <Stack.Screen name="session/[id]" options={{ title: "Sign in Chrome" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />

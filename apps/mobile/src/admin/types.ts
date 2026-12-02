@@ -18,6 +18,8 @@ export interface Status {
   standing_grants: number;
   audit: { intact: boolean; entries: number };
   ops: string[];
+  /** Whether this phone is the first approver, the one that may loosen rules. Absent from an older computer. */
+  you_are_owner?: boolean;
 }
 
 export interface DeviceRow {
@@ -30,6 +32,8 @@ export interface DeviceRow {
   is_you: boolean;
   /** Paired but not yet confirmed by an approver that counts. Approves nothing until then. */
   pending: boolean;
+  /** The first approver paired: the only one that may loosen rules. */
+  is_owner?: boolean;
 }
 
 export interface GrantRow {
@@ -62,6 +66,13 @@ export interface AccountRow {
   label: string;
   methods: string[];
   approvers: string[];
+  blocked?: boolean;
+}
+
+/** vault.list. `total` counts the matches before paging; an older computer sends everything and no total. */
+export interface AccountList {
+  accounts: AccountRow[];
+  total?: number;
 }
 
 /** A site's rules as they apply (policy.get `effective`). */
@@ -74,6 +85,7 @@ export interface SitePolicyRow {
   blocked: boolean;
   fill_in_browser?: boolean;
   agent_fill?: boolean;
+  agent_session?: boolean;
 }
 
 export interface SiteView {

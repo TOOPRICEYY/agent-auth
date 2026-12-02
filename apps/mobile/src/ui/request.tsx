@@ -1,0 +1,252 @@
+import { CameraView, useCameraPermissions } from "expo-camera";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+
+import { type Gone, goHome } from "@/approvals/useRequest";
+import { type Pairing, computerLabel } from "@/storage/pairingStore";
+
+import { useTheme } from "./theme";
+
+/** The parts every request screen is built from, so the five look and behave the same. */
+
+export function ActionButton(props: {
+  color: string;
+  label: string;
+  onPress: () => void;
+  outline?: boolean;
+  disabled?: boolean;
+  small?: boolean;
+  busy?: boolean;
+}) {
+  const theme = useTheme();
+  const text = props.outline ? props.color : theme.onFill;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!props.disabled, busy: !!props.busy }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        props.small ? rs.smallButton : rs.button,
+        props.outline ? { borderColor: props.color, borderWidth: 1.5 } : { backgroundColor: props.color },
+        props.disabled ? rs.disabled : null,
+        pressed ? rs.pressed : null,
+      ]}
+    >
+      {props.busy ? <ActivityIndicator color={text} /> : <Text style={[props.small ? rs.smallButtonText : rs.buttonText, { color: text }]}>{props.label}</Text>}
+    </Pressable>
+  );
+}
+
+export function Centered({ children }: { children: ReactNode }) {
+  const theme = useTheme();
+  return <View style={[rs.centered, { backgroundColor: theme.bg }]}>{children}</View>;
+}
+
+export function Loading() {
+  return (
+    <Centered>
+      <ActivityIndicator />
+    </Centered>
+  );
+}
+
+const GONE_TEXT: Record<Gone, { title: string; body: string }> = {
+  expired: { title: "Too late", body: "This request ran out of time. If the agent still needs it, it will ask again." },
+  answered: { title: "Already answered", body: "This request was answered on another device, or the computer withdrew it." },
+  missing: { title: "Nothing to answer", body: "This request has expired or was withdrawn." },
+};
+
+export function GoneView({ why }: { why: Gone }) {
+  const theme = useTheme();
+  return (
+    <Centered>
+      <Text style={[rs.title, { color: theme.text }]}>{GONE_TEXT[why].title}</Text>
+      <Text style={[rs.body, { color: theme.muted }]}>{GONE_TEXT[why].body}</Text>
+      <ActionButton color={theme.accent} label="Back to requests" onPress={goHome} />
+    </Centered>
+  );
+}
+
+export function UnreachableView({ computers, onRetry }: { computers: string[]; onRetry: () => void }) {
+  const theme = useTheme();
+  return (
+    <Centered>
+      <Text style={[rs.title, { color: theme.text }]}>Can&apos;t reach {computers.join(" or ")}</Text>
+      <Text style={[rs.body, { color: theme.muted }]}>
+        The request may still be waiting. Check this phone&apos;s connection, and that Tailscale is on if your computer
+        uses it.
+      </Text>
+      <ActionButton color={theme.accent} label="Try again" onPress={onRetry} />
+      <ActionButton color={theme.accent} outline label="Back to requests" onPress={goHome} />
+    </Centered>
+  );
+}
+
+/** The screen after an answer went out. Good news closes itself; anything to read waits for Done. */
+export function SentView({ title, body, autoClose }: { title: string; body?: string; autoClose?: boolean }) {
+  const theme = useTheme();
+  useEffect(() => {
+    if (!autoClose) return;
+    const timer = setTimeout(goHome, 1500);
+    return () => clearTimeout(timer);
+  }, [autoClose]);
+  return (
+    <Centered>
+      <Text style={[rs.title, { color: theme.text }]}>{title}</Text>
+      {body ? <Text style={[rs.body, { color: theme.muted }]}>{body}</Text> : null}
+      <ActionButton color={theme.accent} label="Done" onPress={goHome} />
+    </Centered>
+  );
+}
+
+export const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+export function ExpiryLabel({ secondsLeft }: { secondsLeft: number }) {
+  const theme = useTheme();
+  return (
+    <Text style={[rs.small, { color: secondsLeft <= 30 ? theme.deny : theme.muted, textAlign: "center" }]}>
+      Expires in {clock(secondsLeft)}
+    </Text>
+  );
+}
+
+/** Which computer is asking, by the name the person knows it by. */
+export function FromComputer({ pairing, agent }: { pairing: Pairing; agent?: { client: string; session?: string } }) {
+  const theme = useTheme();
+  return (
+    <Text style={[rs.small, { color: theme.muted }]}>
+      From {computerLabel(pairing)}
+      {agent ? ` · asked by ${agent.client}${agent.session ? `, session “${agent.session}”` : ""}` : ""}
+    </Text>
+  );
+}
+
+export function ErrorText({ text }: { text: string | null }) {
+  const theme = useTheme();
+  return text ? <Text style={[rs.body, { color: theme.deny }]}>{text}</Text> : null;
+}
+
+export function Card({ children, tone }: { children: ReactNode; tone?: "plain" | "accent" | "warn" | "ok" }) {
+  const theme = useTheme();
+  const border = tone === "accent" ? theme.accent : tone === "warn" ? theme.deny : tone === "ok" ? theme.approve : theme.border;
+  return <View style={[rs.card, { backgroundColor: tone === "warn" ? theme.warnBg : theme.card, borderColor: border }]}>{children}</View>;
+}
+
+export const isCode = (otp: string) => /^\d{4,10}$/.test(otp);
+
+export function OtpInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const theme = useTheme();
+  return (
+    <Card>
+      <Text style={[rs.label, { color: theme.muted }]}>Code the site sent you</Text>
+      <TextInput
+        value={value}
+        onChangeText={(t) => onChange(t.replace(/\D/g, ""))}
+        keyboardType="number-pad"
+        textContentType="oneTimeCode"
+        autoComplete="sms-otp"
+        maxLength={10}
+        placeholder="123456"
+        placeholderTextColor={theme.muted}
+        accessibilityLabel="Code the site sent you"
+        style={[rs.otp, { color: theme.text, borderColor: theme.border }]}
+      />
+    </Card>
+  );
+}
+
+/**
+ * A QR scan as one step of a request screen: asks for the camera, says what to
+ * do when the camera was refused for good, and hands each code to `onScan`
+ * once. `onScan` throws to say the code could not be read; the scan resumes.
+ */
+export function useScanner(onScan: (data: string) => void | Promise<void>) {
+  const [permission, requestPermission] = useCameraPermissions();
+  const [scanning, setScanning] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [refused, setRefused] = useState(false);
+  const handled = useRef(false);
+
+  const start = async () => {
+    handled.current = false;
+    setProblem(null);
+    const now = permission?.granted ? permission : await requestPermission();
+    if (now.granted) setScanning(true);
+    else setRefused(true);
+  };
+
+  const scanned = async (data: string) => {
+    if (handled.current) return;
+    handled.current = true;
+    try {
+      await onScan(data);
+      setScanning(false);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : "The code could not be read.");
+      // Give the message a moment before the same code is read again.
+      setTimeout(() => (handled.current = false), 2000);
+    }
+  };
+
+  return { scanning: scanning && !!permission?.granted, start, stop: () => setScanning(false), scanned, problem, refused };
+}
+
+export function ScannerView({ scanner, hint }: { scanner: ReturnType<typeof useScanner>; hint: string }) {
+  const theme = useTheme();
+  return (
+    <View style={rs.fill}>
+      <CameraView
+        style={rs.fill}
+        facing="back"
+        barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+        onBarcodeScanned={({ data }) => void scanner.scanned(data)}
+      />
+      <View style={[rs.panel, { backgroundColor: theme.card }]}>
+        <Text style={[rs.body, { color: scanner.problem ? theme.deny : theme.text }]}>{scanner.problem ?? hint}</Text>
+        <ActionButton color={theme.accent} outline label="Cancel" onPress={scanner.stop} />
+      </View>
+    </View>
+  );
+}
+
+/** The button that starts a scan, and what to do when the camera is switched off for this app. */
+export function ScanButton({ scanner, label, disabled }: { scanner: ReturnType<typeof useScanner>; label: string; disabled?: boolean }) {
+  const theme = useTheme();
+  return (
+    <>
+      <ActionButton color={theme.accent} label={label} disabled={disabled} onPress={() => void scanner.start()} />
+      {scanner.refused ? (
+        <>
+          <Text style={[rs.small, { color: theme.deny }]}>
+            The camera is switched off for agent-auth, so the code cannot be scanned. Turn it on in Settings.
+          </Text>
+          <ActionButton color={theme.accent} outline label="Open Settings" onPress={() => void Linking.openSettings()} />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+export const rs = StyleSheet.create({
+  fill: { flex: 1 },
+  scroll: { padding: 20, gap: 14 },
+  centered: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 16 },
+  panel: { padding: 20, gap: 12 },
+  title: { fontSize: 24, fontWeight: "700", textAlign: "center" },
+  origin: { fontSize: 24, fontWeight: "700" },
+  code: { fontSize: 44, fontWeight: "700", letterSpacing: 8, textAlign: "center", fontVariant: ["tabular-nums"] },
+  label: { fontSize: 13, textTransform: "uppercase", letterSpacing: 0.5 },
+  body: { fontSize: 16, textAlign: "center" },
+  left: { textAlign: "left" },
+  bold: { fontWeight: "700" },
+  small: { fontSize: 13 },
+  card: { padding: 16, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 8 },
+  otp: { fontSize: 28, letterSpacing: 6, borderWidth: 1, borderRadius: 10, padding: 12, textAlign: "center" },
+  button: { paddingVertical: 15, borderRadius: 12, alignItems: "center", alignSelf: "stretch", minHeight: 50, justifyContent: "center" },
+  buttonText: { fontSize: 17, fontWeight: "600" },
+  smallButton: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, alignItems: "center", minHeight: 44, justifyContent: "center" },
+  smallButtonText: { fontSize: 14, fontWeight: "600" },
+  disabled: { opacity: 0.4 },
+  pressed: { opacity: 0.6 },
+});

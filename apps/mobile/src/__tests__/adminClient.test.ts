@@ -17,8 +17,13 @@ vi.mock("@/storage/identity", () => ({
     },
   }),
 }));
+vi.mock("@/storage/pairingStore", () => ({
+  computerLabel: (p: { computerName?: string; brokerId: string }) => p.computerName || p.brokerId,
+  savePairing: async () => undefined,
+}));
 vi.mock("@/relay/client", () => {
-  class RelayStatusError extends Error {}
+  class RelayRefused extends Error {}
+  class RelayUnreachable extends Error {}
   class RelayClient {
     pendingCall: { call: { id: string; op?: string } } | null = null;
     async postAdmin(envelope: { call: { id: string; op?: string } }) {
@@ -33,7 +38,7 @@ vi.mock("@/relay/client", () => {
       return { fake: call.op === "session.open" ? "open" : "read" };
     }
   }
-  return { RelayClient, RelayStatusError };
+  return { RelayClient, RelayRefused, RelayUnreachable };
 });
 vi.mock("../admin/protocol", async (orig) => {
   const real = await orig<typeof import("../admin/protocol")>();
@@ -61,6 +66,17 @@ const pairing = (id: string) => ({
   pairedAt: 0,
 });
 
+describe("Face ID prompts for changes", () => {
+  it("asks once for a change when no read session is open, once the computer's key is known", async () => {
+    const client = new AdminClient(pairing("brk_c"));
+    await client.read("status.get", {}, true); // learns the transport key
+    AdminClient.endSession("brk_c"); // as if the 15 minutes had passed
+    prompts = 0;
+    await client.write("Block example.com", "policy.block_add", { origin: "https://example.com" });
+    expect(prompts).toBe(1);
+  });
+});
+
 describe("Face ID prompts for reads", () => {
   beforeEach(() => {
     prompts = 0;
@@ -79,8 +95,9 @@ describe("Face ID prompts for reads", () => {
     failNextOpen = 2; // both long polls come back empty
     await expect(client.read("status.get", {}, false)).rejects.toThrow();
     expect(prompts).toBe(1);
-    await expect(client.read("status.get", {}, false)).rejects.toBeInstanceOf(NeedsUnlock);
-    await expect(client.read("devices.list", {}, false)).rejects.toBeInstanceOf(NeedsUnlock);
+    // The reason given is the real one (the computer did not answer), not "Face ID was not completed".
+    await expect(client.read("status.get", {}, false)).rejects.toThrow(/did not answer/);
+    await expect(client.read("devices.list", {}, false)).rejects.not.toBeInstanceOf(NeedsUnlock);
     expect(prompts).toBe(1);
     await expect(client.read("status.get", {}, true)).resolves.toEqual({ fine: true });
     expect(prompts).toBe(2);

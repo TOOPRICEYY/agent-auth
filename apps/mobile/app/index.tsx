@@ -1,152 +1,247 @@
-import { Link, useFocusEffect } from "expo-router";
-import { useCallback, useState } from "react";
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import * as Notifications from "expo-notifications";
+import { Link, Stack, router, useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, AppState, FlatList, Linking, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { type Inbox, fetchInbox } from "@/approvals/inbox";
-import { type Pairing, loadPairings } from "@/storage/pairingStore";
+import { type Found, type Inbox, emptyInbox, fetchInbox } from "@/approvals/inbox";
+import { routeFor } from "@/approvals/useRequest";
+import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
+import { Banner, Button } from "@/ui/controls";
+import { clock } from "@/ui/request";
 import { useTheme } from "@/ui/theme";
+
+// While this screen is open the list keeps itself current, so a request shows
+// up without a push and without pulling down.
+const POLL_MS = 15_000;
+
+/** What a request card says, by kind. */
+function describe(found: Found): { title: string; detail: string; urgent: boolean } {
+  switch (found.kind) {
+    case "approval":
+      return { title: found.signed.request.origin, detail: `Sign in as ${found.signed.request.account}`, urgent: false };
+    case "fill":
+      return {
+        title: found.signed.request.origin,
+        detail: `Fill in Chrome as ${found.signed.request.account} · Chrome shows ${found.signed.request.browser.code}`,
+        urgent: false,
+      };
+    case "session":
+      return {
+        title: found.signed.request.origin,
+        detail: `Sign in your Chrome as ${found.signed.request.account} · Chrome shows ${found.signed.request.browser.code}`,
+        urgent: false,
+      };
+    case "handoff":
+      return { title: found.signed.request.origin, detail: "Sign in by hand, on this phone", urgent: true };
+    case "transfer": {
+      const n = found.signed.request.items.length;
+      return { title: `Confirm ${found.signed.request.new_device.name}`, detail: `A new approver · ${n} saved login${n === 1 ? "" : "s"}`, urgent: true };
+    }
+  }
+}
+
+const all = (inbox: Inbox): Found[] =>
+  [
+    ...inbox.transfers.map((e) => ({ kind: "transfer" as const, ...e })),
+    ...inbox.handoffs.map((e) => ({ kind: "handoff" as const, ...e })),
+    ...inbox.requests.map((e) => ({ kind: "approval" as const, ...e })),
+    ...inbox.fills.map((e) => ({ kind: "fill" as const, ...e })),
+    ...inbox.sessions.map((e) => ({ kind: "session" as const, ...e })),
+  ].sort((a, b) => a.signed.request.expires_at - b.signed.request.expires_at);
 
 export default function InboxScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const [pairings, setPairings] = useState<Pairing[] | undefined>(undefined);
-  const [inbox, setInbox] = useState<Inbox>({ requests: [], transfers: [], fills: [], sessions: [], handoffs: [], dropped: 0, unreachable: 0 });
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [inbox, setInbox] = useState<Inbox | undefined>(undefined);
+  const [pulling, setPulling] = useState(false);
+  const [pushOff, setPushOff] = useState(false);
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  // Only the newest refresh may write: a slow older one must not overwrite it.
+  const latest = useRef(0);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const refresh = useCallback(async (byHand = false) => {
+    const mine = ++latest.current;
+    if (byHand) setPulling(true);
     try {
       const current = await loadPairings();
+      if (mine !== latest.current) return;
       setPairings(current);
       const next = await fetchInbox(current);
+      if (mine !== latest.current) return;
       setInbox(next);
-      setError(next.unreachable > 0 ? "Could not reach every computer's relay. Pull down to try again." : null);
+      setNow(Math.floor(Date.now() / 1000));
+      const permission = await Notifications.getPermissionsAsync().catch(() => null);
+      if (mine === latest.current && permission) setPushOff(!permission.granted);
     } catch {
-      setError("Something went wrong. Pull down to try again.");
+      // Storage could not be read; the next refresh tries again.
     } finally {
-      setLoading(false);
+      if (byHand) setPulling(false);
     }
   }, []);
 
+  // Fresh whenever the list is on screen: on arriving, on coming back to the
+  // app, when a push lands while it is open, and every few seconds meanwhile.
   useFocusEffect(
     useCallback(() => {
       void refresh();
+      const poll = setInterval(() => {
+        if (AppState.currentState === "active") void refresh();
+      }, POLL_MS);
+      const app = AppState.addEventListener("change", (s) => {
+        if (s === "active") void refresh();
+      });
+      const push = Notifications.addNotificationReceivedListener(() => void refresh());
+      return () => {
+        clearInterval(poll);
+        app.remove();
+        push.remove();
+      };
     }, [refresh]),
   );
 
-  if (pairings === undefined) return <View style={styles.fill} />;
+  // The countdown on each card, and dropping cards whose time ran out.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
-  if (pairings.length === 0) {
+  const settings = (
+    <Link href="/settings" asChild>
+      <Pressable accessibilityRole="button" accessibilityLabel="Settings" hitSlop={12}>
+        <Text style={{ color: theme.accent, fontSize: 16 }}>Settings</Text>
+      </Pressable>
+    </Link>
+  );
+
+  if (pairings === undefined) {
     return (
       <View style={[styles.fill, styles.centered]}>
-        <Text style={[styles.title, { color: theme.text }]}>No computer paired</Text>
-        <Text style={[styles.body, { color: theme.muted }]}>
-          Run “agent-auth pair” on your computer, then scan the code it shows.
-        </Text>
-        <Link href="/pair" asChild>
-          <Pressable style={StyleSheet.flatten([styles.button, { backgroundColor: theme.accent }])}>
-            <Text style={styles.buttonText}>Scan pairing code</Text>
-          </Pressable>
-        </Link>
+        <Stack.Screen options={{ headerRight: () => settings }} />
+        <ActivityIndicator />
       </View>
     );
   }
 
-  return (
-    <View style={styles.fill}>
-      {error ? <Text style={[styles.banner, { backgroundColor: theme.warnBg, color: theme.warnText }]}>{error}</Text> : null}
-      {inbox.dropped > 0 ? (
-        <Text style={[styles.banner, { backgroundColor: theme.warnBg, color: theme.warnText }]}>
-          {inbox.dropped} request{inbox.dropped === 1 ? "" : "s"} did not come from a paired computer and{" "}
-          {inbox.dropped === 1 ? "was" : "were"} ignored.
+  if (pairings.length === 0) {
+    return (
+      <View style={[styles.fill, styles.centered]}>
+        <Stack.Screen options={{ headerRight: () => settings }} />
+        <Text style={[styles.title, { color: theme.text }]}>No computer paired</Text>
+        <Text style={[styles.body, { color: theme.muted }]}>
+          Run “agent-auth pair” on your computer, then scan the code it shows.
         </Text>
-      ) : null}
-      {inbox.handoffs.map(({ signed }) => (
-        <Link key={signed.request.id} href={{ pathname: "/handoff/[id]", params: { id: signed.request.id } }} asChild>
-          <Pressable style={[styles.card, styles.transfer, { backgroundColor: theme.card, borderColor: theme.accent }]}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>Sign in by hand: {signed.request.origin}</Text>
-            <Text style={{ color: theme.muted }}>Your computer needs you to sign in on this phone</Text>
-          </Pressable>
-        </Link>
-      ))}
-      {inbox.transfers.map(({ signed }) => (
-        <Link key={signed.request.id} href={{ pathname: "/transfer/[id]", params: { id: signed.request.id } }} asChild>
-          <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.warnBg, borderColor: theme.border }])}>
-            <Text style={[styles.cardTitle, { color: theme.warnText }]}>Add another phone as an approver</Text>
-            <Text style={{ color: theme.warnText }}>
-              {signed.request.new_device.name} · {signed.request.items.length} saved login
-              {signed.request.items.length === 1 ? "" : "s"}
-            </Text>
-          </Pressable>
-        </Link>
-      ))}
-      {inbox.fills.map(({ signed }) => (
-        <Link key={signed.request.id} href={{ pathname: "/fill/[id]", params: { id: signed.request.id } }} asChild>
-          <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.card, borderColor: theme.accent }])}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>Fill in Chrome: {signed.request.origin}</Text>
-            <Text style={{ color: theme.muted }}>
-              {signed.request.account} · Chrome shows {signed.request.browser.code}
-            </Text>
-          </Pressable>
-        </Link>
-      ))}
-      {inbox.sessions.map(({ signed }) => (
-        <Link key={signed.request.id} href={{ pathname: "/session/[id]", params: { id: signed.request.id } }} asChild>
-          <Pressable style={StyleSheet.flatten([styles.card, styles.transfer, { backgroundColor: theme.card, borderColor: theme.accent }])}>
-            <Text style={[styles.cardTitle, { color: theme.text }]}>Sign in your Chrome: {signed.request.origin}</Text>
-            <Text style={{ color: theme.muted }}>
-              {signed.request.account} · session hand-over · Chrome shows {signed.request.browser.code}
-            </Text>
-          </Pressable>
-        </Link>
-      ))}
-      <FlatList
-        data={inbox.requests}
-        keyExtractor={(item) => item.signed.request.id}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} />}
-        contentContainerStyle={inbox.requests.length === 0 ? [styles.fill, styles.centered] : styles.list}
-        ListEmptyComponent={<Text style={[styles.body, { color: theme.muted }]}>Nothing waiting for you.</Text>}
-        renderItem={({ item }) => (
-          <Link href={{ pathname: "/approval/[id]", params: { id: item.signed.request.id } }} asChild>
-            <Pressable style={StyleSheet.flatten([styles.card, { backgroundColor: theme.card, borderColor: theme.border }])}>
-              <Text style={[styles.cardTitle, { color: theme.text }]}>{item.signed.request.origin}</Text>
-              <Text style={{ color: theme.muted }}>
-                {item.signed.request.account} · {item.signed.request.methods.join(", ")}
-              </Text>
-            </Pressable>
-          </Link>
-        )}
-      />
-      <View style={styles.computers}>
-        {pairings.map((p) => (
-          <Link key={p.brokerId} href={{ pathname: "/computer/[brokerId]", params: { brokerId: p.brokerId } }} asChild>
-            <Pressable style={StyleSheet.flatten([styles.computer, { backgroundColor: theme.card, borderColor: theme.border }])}>
-              <Text style={[styles.cardTitle, { color: theme.text }]}>{p.computerName || p.brokerId}</Text>
-              <Text style={{ color: theme.muted }}>Status, history, accounts, sites, devices, lock ›</Text>
-            </Pressable>
-          </Link>
-        ))}
+        <View style={styles.wide}>
+          <Button filled label="Pair a computer" onPress={() => router.push("/pair")} />
+        </View>
       </View>
-      <Link href="/settings" style={[styles.footerLink, { color: theme.accent }]}>
-        Settings
-      </Link>
-    </View>
+    );
+  }
+
+  const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now) : [];
+  const several = pairings.length > 1;
+
+  return (
+    <FlatList
+      style={styles.fill}
+      data={waiting}
+      keyExtractor={(item) => item.signed.request.id}
+      refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => void refresh(true)} />}
+      contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 16 }]}
+      ListHeaderComponent={
+        <View style={styles.gap}>
+          <Stack.Screen options={{ headerRight: () => settings }} />
+          {inbox && inbox.unreachableComputers.length > 0 ? (
+            <Banner
+              text={`Can't reach ${inbox.unreachableComputers.map(computerLabel).join(" or ")}. Requests from there will not show. Check this phone's connection, and that Tailscale is on if you use it.`}
+            />
+          ) : null}
+          {inbox && inbox.dropped > 0 ? (
+            <Banner
+              text={`${inbox.dropped} request${inbox.dropped === 1 ? "" : "s"} did not come from a paired computer and ${inbox.dropped === 1 ? "was" : "were"} ignored.`}
+            />
+          ) : null}
+          {pushOff ? (
+            <Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()}>
+              <Banner text="Notifications are off, so requests only show while this app is open. Tap to turn them on in Settings." />
+            </Pressable>
+          ) : null}
+          <Text style={[styles.heading, { color: theme.muted }]}>Waiting for you</Text>
+        </View>
+      }
+      ListEmptyComponent={
+        inbox === undefined ? (
+          <View style={styles.empty}>
+            <ActivityIndicator />
+            <Text style={[styles.body, { color: theme.muted }]}>
+              Checking {several ? `${pairings.length} computers` : computerLabel(pairings[0])}…
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.empty}>
+            <Text style={[styles.body, { color: theme.muted }]}>Nothing waiting for you.</Text>
+          </View>
+        )
+      }
+      renderItem={({ item }) => {
+        const card = describe(item);
+        const left = item.signed.request.expires_at - now;
+        return (
+          <Link href={{ pathname: routeFor(item.kind), params: { id: item.signed.request.id } }} asChild>
+            <Pressable
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.card,
+                { backgroundColor: theme.card, borderColor: card.urgent ? theme.accent : theme.border },
+                pressed ? styles.pressed : null,
+              ]}
+            >
+              <View style={styles.cardTop}>
+                <Text style={[styles.cardTitle, styles.grow, { color: theme.text }]} numberOfLines={1}>
+                  {card.title}
+                </Text>
+                <Text style={{ color: left <= 30 ? theme.deny : theme.muted, fontVariant: ["tabular-nums"] }}>{clock(left)}</Text>
+              </View>
+              <Text style={{ color: theme.muted }}>{card.detail}</Text>
+              {several ? <Text style={{ color: theme.muted }}>From {computerLabel(item.pairing)}</Text> : null}
+            </Pressable>
+          </Link>
+        );
+      }}
+      ListFooterComponent={
+        <View style={styles.gap}>
+          <Text style={[styles.heading, { color: theme.muted }]}>{several ? "Your computers" : "Your computer"}</Text>
+          {pairings.map((p) => (
+            <Link key={p.brokerId} href={{ pathname: "/computer/[brokerId]", params: { brokerId: p.brokerId } }} asChild>
+              <Pressable
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.card, { backgroundColor: theme.card, borderColor: theme.border }, pressed ? styles.pressed : null]}
+              >
+                <Text style={[styles.cardTitle, { color: theme.text }]}>{computerLabel(p)} ›</Text>
+                <Text style={{ color: theme.muted }}>Accounts, sites, devices, history, lock</Text>
+              </Pressable>
+            </Link>
+          ))}
+        </View>
+      }
+    />
   );
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  grow: { flex: 1 },
+  wide: { alignSelf: "stretch" },
+  gap: { gap: 12 },
   centered: { alignItems: "center", justifyContent: "center", padding: 24, gap: 12 },
   list: { padding: 16, gap: 12 },
+  empty: { alignItems: "center", paddingVertical: 32, gap: 12 },
   title: { fontSize: 22, fontWeight: "600" },
   body: { fontSize: 16, textAlign: "center" },
-  button: { paddingHorizontal: 20, paddingVertical: 14, borderRadius: 12, marginTop: 8 },
-  buttonText: { color: "#FFFFFF", fontSize: 16, fontWeight: "600" },
+  heading: { fontSize: 13, textTransform: "uppercase", letterSpacing: 0.5, marginTop: 4 },
   card: { padding: 16, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 4 },
+  cardTop: { flexDirection: "row", alignItems: "center", gap: 12 },
   cardTitle: { fontSize: 17, fontWeight: "600" },
-  transfer: { marginHorizontal: 16, marginTop: 16 },
-  banner: { padding: 12, fontSize: 14 },
-  computers: { paddingHorizontal: 16, gap: 8 },
-  computer: { padding: 14, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 2 },
-  footerLink: { textAlign: "center", padding: 16, fontSize: 14 },
+  pressed: { opacity: 0.6 },
 });

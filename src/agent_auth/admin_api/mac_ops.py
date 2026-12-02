@@ -22,6 +22,7 @@ asyncio.to_thread), so blocking work here is fine.
 from __future__ import annotations
 
 import json
+import threading
 import os
 import subprocess
 import sys
@@ -85,10 +86,24 @@ def _open_secret(broker, args: dict, name: str, ctx: Ctx, *, required: bool = Tr
         raise AdminError("bad_secret", f"{name} did not open: it must be sealed to this broker for this call") from e
 
 
+_sync_lock = threading.Lock()
+
+
 def _sync(broker, ctx: Ctx) -> None:
+    """Push the change to peers, after the caller has been answered.
+
+    A peer that is slow or away used to hold the answer back until the phone
+    gave up and said the change had failed, when it had in fact been made.
+    """
     from agent_auth.sync.admin import sync_quietly
 
-    sync_quietly(_home(broker, ctx))
+    home = _home(broker, ctx)
+
+    def run() -> None:
+        with _sync_lock:  # one at a time: two changes in a row must not sync over each other
+            sync_quietly(home)
+
+    threading.Thread(target=run, name="agent-auth-sync", daemon=True).start()
 
 
 def _devices(broker) -> dict:
@@ -163,27 +178,46 @@ def grants_revoke(broker, args: dict, ctx: Ctx) -> dict:
 
 @op("vault.list", Scope.READ, summary="Stored accounts: labels, methods, dates, and which approvers can unlock them")
 def vault_list(broker, args: dict, ctx: Ctx) -> dict:
+    """All of it by default. A phone asks through a relay that caps the size of
+    an answer, so it can ask for less: `brief` leaves out the per-item detail,
+    `query` keeps the accounts whose site or name contains it, and `limit`
+    with `offset` pages through them. `total` is the count before paging.
+    """
     devices = _devices(broker)
+    brief = args.get("brief") is True
+    query = _text(args, "query", required=False, limit=200).strip().lower()
+    limit = args.get("limit")
+    offset = args.get("offset", 0)
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1000):
+        raise AdminError("bad_args", "limit must be a whole number from 1 to 1000")
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise AdminError("bad_args", "offset must be a whole number, 0 or more")
+    details = broker.vault.details()
+    if query:
+        details = [row for row in details if query in row["origin"].lower() or query in row["label"].lower()]
+    total = len(details)
+    if limit is not None:
+        details = details[offset : offset + limit]
     rows = []
-    for row in broker.vault.details():
+    for row in details:
         approvers = sorted({d for item in row["items"] for d in item["approvers"]})
         methods = sorted({item["kind"] for item in row["items"]})
-        for item in row["items"]:
-            item["approvers"] = [
-                {"device_id": d, "name": devices[d].label if d in devices else None, "kind": devices[d].kind if d in devices else None}
-                for d in item["approvers"]
-            ]
-        rows.append(
-            {
-                "origin": row["origin"],
-                "label": row["label"],
-                "methods": methods,
-                "approvers": approvers,
-                "blocked": broker.policy.blocked(row["origin"]),
-                "items": row["items"],
-            }
-        )
-    return {"accounts": rows}
+        out = {
+            "origin": row["origin"],
+            "label": row["label"],
+            "methods": methods,
+            "approvers": approvers,
+            "blocked": broker.policy.blocked(row["origin"]),
+        }
+        if not brief:
+            for item in row["items"]:
+                item["approvers"] = [
+                    {"device_id": d, "name": devices[d].label if d in devices else None, "kind": devices[d].kind if d in devices else None}
+                    for d in item["approvers"]
+                ]
+            out["items"] = row["items"]
+        rows.append(out)
+    return {"accounts": rows, "total": total, "offset": offset if limit is not None else 0}
 
 
 @op("vault.put", Scope.WRITE, summary="Store or replace a login and/or an authenticator seed")
@@ -360,10 +394,23 @@ _TIGHTENING = {
 }
 
 
-def _owner_unless_tightening(broker, ctx: Ctx, set_: dict, unset: list) -> None:
+def _tightens(key: str, value, current) -> bool:
+    if key == "methods":
+        # Taking methods away is stricter; adding one is not.
+        return (
+            isinstance(value, list)
+            and all(isinstance(m, str) for m in value)
+            and current is not None
+            and set(value) <= {m.value for m in current.methods}
+        )
+    return key in _TIGHTENING and _TIGHTENING[key] == value and type(_TIGHTENING[key]) is type(value)
+
+
+def _owner_unless_tightening(broker, ctx: Ctx, set_: dict, unset: list, current=None) -> None:
+    """`current` is the policy the change applies to, for settings where stricter depends on what is set now."""
     from agent_auth.admin_api.core import require_owner
 
-    if unset or any(k not in _TIGHTENING or _TIGHTENING[k] != v or type(_TIGHTENING[k]) is not type(v) for k, v in set_.items()):
+    if unset or any(not _tightens(k, v, current) for k, v in set_.items()):
         require_owner(broker, ctx, "relax a site's rules")
 
 
@@ -375,7 +422,14 @@ def policy_get(broker, args: dict, ctx: Ctx) -> dict:
 
     raw = _store(broker, ctx).raw()
     written = {_origin_of(k): v for k, v in raw.get("site", {}).items()}
-    known = sorted(set(broker.policy.sites) | {a.origin for a in broker.vault.accounts()})
+    # `custom_only`: just the sites with rules of their own. With hundreds of
+    # stored accounts, a row per account's site is too big for a relay to carry
+    # and nearly all of them only repeat the defaults; policy.site answers for
+    # any one of the rest.
+    if args.get("custom_only") is True:
+        known = sorted(broker.policy.sites)
+    else:
+        known = sorted(set(broker.policy.sites) | {a.origin for a in broker.vault.accounts()})
     return {
         "default": {"written": raw.get("default", {}), "effective": _site_view(broker.policy.default)},
         "sites": [
@@ -394,11 +448,25 @@ def policy_get(broker, args: dict, ctx: Ctx) -> dict:
     }
 
 
+@op("policy.site", Scope.READ, summary="One site's rules, as written and as they apply")
+def policy_site(broker, args: dict, ctx: Ctx) -> dict:
+    origin = _origin(args)
+    raw = _store(broker, ctx).raw()
+    written = {_origin_of(k): v for k, v in raw.get("site", {}).items()}
+    return {
+        "origin": origin,
+        "written": written.get(origin, {}),
+        "effective": _site_view(broker.policy.for_origin(origin)),
+        "custom": origin in broker.policy.sites,
+        "accounts": sorted({a.label for a in broker.vault.accounts() if a.origin == origin}),
+    }
+
+
 @op("policy.set_site", Scope.WRITE, summary="Change one site's rules: set some settings, clear others")
 def policy_set_site(broker, args: dict, ctx: Ctx) -> dict:
     origin = _origin(args)
     set_, unset = _set_unset(args)
-    _owner_unless_tightening(broker, ctx, set_, unset)
+    _owner_unless_tightening(broker, ctx, set_, unset, broker.policy.for_origin(origin))
     _change(broker, ctx, lambda s: s.set_site(origin, set_, unset), "policy.changed", origin=origin, set=sorted(set_), unset=sorted(unset))
     return {"origin": origin, "effective": _site_view(broker.policy.for_origin(origin))}
 
@@ -415,7 +483,7 @@ def policy_set_default(broker, args: dict, ctx: Ctx) -> dict:
     set_, unset = _set_unset(args)
     if "blocked" in set_:
         raise AdminError("bad_args", "block sites one at a time; to stop the agent everywhere, use the lockout")
-    _owner_unless_tightening(broker, ctx, set_, unset)
+    _owner_unless_tightening(broker, ctx, set_, unset, broker.policy.default)
     _change(broker, ctx, lambda s: s.set_default(set_, unset), "policy.changed", origin="default", set=sorted(set_), unset=sorted(unset))
     return {"effective": _site_view(broker.policy.default)}
 
