@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from "expo-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, RefreshControl, ScrollView, Text, View } from "react-native";
 
 import { AdminRefused } from "@/admin/client";
@@ -22,6 +22,12 @@ function siteOrigin(typed: string): string | null {
 
 const METHOD_WORDS: Record<string, string> = { password: "password", totp: "authenticator code", passkey: "passkey", otp: "texted code" };
 const PAGE = 100;
+
+function matchingCount(list: AccountList | undefined, query: string): number {
+  const q = query.toLowerCase();
+  const all = list?.accounts ?? [];
+  return q ? all.filter((a) => a.origin.toLowerCase().includes(q) || a.label.toLowerCase().includes(q)).length : all.length;
+}
 const bare = (origin: string) => origin.replace(/^https:\/\//, "");
 
 export default function Accounts() {
@@ -33,7 +39,12 @@ export default function Accounts() {
   const [limit, setLimit] = useState(PAGE);
   // The computer does the searching and sends a page at a time: a vault of
   // hundreds of accounts is more than a relay will carry in one answer.
-  const accounts = useRead<AccountList>(client, "vault.list", { brief: true, query, limit });
+  // Later pages are asked for by offset and added to the first, so no single
+  // answer grows with how far down the list has been read.
+  const accounts = useRead<AccountList>(client, "vault.list", { brief: true, query, limit: PAGE });
+  const [more, setMore] = useState<AccountRow[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const devices = useRead<{ devices: DeviceRow[] }>(client, "devices.list");
   const write = useWrite(client);
   const [open, setOpen] = useState<string | null>(null);
@@ -52,13 +63,41 @@ export default function Accounts() {
     () => new Map((devices.data?.devices ?? []).map((d) => [d.device_id, d.is_you ? "this phone" : d.name])),
     [devices.data],
   );
-  // An older computer ignores the search and sends everything, so the same filter is applied here too.
+  // An older computer ignores the search and the paging and sends everything
+  // (and no total), so the same filter and a local "show more" are applied here too.
+  const paged = accounts.data?.total !== undefined && (accounts.data?.accounts.length ?? 0) <= PAGE;
+  const latestFirst = useRef(accounts.data);
+  latestFirst.current = accounts.data;
   const rows = useMemo(() => {
     const q = query.toLowerCase();
     const all = accounts.data?.accounts ?? [];
-    return (q ? all.filter((a) => a.origin.toLowerCase().includes(q) || a.label.toLowerCase().includes(q)) : all).slice(0, limit);
-  }, [accounts.data, query, limit]);
-  const total = accounts.data?.total ?? accounts.data?.accounts.length ?? 0;
+    const matching = q ? all.filter((a) => a.origin.toLowerCase().includes(q) || a.label.toLowerCase().includes(q)) : all;
+    return paged ? [...matching, ...more] : matching.slice(0, limit);
+  }, [accounts.data, query, limit, more, paged]);
+  const total = paged ? (accounts.data?.total ?? 0) : matchingCount(accounts.data, query);
+
+  // A fresh first page (a search, a refresh, a change) starts the list again.
+  useEffect(() => {
+    setMore([]);
+    setMoreError(null);
+  }, [accounts.data]);
+
+  const showMore = async () => {
+    if (!paged) return setLimit((n) => n + PAGE);
+    if (!client || loadingMore) return;
+    const first = accounts.data;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const next = await client.read<AccountList>("vault.list", { brief: true, query, limit: PAGE, offset: PAGE + more.length }, true);
+      // Only if the list it continues is still the one on screen.
+      if (first === latestFirst.current) setMore((had) => [...had, ...next.accounts]);
+    } catch (e) {
+      setMoreError(explain(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   function remove(a: AccountRow) {
     Alert.alert(
@@ -179,7 +218,8 @@ export default function Accounts() {
       }}
       ListFooterComponent={
         <View style={{ gap: 8 }}>
-          {rows.length < total ? <Button label={`Show more (${total - rows.length} left)`} onPress={() => setLimit((n) => n + PAGE)} /> : null}
+          {moreError ? <Banner text={moreError} /> : null}
+          {rows.length < total ? <Button label={`Show more (${total - rows.length} left)`} busy={loadingMore} onPress={showMore} /> : null}
           <Text style={{ color: theme.muted }}>
             Names only. Passwords, codes and keys never leave the computer&apos;s vault, and only an approver can unlock
             them. To change a password, add the account again under the same name. Importing from a password manager
