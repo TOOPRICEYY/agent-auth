@@ -422,7 +422,10 @@ async function agentFill(wish) {
       tab_title: String(tab.title ?? "").slice(0, 120),
     });
     if (answer.status !== "approved") {
-      // The broker has already told the agent; this is for the menu.
+      // The broker has already told the agent; this is for the menu. Unless
+      // the broker never heard the question (the native host could not reach
+      // it): then nobody has, and the agent would wait out its whole timeout.
+      if (answer.status === "error") await done("failed", `agent-auth could not be asked: ${answer.detail ?? "the daemon did not answer"}. The phone was not asked.`);
       Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to fill this page. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
       return;
     }
@@ -526,7 +529,10 @@ async function agentSession(wish) {
       tab_title: String(tab.title ?? "").slice(0, 120),
     });
     if (answer.status !== "approved") {
-      // The broker has already told the agent; this is for the menu.
+      // The broker has already told the agent; this is for the menu. Unless
+      // the broker never heard the question (the native host could not reach
+      // it): then nobody has, and the agent would wait out its whole timeout.
+      if (answer.status === "error") await done("failed", `agent-auth could not be asked: ${answer.detail ?? "the daemon did not answer"}. The phone was not asked.`);
       Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to sign this browser in. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
       return;
     }

@@ -11,6 +11,8 @@ const light = {
   deny: "#C0392B",
   warnBg: "#FFF4D6",
   warnText: "#6B4E00",
+  /** Text on a button filled with accent, approve or deny. */
+  onFill: "#FFFFFF",
 };
 
 const dark: typeof light = {
@@ -24,6 +26,8 @@ const dark: typeof light = {
   deny: "#F0705F",
   warnBg: "#3A2F0B",
   warnText: "#F2D27A",
+  // The dark theme's fills are light, so white on them is hard to read.
+  onFill: "#0D1117",
 };
 
 export type Theme = typeof light;

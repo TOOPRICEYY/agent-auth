@@ -14,6 +14,14 @@ mcp = MCPServer("agent-auth")
 http = httpx.Client(base_url=BASE, timeout=120.0, headers=auth_headers(), trust_env=False)
 
 
+def _unreachable(e: httpx.HTTPError) -> str:
+    """A tool must answer in words. An exception reaches the agent as an opaque
+    tool failure, which it tends to retry or to report as "denied"."""
+    if isinstance(e, httpx.TimeoutException):
+        return "unavailable: agent-auth took too long to answer. The request may still be waiting on the user's phone; ask them before trying again."
+    return "unavailable: the agent-auth daemon on this computer is not answering. Tell the user; `agent-auth doctor` says what is wrong."
+
+
 def _err(e: httpx.HTTPStatusError) -> str:
     try:
         d = e.response.json()
@@ -38,6 +46,8 @@ def sign_in(name: str, url: str, reason: str = "") -> str:
         return r.json()["message"]
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
 
 
 @mcp.tool()
@@ -51,6 +61,8 @@ def complete_sign_in(name: str) -> str:
         return r.json()["message"]
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
 
 
 @mcp.tool()
@@ -140,6 +152,8 @@ def browse(name: str, url: str | None = None) -> str:
         return f"URL: {data['url']}\n\n{data['text']}"
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
 
 
 @mcp.tool()
@@ -163,6 +177,8 @@ def list_sessions() -> str:
         return "\n".join(lines)
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
 
 
 @mcp.tool()
@@ -174,6 +190,8 @@ def revoke(name: str) -> str:
         return r.json()["message"]
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
 
 
 @mcp.tool()
@@ -187,7 +205,10 @@ def login(name: str, url: str, account: str | None = None, reason: str = "") -> 
 
     Results: signed_in (carry on with browse), needs_human (ask the user to
     finish in the open window, then call complete_sign_in), needs_choice (ask
-    which account), denied (the user said no: do not retry, tell them), failed.
+    which account), denied (the user said no: do not retry, tell them),
+    no_answer (nobody answered on the phone in time: ask the user whether to
+    try again), unavailable (no approver can be asked, the detail says why:
+    tell the user), failed.
     """
     try:
         r = http.post(
@@ -200,6 +221,8 @@ def login(name: str, url: str, account: str | None = None, reason: str = "") -> 
         return f"{data['status']}: {data['detail']}"
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
 
 
 @mcp.tool()
@@ -214,6 +237,8 @@ def list_accounts(url: str | None = None) -> str:
         return "\n".join(f"- {a['origin']} [{a['label']}]: {', '.join(a['methods']) or 'none'}" for a in rows)
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
 
 
 def run_mcp() -> None:

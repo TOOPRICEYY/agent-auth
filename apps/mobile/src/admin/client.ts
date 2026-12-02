@@ -1,9 +1,11 @@
 import * as Crypto from "expo-crypto";
 
 import { publicKeyOf } from "@/crypto/p256";
-import { RelayClient, RelayStatusError } from "@/relay/client";
+import { RelayClient, RelayRefused, RelayUnreachable } from "@/relay/client";
 import { loadIdentity } from "@/storage/identity";
-import type { Pairing } from "@/storage/pairingStore";
+import { type Pairing, computerLabel, savePairing } from "@/storage/pairingStore";
+
+import { isCancelled } from "@/crypto/cancelled";
 
 import {
   type AdminAnswer,
@@ -26,7 +28,8 @@ import {
  * Face ID prompt naming the change. The computer re-checks each one.
  */
 
-const SESSION_S = 600;
+// The longest the computer grants. Looking around then costs one Face ID per quarter of an hour.
+const SESSION_S = 900;
 const random = (n: number) => Crypto.getRandomBytes(n);
 
 interface ReadSession {
@@ -41,10 +44,17 @@ const sessions = new Map<string, ReadSession>();
 // One Face ID at a time per computer: every read that needs a session while
 // one is being opened waits for that same prompt instead of raising its own.
 const opening = new Map<string, Promise<ReadSession>>();
-// Computers where opening a session failed or Face ID was cancelled. Reads
-// that run by themselves (a screen appearing) do not prompt again for these;
-// only something the person does (pull to refresh, a change) does.
-const held = new Set<string>();
+// Computers where opening a session failed or Face ID was cancelled, with why.
+// Reads that run by themselves (a screen appearing) do not prompt again for
+// these; only something the person does (pull to refresh, a change) does.
+// They are told the real reason: a relay that is down is not "Face ID was
+// not completed".
+const held = new Map<string, Error>();
+// What each computer said when a session was opened. The transport key is the
+// same for the life of the computer's install, so a change needs no read
+// session of its own once it is known: one Face ID per change, not two.
+const transportKeys = new Map<string, string>();
+const owners = new Map<string, boolean>();
 
 /** Opening a read session needs the person to ask for it (see `held`). */
 export class NeedsUnlock extends Error {
@@ -54,6 +64,8 @@ export class NeedsUnlock extends Error {
 }
 
 export class AdminUnavailable extends Error {}
+/** The computer did not answer a change in time. It may still have made it. */
+export class AdminUnanswered extends AdminUnavailable {}
 export class AdminRefused extends Error {
   constructor(
     readonly code: string,
@@ -81,6 +93,23 @@ export class AdminClient {
   /** Forget this computer's read session, e.g. after unpairing. */
   static forget(brokerId: string): void {
     sessions.delete(brokerId);
+    transportKeys.delete(brokerId);
+    owners.delete(brokerId);
+    held.delete(brokerId);
+  }
+
+  /** End the read session only: the next read asks for Face ID again. */
+  static endSession(brokerId: string): void {
+    sessions.delete(brokerId);
+  }
+
+  /**
+   * Whether this phone is the computer's first approver, the only one that may
+   * loosen its rules. Undefined until the computer has said (or if it is too
+   * old to say).
+   */
+  static ownerOf(brokerId: string): boolean | undefined {
+    return owners.get(brokerId);
   }
 
   /**
@@ -113,7 +142,7 @@ export class AdminClient {
     args: Record<string, unknown> = {},
     secrets?: Record<string, Uint8Array>,
   ): Promise<T> {
-    const session = await this.session(true);
+    const transportKey = transportKeys.get(this.pairing.brokerId) ?? (await this.session(true)).transportKey;
     const replySecret = newSecretKey(random);
     try {
       const call = buildCall({
@@ -121,14 +150,14 @@ export class AdminClient {
         args,
         brokerId: this.pairing.brokerId,
         deviceId: this.pairing.deviceId,
-        transportKey: session.transportKey,
+        transportKey,
         replyKey: publicKeyOf(replySecret),
         nowS: now(),
         random,
         secrets,
       });
       const signed = await (await deviceKey()).unlock(prompt, (k) => ({ call, sig: k.sign(call) }));
-      return await this.exchange<T>(signed.call.id, signed, openWith(replySecret));
+      return await this.exchange<T>(signed.call.id, signed, openWith(replySecret), true);
     } finally {
       replySecret.fill(0);
     }
@@ -155,7 +184,8 @@ export class AdminClient {
     if (existing && existing.expiresAt - 30 > now()) return existing;
     const inFlight = opening.get(id);
     if (inFlight) return inFlight;
-    if (held.has(id) && !interactive) throw new NeedsUnlock();
+    const why = held.get(id);
+    if (why && !interactive) throw why;
     const attempt = this.openSession().then(
       (session) => {
         held.delete(id);
@@ -163,7 +193,7 @@ export class AdminClient {
         return session;
       },
       (e: unknown) => {
-        held.add(id);
+        held.set(id, isCancelled(e) || !(e instanceof Error) ? new NeedsUnlock() : e);
         throw e;
       },
     );
@@ -189,11 +219,20 @@ export class AdminClient {
         random,
       });
       const signed = await (await deviceKey()).unlock(`View ${this.label()}`, (k) => ({ call, sig: k.sign(call) }));
-      const data = await this.exchange<{ session: string; expires_at: number; transport_key: string }>(
-        call.id,
-        signed,
-        openWith(replySecret),
-      );
+      const data = await this.exchange<{
+        session: string;
+        expires_at: number;
+        transport_key: string;
+        computer?: string;
+        you_are_owner?: boolean;
+      }>(call.id, signed, openWith(replySecret));
+      transportKeys.set(this.pairing.brokerId, data.transport_key);
+      if (typeof data.you_are_owner === "boolean") owners.set(this.pairing.brokerId, data.you_are_owner);
+      if (data.computer && data.computer !== this.pairing.computerName) {
+        // Remembered so lists and Face ID prompts can call the computer by name.
+        this.pairing.computerName = data.computer;
+        void savePairing(this.pairing).catch(() => undefined);
+      }
       return { id: data.session, secret, expiresAt: data.expires_at, transportKey: data.transport_key };
     } catch (e) {
       secret.fill(0);
@@ -204,25 +243,30 @@ export class AdminClient {
   }
 
   private label(): string {
-    return this.pairing.computerName || this.pairing.brokerId;
+    return computerLabel(this.pairing);
   }
 
   private async exchange<T>(
     callId: string,
     envelope: unknown,
     open: Parameters<typeof openResult>[2],
+    change = false,
   ): Promise<T> {
     try {
       await this.relay.postAdmin(envelope);
     } catch (e) {
-      if (e instanceof RelayStatusError && e.status === 404) {
-        throw new AdminUnavailable("This computer's relay is too old for the control centre. Update agent-auth there.");
-      }
-      throw e;
+      throw this.transportProblem(e);
     }
-    // The broker answers within a second or two when it is running. Two long polls, then give up.
-    for (let i = 0; i < 2; i++) {
-      const raw = await this.relay.adminResult(callId, 20);
+    // The computer answers within a second or two when it is running. A change
+    // gets longer: giving up on one that is still being made invites doing it twice.
+    for (let i = 0; i < (change ? 3 : 2); i++) {
+      let raw;
+      try {
+        raw = await this.relay.adminResult(callId, 20);
+      } catch (e) {
+        if (change) throw new AdminUnanswered(`Lost the connection to ${this.label()} before it answered. The change may have been made: pull down to check before trying again.`);
+        throw this.transportProblem(e);
+      }
       if (raw === null) continue;
       const answer: AdminAnswer<T> = openResult<T>(
         raw as SignedAdminResult,
@@ -232,6 +276,23 @@ export class AdminClient {
       if (answer.ok) return answer.data;
       throw new AdminRefused(answer.error.code, answer.error.message);
     }
-    throw new AdminUnavailable("The computer did not answer. Is agent-auth running there?");
+    if (change) {
+      throw new AdminUnanswered(`${this.label()} did not answer in time. The change may still have been made: pull down to check before trying again.`);
+    }
+    throw new AdminUnavailable(`The relay is up, but ${this.label()} did not answer. Is it on, and is agent-auth running there?`);
+  }
+
+  /** A failure to get a call to the relay, in words. */
+  private transportProblem(e: unknown): Error {
+    if (e instanceof RelayUnreachable) {
+      return new AdminUnavailable(`Can't reach the relay for ${this.label()} (${e.host}). Check this phone's connection, and that Tailscale is on if you use it.`);
+    }
+    if (e instanceof RelayRefused) {
+      if (e.status === 404) return new AdminUnavailable("This computer's relay is too old for the control centre. Update agent-auth there.");
+      if (e.status === 401 || e.status === 403) return new AdminUnavailable("This computer no longer accepts this phone. Pair again.");
+      if (e.status === 429) return new AdminUnavailable("Too many requests are waiting for this computer. Try again in a moment.");
+      return new AdminUnavailable("The relay would not take the request. Try again in a moment.");
+    }
+    return e instanceof Error ? e : new Error("Could not reach the computer.");
   }
 }

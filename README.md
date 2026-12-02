@@ -167,7 +167,7 @@ phone are covered in **[docs/GUIDE.md](docs/GUIDE.md)**.
 
 | Tool | What it does |
 |---|---|
-| `login(name, url, account?, reason)` | Sign in with stored credentials after phone approval. Returns `signed_in`, `needs_human`, `needs_choice`, `denied` or `failed`. With nothing stored, it reuses a live session or hands the window to you. |
+| `login(name, url, account?, reason)` | Sign in with stored credentials after phone approval. Returns `signed_in`, `needs_human`, `needs_choice`, `denied`, `no_answer`, `unavailable` or `failed`. With nothing stored, it reuses a live session or hands the window to you. |
 | `list_accounts(url?)` | Stored logins: site, label, methods. Never secrets. |
 | `sign_in(name, url)` | Open a visible window for you to sign in by hand. |
 | `complete_sign_in(name)` | Save the session after you signed in. |

@@ -29,6 +29,9 @@ function waiting(job) {
     }),
     el("p", { className: "muted", textContent: "Your phone should show these digits. If it shows others, deny." }),
     el("p", { className: "code", textContent: job.code }),
+    ...(job.session
+      ? [el("p", { className: "muted", textContent: "After you approve, agent-auth signs in in its own browser and hands the session to this one. That can take up to a minute; this tab moves on by itself." })]
+      : []),
     el("p", { className: "muted", textContent: "First time with this browser? Your phone will ask to scan its code: use “Link your phone” below." }),
   );
   clearTimeout(timer);
@@ -69,7 +72,7 @@ function accounts(state) {
   if (state.error) return [...nodes, el("p", { className: "warn", textContent: state.error })];
   if (!state.enabled) return [...nodes, el("p", { className: "muted", textContent: state.detail ?? "Filling is off for this site." })];
   if (state.accounts.length === 0) {
-    nodes.push(el("p", { className: "muted", textContent: "No login is stored for this site. Add one with: agent-auth vault add" }));
+    nodes.push(el("p", { className: "muted", textContent: "No login is stored for this exact site. Add one in the agent-auth app (Accounts), or with: agent-auth vault add" }));
   }
   for (const account of state.accounts) {
     const has = (m) => account.methods.includes(m);

@@ -37,13 +37,28 @@ async def serve(api: AdminAPI, base_url: str, mailbox_id: str, broker_token: str
                     except AdminError as e:
                         log.info("admin call dropped: %s", e.code)
                         continue
-                    await http.post(f"/v1/mailboxes/{mailbox_id}/admin/{item['id']}/result", json={"envelope": result})
+                    path = f"/v1/mailboxes/{mailbox_id}/admin/{item['id']}/result"
+                    posted = await http.post(path, json={"envelope": result})
+                    if posted.status_code == 413:
+                        # The answer is more than the relay carries. Say so, or the
+                        # phone waits out its whole timeout and blames the computer.
+                        log.warning("admin answer too large for the relay")
+                        try:
+                            small = api.refuse(item["envelope"], "too_large", "the answer is too large for the relay to carry")
+                        except AdminError:
+                            continue
+                        await http.post(path, json={"envelope": small})
+                    elif posted.status_code >= 400:
+                        log.warning("admin answer refused by the relay: %s", posted.status_code)
             elif r.status_code != 204:
                 r.raise_for_status()
             backoff = 1.0
         except (httpx.HTTPError, ValueError) as e:
             log.warning("admin channel: %s", type(e).__name__)
             await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60.0)
+            # Short: the phone gives a call 40 s, and the relay is usually on this
+            # same computer. A minute's backoff made the first call after an
+            # outage fail although everything was back.
+            backoff = min(backoff * 2, 5.0)
         if once:
             return

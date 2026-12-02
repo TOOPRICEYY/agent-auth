@@ -1,5 +1,5 @@
 import { useLocalSearchParams } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 
 import { explain, useComputer, useRead } from "@/admin/hooks";
@@ -57,6 +57,16 @@ export default function History() {
   const [filter, setFilter] = useState(FILTERS[0]);
   const page = useRead<Page>(client, "audit.page", { limit: 50, event_prefix: filter.prefix });
   const [extra, setExtra] = useState<AuditEntry[]>([]);
+  // Whether the computer has older entries than the last page fetched. Its own word, not a guess from the count.
+  const [moreAfterExtra, setMoreAfterExtra] = useState<boolean | null>(null);
+  const loadingMore = useRef(false);
+
+  // The first page is fetched again whenever the screen comes back; pages added below it belonged to the old one.
+  const first = page.data?.entries[0]?.index;
+  useEffect(() => {
+    setExtra([]);
+    setMoreAfterExtra(null);
+  }, [first, filter]);
   const [open, setOpen] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -65,15 +75,21 @@ export default function History() {
   const outcomes = new Map<string, AuditEntry>();
   for (const e of all) if (e.event in OUTCOMES && typeof e.request_id === "string") outcomes.set(e.request_id, e);
   const entries = filter.prefix === "approval." ? all.filter((e) => !(e.event in OUTCOMES)) : all;
-  const more = extra.length ? extra.length % 50 === 0 : page.data?.more;
+  const more = moreAfterExtra ?? page.data?.more;
 
   const loadMore = useCallback(async () => {
-    if (!client || !more || all.length === 0) return;
+    // The list asks for more several times while one page is still on its way.
+    if (!client || !more || all.length === 0 || loadingMore.current) return;
+    loadingMore.current = true;
     try {
       const next = await client.read<Page>("audit.page", { limit: 50, event_prefix: filter.prefix, before: all[all.length - 1].index });
-      setExtra((x) => [...x, ...next.entries]);
+      const have = new Set(all.map((e) => e.hash));
+      setExtra((x) => [...x, ...next.entries.filter((e) => !have.has(e.hash))]);
+      setMoreAfterExtra(next.more);
     } catch (e) {
       setError(explain(e));
+    } finally {
+      loadingMore.current = false;
     }
   }, [client, more, all, filter]);
 
@@ -89,7 +105,7 @@ export default function History() {
             }}
             style={[local.chip, { borderColor: theme.border, backgroundColor: f === filter ? theme.accent : theme.card }]}
           >
-            <Text style={{ color: f === filter ? "#FFFFFF" : theme.text }}>{f.label}</Text>
+            <Text style={{ color: f === filter ? theme.onFill : theme.text }}>{f.label}</Text>
           </Pressable>
         ))}
       </View>

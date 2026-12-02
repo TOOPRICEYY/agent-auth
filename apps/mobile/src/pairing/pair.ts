@@ -22,8 +22,6 @@ export async function pairFromQr(uri: string): Promise<Pairing> {
   const relay = new RelayClient(offer.relay, offer.mailbox, offer.device_token);
   await relay.sendPairing({ ...device, proof: pairingProof(offer.secret, device) });
 
-  await setPushTarget(relay, await registerForPush());
-
   const pairing: Pairing = {
     deviceId: identity.deviceId,
     deviceName: identity.name,
@@ -34,8 +32,21 @@ export async function pairFromQr(uri: string): Promise<Pairing> {
     brokerPublicKey: offer.broker_pub,
     pairedAt: Math.floor(Date.now() / 1000),
   };
+  // Saved before anything else is asked: the computer has this phone on record
+  // from the line above, and the notification question below can be left
+  // unanswered or the app closed over it.
   await savePairing(pairing);
   return pairing;
+}
+
+/**
+ * Tell a newly paired computer's relay where to ring. Asks for notification
+ * permission the first time. Returns false when requests will only show while
+ * the app is open (permission refused, or the relay has no push set up).
+ */
+export async function setUpPush(pairing: Pairing): Promise<boolean> {
+  const relay = new RelayClient(pairing.relay, pairing.mailbox, pairing.deviceToken);
+  return (await setPushTarget(relay, await registerForPush())) !== null;
 }
 
 /**

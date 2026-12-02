@@ -53,7 +53,8 @@ Any approver may tighten: `security.lockout`, `policy.block_add`,
 unpairing itself, and a `policy.set_site` / `policy.set_default` whose `set`
 holds only `blocked: true`, `fill_in_browser: false`, `agent_fill: false`,
 `agent_session: false`, `manual_fill: false`, `same_machine: false` or
-`approval: "always"`, with nothing in `unset`.
+`approval: "always"`, or a `methods` list that only takes methods away from
+the ones allowed now, with nothing in `unset`.
 
 Only the owner may widen: `security.unlock`, `policy.block_remove`,
 `policy.remove_site`, every other policy change, `devices.pair_start`,
@@ -75,7 +76,7 @@ paired later, is an approver; it is not a second administrator.
 
 | Op | Scope | Args | Returns |
 |---|---|---|---|
-| `session.open` | read (device key) | `read_key`, `ttl_s` | `session`, `expires_at`, `transport_key`, `broker_id`, `ops_version` |
+| `session.open` | read (device key) | `read_key`, `ttl_s` | `session`, `expires_at`, `transport_key`, `broker_id`, `ops_version`, `computer` (its name, for display), `you_are_owner` |
 | `session.close` | read | | |
 | `status.get` | read | | version, isolation, lockout, relay, counts, audit intact, `ops` |
 | `devices.list` | read | | `devices[]`: id, name, kind, paired_at, same_computer, holds_vault_keys, is_you |
@@ -89,7 +90,14 @@ paired later, is an approver; it is not a second administrator.
 | `audit.verify` | read | | `intact`, `good_entries`, `head` |
 | `security.lockout` | write | `hours` (1 to 720) | refuses every sign-in until then and ends all grants; never shortens one |
 | `security.unlock` | write | | |
-| vault.*, policy.*, devices.pair_start, devices.grant_keys, chrome.status | | | Mac thread |
+| `vault.list` | read | `brief`, `query`, `limit` (1 to 1000), `offset` | `accounts[]`, `total` (before paging), `offset`. `brief` leaves out per-item detail; `query` keeps accounts whose site or name contains it |
+| `policy.get` | read | `custom_only` | defaults, `sites[]`, `blocked`, `settable`. With `custom_only`, only sites that have rules of their own |
+| `policy.site` | read | `origin` | `written`, `effective`, `custom`, `accounts[]` for one site, whether or not it has rules |
+| `chrome.status` | read | | `available`, and when set up: `native_host`, `browsers`, `extensions_allowed` |
+| other vault.*, policy.*, devices.pair_start, devices.grant_keys | | | see `mac_ops.py` |
+
+A caller behind a relay should page: a full `vault.list` or `policy.get` for a
+few hundred accounts does not fit the relay's envelope (below).
 
 ## Relay transport
 
@@ -101,3 +109,7 @@ paired later, is an approver; it is not a second administrator.
 | `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device, delivered once |
 
 A relay from before this channel answers 404; the app says "update the relay".
+
+The relay refuses an envelope over 256 KB with 413. When that happens to a
+result, the broker answers the call with the error `too_large` instead, so the
+caller hears why rather than timing out.

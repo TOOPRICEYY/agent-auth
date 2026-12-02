@@ -68,7 +68,16 @@ def session_open(broker, args: dict, ctx: Ctx) -> dict:
         "transport_key": ctx.api.transport_key,
         "broker_id": broker.broker_id,
         "ops_version": ADMIN_OPS_VERSION,
+        # So the app can call the computer by name from the first screen on.
+        "computer": _computer_name(),
+        "you_are_owner": ctx.device_id == broker.devices.owner_id(),
     }
+
+
+def _computer_name() -> str:
+    import socket
+
+    return socket.gethostname().removesuffix(".local")
 
 
 @op("session.close", Scope.READ, summary="End every read session this device holds")
@@ -100,11 +109,9 @@ def status_get(broker, args: dict, ctx: Ctx) -> dict:
         isolation = "separate-user" if separate.load() is not None else "same-user"
     except Exception:
         isolation = "same-user"
-    import socket
-
     return {
         "broker_id": broker.broker_id,
-        "computer": socket.gethostname().removesuffix(".local"),
+        "computer": _computer_name(),
         "version": version,
         "isolation": isolation,
         "transport_key": ctx.api.transport_key,

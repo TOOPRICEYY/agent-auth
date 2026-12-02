@@ -1,0 +1,249 @@
+import * as Crypto from "expo-crypto";
+import { useEffect, useState } from "react";
+import { ScrollView, Text } from "react-native";
+
+import { relayFor } from "@/approvals/inbox";
+import { useRequest } from "@/approvals/useRequest";
+import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, fillWhat, parseBrowserCard } from "@/fill/fill";
+import type { FillRequest, SessionRequest, Verdict } from "@/protocol/types";
+import { buildSessionDecision, sessionWith } from "@/session/session";
+import { findBrowser, pinBrowser } from "@/storage/browserStore";
+import { loadIdentity } from "@/storage/identity";
+import { computerLabel } from "@/storage/pairingStore";
+import {
+  ActionButton,
+  Card,
+  ErrorText,
+  ExpiryLabel,
+  FromComputer,
+  GoneView,
+  Loading,
+  OtpInput,
+  ScanButton,
+  ScannerView,
+  SentView,
+  UnreachableView,
+  isCode,
+  rs,
+  useScanner,
+} from "@/ui/request";
+import { useTheme } from "@/ui/theme";
+
+/**
+ * The two requests that end in the person's own Chrome: filling a login into
+ * it ("fill"), and signing it in by handing it a session ("session").
+ *
+ * Two things on this screen carry the security, the same for both. The four
+ * digits: Chrome shows them, and this screen shows the ones in the request,
+ * so a request from anything else on the computer does not match. And the
+ * pin: what is approved is sealed only to an extension this camera has
+ * scanned. The first request from a new Chrome asks for that scan; a scan
+ * that does not match the request is a dead end.
+ *
+ * A request can come from the agent, with nobody at the browser having
+ * clicked. That is a different question ("may the agent be signed in here?")
+ * and the screen says so before anything else, in the warning colours, with
+ * the agent's reason marked as the agent's own words. Deny then has a second
+ * form that ends it for the site.
+ */
+export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; id: string }) {
+  const theme = useTheme();
+  const { state, secondsLeft, busy, error, send, retry } = useRequest(mode, id);
+  const [pinned, setPinned] = useState<BrowserCard | null | undefined>(undefined);
+  const [mismatch, setMismatch] = useState(false);
+  const [otp, setOtp] = useState("");
+  const [sent, setSent] = useState<{ verdict: Verdict; never: boolean } | null>(null);
+
+  const ready = state.kind === "ready" ? state : null;
+  const browserKey = ready?.request.browser.enc_public_key;
+  useEffect(() => {
+    if (!browserKey) return;
+    let alive = true;
+    void findBrowser(browserKey).then((found) => alive && setPinned(found));
+    return () => {
+      alive = false;
+    };
+  }, [browserKey]);
+
+  const scanner = useScanner(async (data) => {
+    if (!ready) return;
+    const card = parseBrowserCard(data); // throws with words the scanner shows
+    const matches =
+      mode === "fill" ? browserMatches(ready.request as FillRequest, card) : card.enc_public_key === ready.request.browser.enc_public_key;
+    if (!matches) return setMismatch(true);
+    setPinned(await pinBrowser(card));
+  });
+
+  async function answer(verdict: Verdict, never = false) {
+    if (!ready) return;
+    const { request, pairing } = ready;
+    const ok = await send(async () => {
+      const identity = await loadIdentity();
+      if (!identity) throw new Error("This phone is no longer paired.");
+      const where = `${request.origin} on ${computerLabel(pairing)}`;
+      const prompt =
+        verdict === "deny"
+          ? `Deny Chrome sign-in to ${where}`
+          : mode === "fill"
+            ? `Fill ${request.origin} in Chrome on ${computerLabel(pairing)}`
+            : `Sign Chrome in to ${where}`;
+      const now = Math.floor(Date.now() / 1000);
+      const signed = await identity.key.unlock(prompt, (k) => {
+        const releaser = { open: k.open, random: Crypto.getRandomBytes };
+        const decision =
+          mode === "fill"
+            ? buildFillDecision(request as FillRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, otp, never)
+            : buildSessionDecision(request as SessionRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, never);
+        return { decision, sig: k.sign(decision) } as Parameters<ReturnType<typeof relayFor>["decide"]>[1];
+      });
+      await relayFor(pairing).decide(request.id, signed);
+    });
+    if (ok) setSent({ verdict, never });
+  }
+
+  if (sent) {
+    if (sent.verdict === "approve") {
+      return mode === "fill" ? (
+        <SentView title="Sent to Chrome" autoClose />
+      ) : (
+        <SentView title="Approved" body="The computer is signing in now. Chrome follows in a moment." autoClose />
+      );
+    }
+    return (
+      <SentView
+        title="Denied"
+        body={
+          sent.never
+            ? "The agent will not be able to ask on this site again. To undo that, on the computer: agent-auth chrome agent"
+            : undefined
+        }
+      />
+    );
+  }
+  if (state.kind === "loading" || (ready && pinned === undefined)) return <Loading />;
+  if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
+  if (state.kind === "gone") return <GoneView why={state.why} />;
+  if (scanner.scanning) {
+    return <ScannerView scanner={scanner} hint="In Chrome: the agent-auth extension's menu, then “Link your phone”." />;
+  }
+
+  const { request } = state;
+  const agent = mode === "fill" ? askedByAgent(request as FillRequest) : request.asked_by === "agent";
+  const wantsCode = mode === "fill" && (request as FillRequest).wants_otp;
+  const needsCode = wantsCode && !isCode(otp);
+
+  return (
+    <ScrollView contentContainerStyle={rs.scroll} keyboardShouldPersistTaps="handled">
+      {agent ? (
+        <Card tone="warn">
+          <Text style={[rs.body, rs.left, rs.bold, { color: theme.warnText }]}>Requested by the agent, not by you.</Text>
+          <Text style={[rs.small, { color: theme.warnText }]}>
+            {mode === "fill"
+              ? "Nobody clicked in Chrome. The agent can read the page it fills, so approve only if you want it signed in here now."
+              : "Nobody clicked in Chrome. Approve only if you want the agent signed in to this site, as this account, now. It will be able to do there whatever you could."}
+          </Text>
+          <Text style={[rs.label, { color: theme.warnText }]}>The agent says (unverified)</Text>
+          <Text style={[rs.body, rs.left, { color: theme.warnText }]} selectable>
+            {request.reason?.trim() ? `“${request.reason.trim()}”` : "It gave no reason."}
+          </Text>
+          {request.tab_title?.trim() ? (
+            <>
+              <Text style={[rs.label, { color: theme.warnText }]}>The page calls itself</Text>
+              <Text style={[rs.small, { color: theme.warnText }]} numberOfLines={2}>
+                {request.tab_title.trim()}
+              </Text>
+            </>
+          ) : null}
+        </Card>
+      ) : null}
+      <Text style={[rs.label, { color: theme.muted }]}>
+        {mode === "session" ? "Sign in your Chrome to" : agent ? "The agent asked Chrome to fill" : "Started from the extension menu in Chrome"}
+      </Text>
+      <Text style={[rs.origin, { color: theme.text }]} selectable>
+        {request.origin}
+      </Text>
+      <Text style={[rs.body, rs.left, { color: theme.text }]}>
+        as <Text style={rs.bold}>{request.account}</Text>
+      </Text>
+      <FromComputer pairing={state.pairing} />
+
+      <Card tone="accent">
+        <Text style={[rs.label, { color: theme.muted }]}>Chrome should be showing</Text>
+        <Text style={[rs.code, { color: theme.text }]}>{request.browser.code}</Text>
+        <Text style={[rs.small, { color: theme.muted }]}>
+          {agent || mode === "session"
+            ? "They are on the agent-auth button in Chrome's toolbar. If it shows different digits, deny."
+            : "If it shows different digits, or you did not just ask, deny. Something else on the computer asked."}
+        </Text>
+      </Card>
+
+      <Card>
+        {mode === "fill" ? (
+          <>
+            <Text style={[rs.body, rs.left, { color: theme.text }]}>
+              Chrome will get {fillWhat(request as FillRequest)} for this site, and fill it into that page only
+              {agent ? ", then submit the form at once." : "."}
+            </Text>
+            <Text style={[rs.small, { color: theme.muted }]}>
+              It is sealed to {pinned ? pinned.name : "the extension"} on its way, so the computer passing it on cannot
+              read it.
+            </Text>
+          </>
+        ) : (
+          <>
+            <Text style={[rs.body, rs.left, { color: theme.text }]}>
+              The computer signs in with {sessionWith(request as SessionRequest)} inside agent-auth&apos;s own browser,
+              then passes the signed-in session to Chrome. No password goes to Chrome.
+            </Text>
+            <Text style={[rs.small, { color: theme.muted }]}>
+              The session is sealed to {pinned ? pinned.name : "the extension"} on its way, and covers this site only.
+            </Text>
+          </>
+        )}
+      </Card>
+
+      {mismatch ? (
+        <Card tone="warn">
+          <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
+            The Chrome you scanned is not the one asking. Nothing was shared. This should not happen by accident: deny
+            this request.
+          </Text>
+        </Card>
+      ) : !pinned ? (
+        <>
+          <Text style={[rs.body, rs.left, { color: theme.text }]}>
+            This Chrome is not linked to this phone yet. Its code is on the extension&apos;s options page, on that
+            computer. Scan it once to link it. If you are not at that computer, deny: linking has to be done in front
+            of it.
+          </Text>
+          <ScanButton scanner={scanner} label="Scan Chrome's code" disabled={busy} />
+        </>
+      ) : null}
+
+      {wantsCode && pinned ? <OtpInput value={otp} onChange={setOtp} /> : null}
+
+      <ErrorText text={error} />
+      <ExpiryLabel secondsLeft={secondsLeft} />
+
+      {pinned && !mismatch ? (
+        <ActionButton
+          color={theme.approve}
+          label={mode === "fill" ? "Fill in Chrome" : "Sign in Chrome"}
+          busy={busy}
+          disabled={busy || needsCode}
+          onPress={() => void answer("approve")}
+        />
+      ) : null}
+      <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer("deny")} />
+      {agent ? (
+        <ActionButton
+          color={theme.deny}
+          outline
+          label="Deny, and never let the agent ask on this site"
+          disabled={busy}
+          onPress={() => void answer("deny", true)}
+        />
+      ) : null}
+    </ScrollView>
+  );
+}

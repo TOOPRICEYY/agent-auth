@@ -74,6 +74,10 @@ struct ManageView: View {
             }
             .padding(12)
         }
+        .onAppear {
+            // Opening Manage used to show empty sections until Refresh was pressed.
+            if control.pairing != nil && control.status == nil && !control.busy { control.refresh() }
+        }
         .onChange(of: control.section) { _ in control.refresh() }
         .onChange(of: control.pairingID) { _ in control.refresh() }
     }
@@ -199,6 +203,17 @@ struct VaultSection: View {
     @State private var username = ""
     @State private var password = ""
     @State private var totp = ""
+    @State private var filter = ""
+
+    /// The accounts whose site or name contains what was typed. All of them when nothing was.
+    private var matching: [JSON] {
+        let wanted = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        if wanted.isEmpty { return control.accounts }
+        return control.accounts.filter { account in
+            (account["origin"]?.stringValue ?? "").lowercased().contains(wanted)
+                || (account["label"]?.stringValue ?? "").lowercased().contains(wanted)
+        }
+    }
 
     var body: some View {
         Card(title: "Add or replace a login") {
@@ -225,8 +240,19 @@ struct VaultSection: View {
         if control.accounts.isEmpty {
             Text("The vault is empty.").foregroundColor(.secondary)
         }
-        ForEach(Array(control.accounts.enumerated()), id: \.offset) { _, account in
-            AccountRow(account: account)
+        if control.accounts.count > 8 {
+            let shownCount = matching.count
+            TextField("Filter \(control.accounts.count) accounts by site or name", text: $filter)
+                .textFieldStyle(.roundedBorder)
+            if !filter.isEmpty {
+                Text(verbatim: "\(shownCount) of \(control.accounts.count)").font(.caption).foregroundColor(.secondary)
+            }
+        }
+        // Lazy: with hundreds of imported logins, building every row at once froze the window.
+        LazyVStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(matching.enumerated()), id: \.offset) { _, account in
+                AccountRow(account: account)
+            }
         }
     }
 }

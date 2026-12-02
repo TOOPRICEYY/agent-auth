@@ -108,7 +108,8 @@ vectors are generated; both languages are tested against them.
 7. Steps 3 to 6 repeat for the next challenge (password, then TOTP). The one
    approval covers the whole login.
 8. **Audit.** The outcome is appended to a hash-chained log, without secrets.
-9. The agent receives `signed_in`, `needs_human`, `denied` or `failed`, and
+9. The agent receives `signed_in`, `needs_human`, `denied`, `no_answer`,
+   `unavailable` or `failed`, and
    carries on with `browse`.
 
 ## Choices, and why

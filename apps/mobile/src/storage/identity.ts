@@ -32,7 +32,8 @@ export async function loadIdentity(): Promise<Identity | null> {
   if (!key) return null;
   // Keys without a record (an interrupted first run): adopt them rather than
   // report "no identity", which would invite generating new ones over them.
-  return (await record()) ? { ...(await record())!, key } : ensureIdentity();
+  const meta = await record();
+  return meta ? { ...meta, key } : ensureIdentity();
 }
 
 /**

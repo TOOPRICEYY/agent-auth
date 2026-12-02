@@ -136,6 +136,28 @@ def pair(
     timeout_s: int = pairing.PAIRING_TTL_S,
     start_only: bool = False,
 ) -> int:
+    try:
+        return _pair(relay_url, relay_token, timeout_s=timeout_s, start_only=start_only)
+    except httpx.HTTPStatusError as e:
+        print(f"Cannot pair: the relay answered {e.response.status_code} to {e.request.method} {e.request.url.path}.")
+        if e.response.status_code in (401, 403):
+            print("Its token was refused. For the relay on this computer:  agent-auth relay status")
+        return 1
+    except httpx.HTTPError as e:
+        # A traceback here was the first thing a new user saw when the relay
+        # was not running yet.
+        print(f"Cannot pair: the relay could not be reached ({type(e).__name__}: {e}).")
+        print("For the relay on this computer, see what is missing:  agent-auth relay status")
+        return 1
+
+
+def _pair(
+    relay_url: str | None = None,
+    relay_token: str | None = None,
+    *,
+    timeout_s: int = pairing.PAIRING_TTL_S,
+    start_only: bool = False,
+) -> int:
     from agent_auth import relay_service
 
     home = ensure_home()
@@ -379,7 +401,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
         return 1
     log.append("vault.keys_transferred", to=new.device_id, via=holder.device_id, items=total)
     if waiting:
-        print(f"{new.name} is now an approver, confirmed by {holder.name}. Restart the daemon to pick it up.")
+        print(f"{new.name} is now an approver, confirmed by {holder.name}.")
     print(f"{new.name} can now unlock {total} more item(s).")
     _sync(home)
     return 0

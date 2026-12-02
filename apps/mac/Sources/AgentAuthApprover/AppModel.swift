@@ -26,6 +26,8 @@ final class AppModel: ObservableObject {
     @Published var identity: Identity?
     @Published var settings = ApproverSettings()
     @Published var pending: [PendingRequest] = []
+    /// The tab the window shows: 0 is Requests. Set when a request arrives, so it is what the window opens on.
+    @Published var tab = 0
     /// Envelopes that failed verification. A number only: their contents are never shown.
     @Published var dropped = 0
     @Published var unreachable = 0
@@ -289,6 +291,12 @@ final class AppModel: ObservableObject {
             }
             guard let items = try? await relay.pending() else {
                 failed += 1
+                // One missed poll is not the request going away: keep what was
+                // on screen for this computer until it expires or is answered,
+                // or a card vanishes under the pointer and comes back.
+                found.append(contentsOf: pending.filter {
+                    $0.pairing == pairing && $0.request.expiresAt > now && !answered.contains($0.id)
+                })
                 continue
             }
             for item in items {

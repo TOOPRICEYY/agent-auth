@@ -228,3 +228,20 @@ def test_removing_a_phone_ends_the_grants_it_gave(devices, audit, phone):
     assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is not None
     devices.remove(phone.device_id)
     assert svc.find_grant(ORIGIN, "work", Method.PASSWORD) is None and svc.standing() == []
+
+
+def test_only_a_real_no_reaches_the_agent_as_denied():
+    """An agent told "denied" stops and says the user refused. A phone that
+    was out of reach, or no phone at all, is a different thing to tell them."""
+    from agent_auth.approvals.service import (
+        ApprovalDenied,
+        ApprovalRejected,
+        ApprovalTimeout,
+        ApprovalUnavailable,
+        outcome_of,
+    )
+
+    assert outcome_of(ApprovalDenied("no")) == "denied"
+    assert outcome_of(ApprovalRejected("bad signature")) == "denied"
+    assert outcome_of(ApprovalTimeout("nobody answered")) == "no_answer"
+    assert outcome_of(ApprovalUnavailable("nobody is paired")) == "unavailable"

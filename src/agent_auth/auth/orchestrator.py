@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_auth.approvals.models import AgentInfo, Grant, Method
-from agent_auth.approvals.service import ApprovalError, ApprovalService
+from agent_auth.approvals.service import ApprovalError, ApprovalService, outcome_of
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus, asks_own_approval
 from agent_auth.auth.detect import detect_settled
@@ -43,7 +43,7 @@ def default_methods() -> list[AuthMethod]:
 
 @dataclass(frozen=True)
 class LoginOutcome:
-    status: str  # "signed_in" | "needs_human" | "denied" | "failed"
+    status: str  # "signed_in" | "needs_human" | "denied" | "no_answer" | "unavailable" | "failed"
     detail: str
     steps: tuple[str, ...] = ()
 
@@ -201,7 +201,7 @@ class Orchestrator:
                 try:
                     ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP, mine)
                 except ApprovalError as e:
-                    return done("denied", str(e))
+                    return done(outcome_of(e), str(e))
                 if ctx.grant not in mine:
                     mine.append(ctx.grant)
                 try:
@@ -214,7 +214,7 @@ class Orchestrator:
             except PermissionError as e:
                 return done("failed", str(e))
             except ApprovalError as e:
-                return done("denied", str(e))
+                return done(outcome_of(e), str(e))
             except NotImplementedError as e:
                 return done("needs_human", str(e))
             steps.append(f"{method.method.value}:{result.status.value}")
