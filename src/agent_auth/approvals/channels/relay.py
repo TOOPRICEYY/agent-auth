@@ -8,6 +8,11 @@ does not hold a paired device key.
 
 from __future__ import annotations
 
+import logging
+import time
+from collections.abc import Callable
+from typing import Any
+
 import httpx
 from pydantic import BaseModel
 
@@ -15,9 +20,13 @@ from agent_auth.approvals.channels.base import MalformedAnswer
 from agent_auth.approvals.models import SignedDecision, SignedRequest
 
 
+log = logging.getLogger("agent_auth.relay")
+
+
 class RelayChannel:
     name = "relay"
     signed = True
+    skips_answers = True  # see base.wait_counted
 
     def __init__(self, base_url: str, mailbox_id: str, broker_token: str, *, client: httpx.AsyncClient | None = None):
         self._mailbox = mailbox_id
@@ -41,26 +50,51 @@ class RelayChannel:
         )
         r.raise_for_status()
 
-    async def wait(self, request_id: str, timeout_s: float, model: type[BaseModel] = SignedDecision):
+    async def wait(
+        self,
+        request_id: str,
+        timeout_s: float,
+        model: type[BaseModel] = SignedDecision,
+        admit: Callable[[Any], bool] | None = None,
+    ):
+        """The first answer, or with `admit` the first one it accepts; None on timeout.
+
+        The relay keeps every answer posted for a request, numbered. Asking for
+        those `after` n tells it the first n were passed over, and it shows the
+        request to the approver apps again.
+        """
         # The relay holds the connection for up to `wait` seconds (long poll).
-        remaining = timeout_s
-        while remaining > 0:
+        deadline = time.monotonic() + timeout_s
+        after = 0
+        while (remaining := deadline - time.monotonic()) > 0:
             hold = min(25.0, remaining)
-            r = await self._http.get(
-                f"/v1/mailboxes/{self._mailbox}/requests/{request_id}/decision",
-                params={"wait": int(hold)},
-            )
+            params = {"wait": max(1, int(hold))}
+            if admit is not None:
+                params["after"] = after
+            r = await self._http.get(f"/v1/mailboxes/{self._mailbox}/requests/{request_id}/decision", params=params)
             if r.status_code == 200:
+                body = r.json()
+                # A relay from before numbered answers sends no index, and
+                # cannot skip one: take what it gives, as before.
+                index = body.get("index") if isinstance(body, dict) else None
+                skippable = admit is not None and isinstance(index, int) and index >= after
                 try:
-                    return model.model_validate(r.json()["envelope"])
+                    answer = model.model_validate(body["envelope"])
                 except (ValueError, KeyError, TypeError) as e:
+                    if skippable:
+                        log.warning("passed over an answer that is not a decision")
+                        after = index + 1
+                        continue
                     # Anything holding the mailbox's device token can post
                     # here. What is not a decision is a refusal with a reason,
                     # not a crash in whoever was waiting.
                     raise MalformedAnswer("what came back from the relay is not a decision") from e
+                if not skippable or admit(answer):
+                    return answer
+                after = index + 1
+                continue
             if r.status_code != 204:
                 r.raise_for_status()
-            remaining -= hold
         return None
 
     async def cancel(self, request_id: str) -> None:

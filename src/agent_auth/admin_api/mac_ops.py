@@ -465,7 +465,11 @@ def devices_grant_keys(broker, args: dict, ctx: Ctx) -> dict:
     device_id = _text(args, "device_id", limit=128)
     via = _text(args, "via", required=False, limit=128)
     devices = _devices(broker)
-    if device_id not in devices or (via and via not in devices):
+    # The device being granted is usually one just paired and still waiting
+    # for an approver to sign for it: confirming it is the point of this op.
+    # The one handing over the keys must already count.
+    new = devices.get(device_id) or getattr(broker.devices, "known", lambda _: None)(device_id)
+    if new is None or getattr(new, "removed", False) or (via and via not in devices):
         raise AdminError("not_found", "no such paired device")
     subprocess.Popen(
         _cli("devices", "--grant", device_id, *(["--via", via] if via else [])),

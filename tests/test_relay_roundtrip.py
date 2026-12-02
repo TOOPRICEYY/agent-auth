@@ -15,7 +15,7 @@ relay_app = pytest.importorskip("agent_auth_relay.app")
 from agent_auth.approvals import signing  # noqa: E402
 from agent_auth.approvals.channels.relay import RelayChannel  # noqa: E402
 from agent_auth.approvals.models import AgentInfo, GrantScope, Method, SignedRequest, Verdict  # noqa: E402
-from agent_auth.approvals.service import ApprovalDenied, ApprovalRejected, ApprovalService  # noqa: E402
+from agent_auth.approvals.service import ApprovalDenied, ApprovalService, ApprovalTimeout  # noqa: E402
 
 
 class RecordingPush:
@@ -107,8 +107,11 @@ async def test_relay_cannot_turn_deny_into_approve(rig, phone):
         envelope["decision"]["verdict"] = "approve"
 
     answer = asyncio.create_task(phone_answers(phone, phone_http, box, broker_pub, Verdict.DENY, mutate=flip))
-    with pytest.raises(ApprovalRejected):
-        await svc.request(**ASK, timeout_s=5)
+    # The flipped answer no longer verifies, so it is passed over like any
+    # answer not signed by an approver that counts: no grant, ever. (A relay
+    # can always drop answers; it still cannot make one.)
+    with pytest.raises(ApprovalTimeout):
+        await svc.request(**ASK, timeout_s=2)
     await answer
 
 
