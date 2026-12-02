@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         model.onNewRequest = { [weak self] in
             NSSound.beep()
+            // On whatever tab the window was left, the request is what it opens on.
+            self?.model.tab = 0
             self?.showWindow()
         }
         model.start()

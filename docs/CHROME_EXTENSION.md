@@ -210,7 +210,10 @@ The points that carry the security:
   at a time, and its digits are chosen by the extension and shown in its
   menu. A request you did not make shows other digits.
 - **Off by default, per site.** `fill_in_browser` must be set for the site.
-- **The agent has no tool for any of this.** No MCP tool starts a fill.
+- **The agent can ask, never answer.** `fill_in_my_browser` and
+  `sign_in_my_browser` let the agent leave a request (on by default; turn it
+  off per site with `agent_fill = false`). The phone still decides, and
+  nothing in Chrome can approve.
 - **The extension asks for little.** No access to any site until you click
   its button (`activeTab`), no content scripts, no network access of its own,
   and no page can send it a message.

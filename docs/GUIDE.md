@@ -167,17 +167,18 @@ The QR code contains a secret. Do not screenshot or share it.
 
 ## Restarting the daemon
 
-The daemon reads its relay configuration once, so restart it after pairing
-and after editing `policy.toml`. There is no stop command yet:
+You should not need to. The daemon notices a new pairing and an edited
+`policy.toml` by itself, and changes made from the phone or Mac app apply at
+once. If it is stuck, stop it:
 
 ```bash
 pkill -f 'agent.auth serve'
 ```
 
-Then either restart the MCP server from your client (in Claude Code, `/mcp`
-and reconnect; it starts the daemon again), or run `agent-auth serve` in a
-terminal to keep it in the foreground and watch its log. `agent-auth status`
-shows whether it is up.
+On a Mac install it comes back by itself (it runs at boot as
+`com.agentauth.broker`). Elsewhere the next agent request starts it, or run
+`agent-auth serve` in a terminal to keep it in the foreground and watch its
+log. `agent-auth status` shows whether it is up.
 
 ## Store logins
 
@@ -402,7 +403,9 @@ What the agent gets back:
 | `signed_in` | Done. The agent continues with `browse` |
 | `needs_human` | Something it cannot or may not automate: CAPTCHA, a federated hop to another origin, an unknown page, nothing stored. Finish in the open window, then the agent calls `complete_sign_in` |
 | `needs_choice` | Several accounts for that site; the agent should ask which |
-| `denied` | You said no, the request expired, or the site is in its 10-minute cooldown after a Deny |
+| `denied` | You said no |
+| `no_answer` | Nobody answered on the phone or Mac in time. Nothing was refused; the agent should ask you whether to try again |
+| `unavailable` | Nobody could be asked: no approver is paired, too many requests are already waiting, or the site is in its 10-minute cooldown after a Deny. The detail says which |
 | `failed` | Origin mismatch, the vault could not be unlocked, or the login did not finish |
 
 If the site allows timed grants and you chose "approve for a while", later
@@ -433,8 +436,8 @@ approvers = ["phone"]      # a Mac approver is never accepted here
 ```
 
 Full reference, including the separate-device rule and `same_machine`:
-[CONFIGURATION.md](CONFIGURATION.md#policytoml). Restart the daemon after
-editing. A misspelt key is an error, not a silently ignored rule.
+[CONFIGURATION.md](CONFIGURATION.md#policytoml). An edit applies at once,
+with no restart. A misspelt key is an error, not a silently ignored rule.
 
 ## Sync the vault between computers
 
@@ -465,7 +468,7 @@ after that is only *recorded* by `agent-auth pair`. It becomes an approver
 when a phone that already is one confirms it:
 
 ```bash
-agent-auth pair --relay http://<relay-host>:8787    # scan with the new device
+agent-auth pair                                     # scan with the new device (the iPhone app needs an https relay)
 agent-auth devices                                  # the new one is listed as NOT AN APPROVER YET
 agent-auth devices --grant <new-device-id>          # choose the confirming phone with --via <id>
 ```

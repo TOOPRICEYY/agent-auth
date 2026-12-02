@@ -15,11 +15,11 @@ struct MainView: View {
             case .broken(let message):
                 BrokenView(message: message)
             case .ready:
-                TabView {
-                    RequestsView().tabItem { Text("Requests") }
-                    ComputersView().tabItem { Text("Computers") }
-                    ThisMacView().tabItem { Text("This Mac") }
-                    ManageView().tabItem { Text("Manage") }
+                TabView(selection: $model.tab) {
+                    RequestsView().tabItem { Text("Requests") }.tag(0)
+                    ComputersView().tabItem { Text("Computers") }.tag(1)
+                    ThisMacView().tabItem { Text("This Mac") }.tag(2)
+                    ManageView().tabItem { Text("Manage") }.tag(3)
                 }
                 .padding(12)
             }
@@ -132,6 +132,13 @@ struct RequestCard: View {
             row("Will use", request.methods.map { plain($0, limit: 20) }.joined(separator: ", "))
             row("Asked by", plain(request.agentClient, limit: 60) + " · session " + plain(request.agentSession, limit: 60))
             row("Computer", plain(item.pairing.brokerID, limit: 60))
+            // Counts down, so a request about to lapse is not approved into nothing.
+            TimelineView(.periodic(from: Date(), by: 1)) { context in
+                let left = max(0, Int(request.expiresAt) - Int(context.date.timeIntervalSince1970))
+                Text(verbatim: left > 0 ? "Expires in \(left / 60):\(left % 60 < 10 ? "0" : "")\(left % 60)" : "Expired")
+                    .font(.callout)
+                    .foregroundColor(left < 20 ? .red : .secondary)
+            }
             if !request.reason.isEmpty {
                 row("Agent says", "“" + plain(request.reason) + "” (not verified)")
             }
@@ -364,6 +371,11 @@ struct ThisMacView: View {
                             .background(Color.white)
                     }
                 }
+                Divider()
+                // A menu bar app has no Dock icon and no menu, so there was no way to quit it.
+                Button("Quit agent-auth") { NSApp.terminate(nil) }
+                Text("While it is not running, this Mac cannot approve anything. Your phone still can.")
+                    .font(.caption).foregroundColor(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
