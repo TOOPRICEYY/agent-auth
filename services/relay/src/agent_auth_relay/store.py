@@ -35,13 +35,33 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+MAX_DECISIONS = 8  # answers kept for one request; see PendingRequest
+
+
 @dataclass
 class PendingRequest:
+    """One request and the answers posted to it.
+
+    Every holder of the device token may answer, and the relay cannot tell an
+    approver that counts from a device nobody has confirmed: only the broker
+    can. So answers are kept in order, and the broker reads past the ones it
+    will not accept. `passed` is how many it has read past; while an answer it
+    has not seen is waiting, the request is not shown to the apps.
+    """
+
     id: str
     expires_at: int
     envelope: dict
-    decision: dict | None = None
-    decided: asyncio.Event = field(default_factory=asyncio.Event)
+    decisions: list[dict] = field(default_factory=list)
+    passed: int = 0
+    decided: asyncio.Event = field(default_factory=asyncio.Event)  # replaced after each answer
+
+    @property
+    def decision(self) -> dict | None:
+        return self.decisions[0] if self.decisions else None
+
+    def unseen(self) -> bool:
+        return len(self.decisions) > self.passed
 
 
 @dataclass
@@ -71,6 +91,8 @@ class Mailbox:
     requests: dict[str, PendingRequest] = field(default_factory=dict)
     pairing: dict | None = None
     paired: asyncio.Event = field(default_factory=asyncio.Event)
+    pairing_at: float = 0.0  # when the device posted it
+    pairing_handed: float = 0.0  # when a broker was last given it; 0 for never
     streams: dict[str, Stream] = field(default_factory=dict)
 
     def role(self, token: str) -> str | None:
@@ -98,7 +120,7 @@ class Mailbox:
     def pending(self) -> list[PendingRequest]:
         self.sweep()
         now = time.time()
-        return [r for r in self.requests.values() if r.decision is None and r.expires_at > now]
+        return [r for r in self.requests.values() if not r.unseen() and r.expires_at > now]
 
 
 class Store:

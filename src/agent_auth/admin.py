@@ -70,10 +70,11 @@ def _carry_on_alone() -> None:
 def _only_listener(home) -> None:
     """Make this process the one pairing in progress, ending an earlier one.
 
-    A relay hands a device's answer to whoever asks first, once. An earlier
-    `pair` still waiting (one started from the Mac app and abandoned, say)
-    would take the answer meant for this one, fail its proof against the old
-    secret, and the device would believe it had paired when it had not.
+    A relay hands a device's answer to whoever asks. An earlier `pair` still
+    waiting (one started from the Mac app and abandoned, say) would take the
+    answer meant for this one and fail its proof against the old secret. The
+    relay offers it again a few seconds later, so this one would still get it,
+    but there is no reason to leave the earlier one running.
     """
     import os
     import signal
@@ -205,12 +206,15 @@ def pair(
         _only_listener(home)
         deadline = time.time() + timeout_s
         auth = {"Authorization": f"Bearer {config['broker_token']}"}
+        turned_down: set[str] = set()  # the relay offers an answer more than once; say no once
         while time.time() < deadline:
             r = http.get(f"{mine}/v1/mailboxes/{config['mailbox_id']}/pairing", params={"wait": 25}, headers=auth)
             if r.status_code == 204:
                 continue
             r.raise_for_status()
             msg = r.json()
+            if msg.get("proof") in turned_down:
+                continue
             ok = pairing.verify_proof(
                 offer.secret,
                 device_id=msg["device_id"],
@@ -224,6 +228,7 @@ def pair(
             if ok and msg.get("kind", "phone") not in KINDS:
                 ok = False
             if not ok:
+                turned_down.add(msg.get("proof"))
                 print("Rejected a pairing attempt that did not come from the device that scanned this code.")
                 continue
             try:
@@ -330,7 +335,9 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
 
     broker_id, key = state.load_identity(home)
     log = AuditLog(home / "audit.jsonl")
-    channel = RelayChannel(relay["base_url"], relay["mailbox_id"], relay["broker_token"])
+    # The broker's own way to the relay: loopback when the relay runs here, so
+    # the hand-over does not depend on the tailnet name resolving.
+    channel = RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"])
 
     async def run() -> int:
         total = 0
