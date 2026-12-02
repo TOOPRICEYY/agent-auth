@@ -266,3 +266,52 @@ def test_vault_import_asks_for_a_protected_exports_password(rig):
     assert refused(app.write(api, "vault.import", {}, {"file": doc, "export_password": b"wrong"})) == "bad_export"
     out = ok(app.write(api, "vault.import", {}, {"file": doc, "export_password": b"export pw"}))
     assert [s["origin"] for s in out["preview"]["sites"]] == ["https://github.com"]
+
+
+def test_vault_list_can_be_searched_paged_and_brief(rig):
+    """A phone asks through a relay that caps an answer's size; hundreds of accounts must still be reachable."""
+    broker, api, app, home = rig
+    for site in ("alpha.example", "beta.example", "gamma.example"):
+        ok(app.write(api, "vault.put", {"origin": site, "label": "me"}, {"login": LOGIN}))
+
+    everything = ok(app.ask(api, "vault.list"))
+    assert everything["total"] == 3 and "items" in everything["accounts"][0]
+
+    page = ok(app.ask(api, "vault.list", {"brief": True, "limit": 2, "offset": 1}))
+    assert [a["origin"] for a in page["accounts"]] == ["https://beta.example", "https://gamma.example"]
+    assert page["total"] == 3 and all("items" not in a for a in page["accounts"])
+
+    found = ok(app.ask(api, "vault.list", {"query": "GAMMA"}))
+    assert found["total"] == 1 and found["accounts"][0]["origin"] == "https://gamma.example"
+
+    for bad in ({"limit": 0}, {"limit": "2"}, {"limit": True}, {"limit": 5, "offset": -1}):
+        assert refused(app.ask(api, "vault.list", bad)) == "bad_args"
+
+
+def test_policy_get_can_leave_out_sites_without_rules_and_one_site_can_be_asked_for(rig):
+    broker, api, app, home = rig
+    ok(app.write(api, "vault.put", {"origin": "plain.example", "label": "me"}, {"login": LOGIN}))
+    ok(app.write(api, "policy.set_site", {"origin": "https://bank.example", "set": {"approval": "grant"}}))
+
+    assert {s["origin"] for s in ok(app.ask(api, "policy.get"))["sites"]} == {"https://bank.example", "https://plain.example"}
+    assert [s["origin"] for s in ok(app.ask(api, "policy.get", {"custom_only": True}))["sites"]] == ["https://bank.example"]
+
+    plain = ok(app.ask(api, "policy.site", {"origin": "plain.example"}))
+    assert plain["custom"] is False and plain["written"] == {} and plain["accounts"] == ["me"]
+    bank = ok(app.ask(api, "policy.site", {"origin": "https://bank.example"}))
+    assert bank["custom"] is True and bank["written"] == {"approval": "grant"} and bank["effective"]["approval"] == "grant"
+
+
+def test_chrome_status_says_whether_the_native_host_is_set_up(rig, tmp_path, monkeypatch):
+    broker, api, app, home = rig
+    from agent_auth import native_host
+
+    monkeypatch.setattr(native_host, "HOME", tmp_path)
+    monkeypatch.setattr(native_host, "manifest_dir", lambda browser, home=None: tmp_path / "hosts" / browser)
+    assert ok(app.ask(api, "chrome.status"))["available"] is False
+
+    (tmp_path / "chrome.json").write_text(json.dumps({"extension_ids": ["a" * 32]}))
+    (tmp_path / "hosts" / "chrome").mkdir(parents=True)
+    (tmp_path / "hosts" / "chrome" / f"{native_host.HOST_NAME}.json").write_text("{}")
+    status = ok(app.ask(api, "chrome.status"))
+    assert status["available"] is True and status["browsers"] == "chrome" and status["extensions_allowed"] == 1

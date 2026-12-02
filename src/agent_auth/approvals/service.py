@@ -62,6 +62,20 @@ class ApprovalUnavailable(ApprovalError):
     pass
 
 
+def outcome_of(error: ApprovalError) -> str:
+    """The status an agent is given for a request that did not end in approval.
+
+    Only a real "no" is `denied`. An agent told "denied" stops and tells the
+    user they refused, which is wrong, and confusing, when the phone was simply
+    out of reach or nobody is paired yet.
+    """
+    if isinstance(error, ApprovalTimeout):
+        return "no_answer"
+    if isinstance(error, ApprovalUnavailable):
+        return "unavailable"
+    return "denied"
+
+
 class ApprovalService:
     def __init__(
         self,

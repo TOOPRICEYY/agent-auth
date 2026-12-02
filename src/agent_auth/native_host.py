@@ -136,7 +136,9 @@ def main(argv: list[str]) -> int:
 
     try:
         ensure_daemon()
-    except Exception:
+    except (Exception, SystemExit):
+        # ensure_daemon gives up with SystemExit, which would end this host
+        # without a word and leave the extension saying only "not connected".
         pass  # the first request reports it
     with httpx.Client(base_url=BASE, timeout=30.0, headers=browser_headers(), trust_env=False) as http:
         while True:

@@ -552,11 +552,30 @@ def devices_grant_keys(broker, args: dict, ctx: Ctx) -> dict:
 
 @op("chrome.status", Scope.READ, summary="The Chrome companion extension: linked browsers and the native host")
 def chrome_status(broker, args: dict, ctx: Ctx) -> dict:
+    """What can be known from the broker's side: whether the native host is
+    set up, and for which browsers. Whether the extension is loaded in Chrome
+    is Chrome's to know."""
+    from agent_auth import native_host
+
     try:
-        from agent_auth import chrome  # present once the Chrome extension support is installed
-    except ImportError:
-        return {"available": False, "detail": "This broker has no Chrome extension support yet; update agent-auth."}
-    status = getattr(chrome, "admin_status", None)
-    if status is None:
-        return {"available": True, "detail": "This version does not report linked browsers."}
-    return {"available": True, **status(_home(broker, ctx))}
+        ids = json.loads(native_host.config_path().read_text()).get("extension_ids", [])
+    except (OSError, ValueError):
+        ids = []
+    browsers = []
+    for name in native_host.BROWSERS:
+        try:
+            if (native_host.manifest_dir(name) / f"{native_host.HOST_NAME}.json").exists():
+                browsers.append(name)
+        except OSError:
+            continue
+    if not ids and not browsers:
+        return {
+            "available": False,
+            "detail": "Not set up on this computer yet. Run: agent-auth chrome install",
+        }
+    return {
+        "available": True,
+        "native_host": "installed" if browsers else "no browser has the native host; run: agent-auth chrome install",
+        "browsers": ", ".join(browsers) or "none",
+        "extensions_allowed": len(ids),
+    }
