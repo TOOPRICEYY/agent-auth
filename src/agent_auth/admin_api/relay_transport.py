@@ -56,6 +56,9 @@ async def serve(api: AdminAPI, base_url: str, mailbox_id: str, broker_token: str
         except (httpx.HTTPError, ValueError) as e:
             log.warning("admin channel: %s", type(e).__name__)
             await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60.0)
+            # Short: the phone gives a call 40 s, and the relay is usually on this
+            # same computer. A minute's backoff made the first call after an
+            # outage fail although everything was back.
+            backoff = min(backoff * 2, 5.0)
         if once:
             return
