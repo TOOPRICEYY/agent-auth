@@ -46,6 +46,7 @@ from agent_auth.approvals.models import (
     FillDecision,
     FillRequest,
     Method,
+    SealedCode,
     SignedFillDecision,
     SignedFillRequest,
     Verdict,
@@ -130,6 +131,7 @@ def build_request(
     link: str | None = None,
     code_origins: list[str] | None = None,
     follows: bool = False,
+    codes: list[SealedCode] | None = None,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -151,6 +153,7 @@ def build_request(
         link=link,
         code_origins=code_origins or None,
         follows=follows or None,
+        codes=(codes or None) if Method.OTP in methods else None,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -272,6 +275,7 @@ class BrowserFills:
         link: str | None = None,
         code_origins: list[str] | None = None,
         follows: bool = False,
+        codes: list[SealedCode] | None = None,
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -308,6 +312,7 @@ class BrowserFills:
             link=link,
             code_origins=code_origins,
             follows=follows,
+            codes=codes,
         )
         request = signed.request
         self._audit.append(

@@ -585,7 +585,7 @@ def vault_list() -> int:
     if not rows:
         print("The vault is empty. Add a login with `agent-auth vault add <url>`.")
     for a in rows:
-        kinds = [k for k, have in (("password", a.has_password), ("totp", a.has_totp), ("passkey", a.passkey_rp_ids)) if have]
+        kinds = [k for k, have in (("password", a.has_password), ("totp", a.has_totp), ("totp (seed on the phone)", a.has_phone_code), ("passkey", a.passkey_rp_ids)) if have]
         print(f"{a.origin}\t{a.label}\t{', '.join(kinds)}")
     return 0
 

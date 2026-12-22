@@ -32,6 +32,7 @@ from agent_auth.approvals.models import (
     Verdict,
     WebAuthnRequest,
     WrappedKey,
+    SealedCode,
 )
 from agent_auth.audit.log import AuditLog
 
@@ -212,6 +213,7 @@ class ApprovalService:
         max_ttl_s: int = 0,
         wants_otp: bool = False,
         keys: list[WrappedKey] | None = None,
+        codes: list[SealedCode] | None = None,
         reply_private: ec.EllipticCurvePrivateKey | None = None,
         webauthn: WebAuthnRequest | None = None,
     ) -> SignedRequest:
@@ -240,6 +242,7 @@ class ApprovalService:
             reply_key=signing.public_key_b64u(reply_private),
             keys=keys or [],
             webauthn=webauthn,
+            codes=(codes or None) if wants_otp else None,
         )
         self._reply_keys[request.id] = reply_private
         return SignedRequest(request=request, sig=signing.sign(self._key, request.model_dump(mode="json")))

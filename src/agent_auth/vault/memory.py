@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from agent_auth.approvals.models import Method, WrappedKey
+from agent_auth.approvals.models import Method, SealedCode, WrappedKey
 from agent_auth.vault.base import Account, EnclavePasskey, PasskeyCredential, PasswordLogin, TotpSeed, Unlocked
 
 
@@ -42,6 +42,9 @@ class MemoryVault:
                 )
             )
         return out
+
+    def phone_codes(self, origin: str, label: str) -> list[SealedCode]:
+        return []
 
     def key_requests(self, origin: str, label: str, methods: list[Method]) -> list[WrappedKey]:
         return []

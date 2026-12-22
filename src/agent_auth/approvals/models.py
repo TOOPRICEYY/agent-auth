@@ -47,6 +47,20 @@ class WrappedKey(BaseModel):
     ct: str
 
 
+class SealedCode(BaseModel):
+    """An authenticator seed only this phone can open. It answers with the current code, in `otp`, and never with the key.
+
+    An app from before this existed ignores it and shows its field for typing a code.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    item: str
+    device_id: str
+    epk: str = Field(description="With ct: the seed's key, sealed to the phone under sealed.code_key_info.")
+    ct: str
+    data: str = Field(description="base64url nonce || ciphertext of the seed, as the vault stores it.")
+
+
 class ReleasedKey(BaseModel):
     """The same key on its way back, re-sealed by the phone to the request's reply key."""
 
@@ -104,11 +118,12 @@ class WebAuthnResult(BaseModel):
     public_key: str = Field(default="", description="create: the new key, uncompressed P-256 point, base64url.")
 
 
-def _omit_absent_webauthn(data: dict) -> dict:
+def _omit_absent(data: dict) -> dict:
     # Absent, not null, when unused: older approver apps sign and hash the
-    # messages without this field, and those bytes must not change.
-    if data.get("webauthn") is None:
-        data.pop("webauthn", None)
+    # messages without these fields, and those bytes must not change.
+    for name in ("webauthn", "codes"):
+        if data.get(name) is None:
+            data.pop(name, None)
     return data
 
 
@@ -137,10 +152,13 @@ class ApprovalRequest(BaseModel):
     webauthn: WebAuthnRequest | None = Field(
         default=None, description="Enclave mode only: a passkey ceremony the approver performs. Absent otherwise."
     )
+    codes: list[SealedCode] | None = Field(
+        default=None, description="With wants_otp: seeds the phone can compute the code from itself. Absent when there are none."
+    )
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
-        return _omit_absent_webauthn(handler(self))
+        return _omit_absent(handler(self))
 
 
 class SignedRequest(BaseModel):
@@ -173,7 +191,7 @@ class Decision(BaseModel):
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
-        return _omit_absent_webauthn(handler(self))
+        return _omit_absent(handler(self))
 
 
 class SignedDecision(BaseModel):
@@ -209,6 +227,12 @@ class TransferItem(BaseModel):
     account: str
     epk: str
     ct: str
+    # Absent for every other item, so that those requests keep their bytes.
+    code: bool | None = Field(default=None, description="true: a seed that stays on phones; sealed under sealed.code_key_info.")
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        return {k: v for k, v in handler(self).items() if v is not None}
 
 
 class TransferRequest(BaseModel):
@@ -321,7 +345,7 @@ class FillRequest(BaseModel):
     )
     reason: str = Field(default="", max_length=200, description="The agent's own words. Unverified.")
     tab_title: str = Field(default="", max_length=120, description="The tab's title as Chrome reports it. Set by the page.")
-    # The next four are absent from the message when unused, so that the bytes of every other request stay as
+    # The next five are absent from the message when unused, so that the bytes of every other request stay as
     # they always were.
     login_origin: str | None = Field(
         default=None, description="Where the login is stored, when that is not `origin`. The vault keys are bound to it."
@@ -335,13 +359,16 @@ class FillRequest(BaseModel):
         default=None, description="Linked addresses where the authenticator code of this approval may be filled as well."
     )
     follows: bool | None = Field(default=None, description="true: the next step of a sign-in whose password was just approved.")
+    codes: list[SealedCode] | None = Field(
+        default=None, description="With wants_otp: seeds the phone can compute the code from itself. Bound to the login's address."
+    )
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
 
 
-_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows"})
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "codes"})
 
 
 class SignedFillRequest(BaseModel):

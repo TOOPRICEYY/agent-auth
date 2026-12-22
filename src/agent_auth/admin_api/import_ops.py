@@ -15,6 +15,10 @@ to devices whose signatures lead back to its own key
 (apps/mobile/src/import/approvers.ts). A lying broker could otherwise name a
 key of its own and read the whole import.
 
+An authenticator seed can also come as a `phone_totp`: sealed under a context
+of its own, to phones only, so that its key is never sent back to a computer
+(sealed.code_key_info). The phone computes the codes.
+
 What the broker cannot check is the plaintext inside the items. An item that
 turns out not to open, or to hold nonsense, fails at the login that uses it.
 """
@@ -31,12 +35,12 @@ from agent_auth.admin_api.core import AdminError, Ctx, Scope, op
 from agent_auth.admin_api.mac_ops import _flag, _sync, _text
 from agent_auth.auth.passkey import rp_id_matches
 from agent_auth.policy.engine import is_secure_origin, origin_of
-from agent_auth.vault.local import InvalidVault, validate
+from agent_auth.vault.local import PHONE_CODE, InvalidVault, validate
 
 MAX_ORIGINS = 500  # per vault.import_targets call
 MAX_BATCH = 500  # items per vault.import_sealed call; the relay's envelope limit is reached first
 MAX_LABEL = 200
-KINDS = ("password", "totp", "passkey")
+KINDS = ("password", "totp", PHONE_CODE, "passkey")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -90,7 +94,7 @@ def vault_import_targets(broker, args: dict, ctx: Ctx) -> dict:
     }
 
 
-def _check(eligible: Callable[[str], set[str]], item: dict) -> None:
+def _check(eligible: Callable[[str], set[str]], phones: set[str], item: dict) -> None:
     """Beyond the shape `validate` covers: what a well-meaning phone could still get wrong."""
     origin = _canonical_origin(item["origin"])
     label = item["label"]
@@ -116,6 +120,8 @@ def _check(eligible: Callable[[str], set[str]], item: dict) -> None:
     if not set(item["keys"]) <= eligible(origin):
         # Approvers or policy changed between the phone asking and sending.
         raise AdminError("approvers_changed", f"the approvers {origin} accepts have changed; start the import again")
+    if item["kind"] == PHONE_CODE and not set(item["keys"]) <= phones:
+        raise AdminError("bad_args", "a code that stays on the phone can be sealed to phones only")
 
 
 @op("vault.import_sealed", Scope.WRITE, summary="Store logins the phone has already encrypted")
@@ -134,8 +140,9 @@ def vault_import_sealed(broker, args: dict, ctx: Ctx) -> dict:
     # Read once: every look at the device list re-checks each approver's signature.
     approvers = broker.devices.list()
     eligible = cache(lambda origin: {d.device_id for d in approvers if broker.policy.may_approve(d, origin)})
+    phones = {d.device_id for d in approvers if d.kind == "phone"}
     for item in items.values():
-        _check(eligible, item)
+        _check(eligible, phones, item)
         item["created"] = now  # this computer's clock orders the vault, not the phone's
     try:
         counts, stored = broker.vault.add_sealed(items, replace=replace)

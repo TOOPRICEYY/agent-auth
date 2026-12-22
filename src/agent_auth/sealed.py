@@ -94,6 +94,16 @@ def vault_key_info(origin: str, account: str, item: str) -> bytes:
     return canonical_bytes({"purpose": "agent-auth/vault-key/v1", "origin": origin, "account": account, "item": item})
 
 
+def code_key_info(origin: str, account: str, item: str) -> bytes:
+    """Context for the key of an authenticator seed that stays on the phone.
+
+    Its own purpose, so that no request can pass such a key off as an ordinary
+    one: the phone opens a login's keys under `vault_key_info` and sends them
+    back, and under that context this box does not open.
+    """
+    return canonical_bytes({"purpose": "agent-auth/phone-code-key/v1", "origin": origin, "account": account, "item": item})
+
+
 def reply_key_info(request_id: str, item: str) -> bytes:
     """Context for that key coming back, sealed to the broker's one-time key."""
     return canonical_bytes({"purpose": "agent-auth/reply-key/v1", "request_id": request_id, "item": item})

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from agent_auth.approvals.models import Method, WrappedKey
+from agent_auth.approvals.models import Method, SealedCode, WrappedKey
 
 
 class Secret:
@@ -44,6 +44,12 @@ class Account:
     has_password: bool = False
     has_totp: bool = False
     passkey_rp_ids: tuple[str, ...] = ()
+    has_phone_code: bool = False  # an authenticator seed only a phone can open: it answers with a code, never the seed
+
+    @property
+    def has_code(self) -> bool:
+        """An authenticator code can be had for this login, whoever computes it."""
+        return self.has_totp or self.has_phone_code
 
 
 @dataclass(frozen=True)
@@ -113,6 +119,10 @@ class Vault(Protocol):
     """
 
     def accounts(self, origin: str | None = None) -> list[Account]: ...
+
+    def phone_codes(self, origin: str, label: str) -> list[SealedCode]:
+        """Seeds only a phone can open, for a request that asks it for a code."""
+        ...
 
     def key_requests(self, origin: str, label: str, methods: list[Method]) -> list[WrappedKey]:
         """The sealed keys a phone must open before these methods can be used."""

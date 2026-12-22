@@ -11,7 +11,9 @@ Order of checks for every step, and the reason for the order:
   5. audit       every outcome is written down, without secrets.
 
 One approval covers the whole login (password, then TOTP), because asking twice
-in ten seconds trains people to tap Approve without reading.
+in ten seconds trains people to tap Approve without reading. The exception is
+a code computed on the phone (auth/totp.py, PhoneCodeMethod): it is asked for
+when the site wants it, which is what keeps its seed off this computer.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from agent_auth.auth.otp import OtpMethod
 from agent_auth.auth.passkey import PasskeyMethod
 from agent_auth.auth.password import PasswordMethod
 from agent_auth.auth.push_2fa import Push2faMethod
-from agent_auth.auth.totp import TotpMethod
+from agent_auth.auth.totp import PhoneCodeMethod, TotpMethod
 from agent_auth.policy.engine import PolicyEngine, origin_of
 from agent_auth.vault.base import Account, Vault, VaultLocked
 
@@ -52,7 +54,7 @@ def _browser_trouble(e: PlaywrightError) -> str:
 
 
 def default_methods() -> list[AuthMethod]:
-    return [PasskeyMethod(), PasswordMethod(), TotpMethod(), OtpMethod(), Push2faMethod(), HumanMethod()]
+    return [PasskeyMethod(), PasswordMethod(), TotpMethod(), PhoneCodeMethod(), OtpMethod(), Push2faMethod(), HumanMethod()]
 
 
 @dataclass(frozen=True)

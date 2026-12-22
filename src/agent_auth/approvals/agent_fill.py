@@ -68,6 +68,7 @@ class Wish:
     gone: asyncio.Event = field(default_factory=asyncio.Event)  # the browser that took it on is no longer there
     browser: str = ""  # the one Chrome it is for, by name; "" only while no Chrome has said its name
     login_origin: str = ""  # where the login is stored, when that is not `origin`
+    texted: bool = False  # the agent says the site sent the code out, so it is not the authenticator's
     follows: bool = False  # this is its second question: the code, after the password was approved
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     taken_by: str = ""  # the name of the Chrome that took it
@@ -237,7 +238,7 @@ class AgentFills:
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
         ttl_s: float = WISH_TTL_S, button: str = "", browser: str | None = None,
-        login_origin: str = "",
+        login_origin: str = "", texted: bool = False,
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now = self._clock()
@@ -249,7 +250,7 @@ class AgentFills:
             raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
-        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80], login_origin=login_origin)
+        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80], login_origin=login_origin, texted=texted)
         wish.browser, wish.named = self._for(browser), bool(browser)
         self._wish = wish
         self._arrived.set()
