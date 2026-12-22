@@ -28,8 +28,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 import weakref
 from datetime import datetime, timezone
@@ -157,6 +159,21 @@ def _forget(name: str, ctx: BrowserContext) -> None:
         headed.discard(name)
 
 
+_download: subprocess.Popen | None = None
+_download_lock = threading.Lock()
+_stopping = False
+
+
+def _stop_download() -> None:
+    """End a download under way: it runs for minutes, in a thread that the process would wait for before it exits."""
+    global _stopping
+    with _download_lock:
+        _stopping = True
+        if (running := _download) is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(running.pid, signal.SIGTERM)
+
+
 def _ensure_chromium() -> None:
     """Download Playwright's Chromium unless the one this version of Playwright wants is here.
 
@@ -170,10 +187,18 @@ def _ensure_chromium() -> None:
     want = version("playwright")
     if marker.exists() and marker.read_text().strip() == want:
         return
-    subprocess.run(
-        [sys.executable, "-m", "playwright", "install", "chromium"],
-        check=True,
-    )
+    global _download
+    command = [sys.executable, "-m", "playwright", "install", "chromium"]
+    with _download_lock:
+        if _stopping:
+            raise RuntimeError("the daemon is stopping")
+        # A group of its own, so that stopping it reaches the programs it starts.
+        running = _download = subprocess.Popen(command, start_new_session=True)
+    try:
+        if code := running.wait():
+            raise subprocess.CalledProcessError(code, command)
+    finally:
+        _download = None
     marker.write_text(want + "\n")
 
 
@@ -546,7 +571,8 @@ async def admin_call(request: Request):
 
 @app.on_event("startup")
 async def _startup():
-    global pw
+    global pw, _stopping
+    _stopping = False
     ensure_home()
     harden_process()
     pw = await async_playwright().start()
@@ -643,6 +669,7 @@ async def _follow_admin_relay() -> None:
 @app.on_event("shutdown")
 async def _shutdown():
     global system_ctx, cdp_browser
+    _stop_download()
     for task in handoffs.values():
         task.cancel()
     if ISOLATED:

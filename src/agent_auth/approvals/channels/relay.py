@@ -75,22 +75,31 @@ class RelayChannel:
         }
         deadline = time.monotonic() + DELIVER_FOR_S
         pause = RETRY_FIRST_S
-        while not await self._post(body):
-            if time.monotonic() + pause >= deadline:
-                raise ChannelUnavailable(UNREACHABLE)
-            await asyncio.sleep(pause)
-            pause = min(pause * 2, RETRY_MAX_S)
+        may_have_rung = False
+        try:
+            while (sent := await self._post(body)) is not True:
+                may_have_rung = may_have_rung or sent is None
+                if time.monotonic() + pause >= deadline:
+                    raise ChannelUnavailable(UNREACHABLE)
+                await asyncio.sleep(pause)
+                pause = min(pause * 2, RETRY_MAX_S)
+        except ChannelUnavailable as e:
+            e.may_have_rung = may_have_rung  # by an earlier try, whatever the last one said
+            raise
         self._posted[body["id"]] = body
 
-    async def _post(self, body: dict) -> bool:
-        """One try. False if it is worth another; raises if the relay said no."""
+    async def _post(self, body: dict) -> bool | None:
+        """One try. True if the relay has it; raises if the relay said no.
+
+        Otherwise it is worth another: False if it never got there, None if it may have.
+        """
         try:
             r = await self._http.post(f"/v1/mailboxes/{self._mailbox}/requests", json=body)
         except httpx.TransportError as e:
             log.warning("relay: %s while sending a request", type(e).__name__)
-            return False
-        if r.status_code >= 500:  # an HTTPS front whose relay is down answers 502
-            return False
+            return False if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) else None
+        if r.status_code >= 500:  # an HTTPS front whose relay is down, or was lost before it answered
+            return None
         _refused(r)
         return True
 
@@ -136,7 +145,7 @@ class RelayChannel:
                 log.warning("relay: it lost a waiting request; sending it again")
                 after = 0
                 try:
-                    reached = await self._post(self._posted[request_id])
+                    reached = await self._post(self._posted[request_id]) is True
                 except ChannelUnavailable:
                     if self._posted[request_id]["expires_at"] <= time.time():
                         return None  # it ran out meanwhile, which is a timeout and not a fault
