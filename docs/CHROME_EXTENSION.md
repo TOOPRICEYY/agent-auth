@@ -127,8 +127,18 @@ What happens when it asks:
    moved on, it asks for a code, or it still asks (`not_accepted`). Never a
    value.
 
-With several Chromes linked (yours and the agent's own, say), the request goes
-to each in turn until one has a tab on the site and leave to use it.
+### More than one Chrome
+
+Each linked Chrome has a name, such as `Chrome Ab3d`, shown and changed on the
+extension's options page. A request is for one of them. With several linked in
+the last week the agent has to say which (`browser="Agent's Chrome"`; the start
+of the name will do); if it does not, it is told the names and nothing happens.
+To settle it once, set `AGENT_AUTH_BROWSER` to that name in the environment of
+the agent's `agent-auth mcp`. The answer to the agent names the Chrome that was
+signed in or filled.
+
+The broker also checks that the key a login is sealed to belongs to the Chrome
+the request is for.
 
 If Chrome closes or restarts before that, the request is taken off the phone,
 a sign-in under way in the broker's own browser is stopped, and the agent is

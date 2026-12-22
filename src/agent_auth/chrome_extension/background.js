@@ -959,10 +959,12 @@ async function listen() {
     return; // not installed yet; the alarm tries again
   }
   agentPort = port;
-  const askNext = () => {
+  const askNext = async () => {
+    // Its name, so that a request meant for another linked Chrome does not come here.
+    const name = await ensureKeys().then((keys) => keys.name, () => "");
     if (agentPort !== port) return;
     try {
-      port.postMessage({ type: "agent_next" });
+      port.postMessage({ type: "agent_next", name });
     } catch {
       if (agentPort === port) agentPort = null;
     }

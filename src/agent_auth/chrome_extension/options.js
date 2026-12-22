@@ -1,4 +1,4 @@
-import { createKeys, ensureKeys } from "./keys.js";
+import { createKeys, ensureKeys, renameKeys } from "./keys.js";
 import { b64uEncode, browserCardUri } from "./lib.js";
 import { encode } from "./vendor/uqr.js";
 
@@ -14,10 +14,16 @@ function draw(keys) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "#000000";
   data.forEach((row, y) => row.forEach((dark, x) => dark && ctx.fillRect(x * cell, y * cell, cell, cell)));
-  document.getElementById("name").textContent = `Your phone will call this browser “${keys.name}”.`;
+  document.getElementById("name").textContent = `Your phone and the agent call this browser “${keys.name}”.`;
 }
 
 draw(await ensureKeys());
+
+document.getElementById("rename").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  draw(await renameKeys(document.getElementById("new-name").value));
+  document.getElementById("rename-note").textContent = "Renamed. Scan the code again for your phone to show the new name.";
+});
 
 const reset = document.getElementById("reset");
 let armed = false;

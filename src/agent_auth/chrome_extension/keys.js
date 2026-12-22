@@ -60,6 +60,14 @@ export async function ensureKeys() {
   return (await loadKeys()) ?? createKeys();
 }
 
+/** Call this browser something else. The end of the name comes from its key and stays. */
+export async function renameKeys(name) {
+  const row = await run("readonly", (store) => store.get(ID));
+  const said = name.replace(/\s+/g, " ").trim().slice(0, 40) || "Chrome";
+  await run("readwrite", (store) => store.put({ ...row, name: `${said} ${b64uEncode(row.publicPoint.slice(1, 4))}` }, ID));
+  return loadKeys();
+}
+
 /** New keys. Any phone that scanned the old code no longer recognises this browser. */
 export async function createKeys(name = "Chrome") {
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);

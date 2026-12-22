@@ -166,6 +166,7 @@ class Rig:
         manifest["permissions"] = [*manifest["permissions"], "cookies"]  # granted on the options page in real use
         (ext / "manifest.json").write_text(json.dumps(manifest))
         profile = tmp / "profile"
+        self.tmp = tmp
         launcher = tmp / "native-host"
         launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' -m agent_auth native-host \"$@\"\n")
         launcher.chmod(0o755)
@@ -232,6 +233,9 @@ class Rig:
         return job
 
     # -- the phone
+
+    def pending_ids(self) -> list[str]:
+        return [w["envelope"]["request"]["id"] for w in self.relay.get(f"/v1/mailboxes/{self.mailbox}/requests").json()["requests"]]
 
     def pending(self) -> list[SignedFillRequest]:
         waiting = self.relay.get(f"/v1/mailboxes/{self.mailbox}/requests").json()["requests"]

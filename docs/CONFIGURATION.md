@@ -128,6 +128,7 @@ Broker (the `agent-auth` command, the MCP server and the daemon):
 | `AGENT_AUTH_HOME` | `~/.agent-auth` | Where all state lives. Ignored by the broker's own account in separate-user mode, which always uses its own home |
 | `AGENT_AUTH_PORT` | `19876` | Daemon port on `127.0.0.1` |
 | `AGENT_AUTH_CHANNEL` | try `chrome`, then `msedge`, then bundled Chromium | Browser for session profiles: `chrome`, `msedge`, `chromium` (Playwright's own). In separate-user mode an installed browser is used only if root alone can change it |
+| `AGENT_AUTH_BROWSER` | unset | For `agent-auth mcp`: the name of the linked Chrome this agent drives, where several are linked. See [CHROME_EXTENSION.md](CHROME_EXTENSION.md#more-than-one-chrome) |
 | `AGENT_AUTH_CDP` | unset | Attach to a browser you started with `--remote-debugging-port`, e.g. `http://127.0.0.1:9222`. All sessions then share that browser. See the [guide](GUIDE.md#attaching-a-browser-you-started) |
 | `AGENT_AUTH_SYNC_BIND` | the machine's Tailscale IPv4 address | Address for the sync listener. Must be a tailnet or loopback address; anything else is refused |
 
