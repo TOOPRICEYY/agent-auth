@@ -113,6 +113,47 @@ final class RulesTests: XCTestCase {
         XCTAssertTrue(outcomes.isAnswered(item.id), "asking again would only be passed over again")
     }
 
+    func testAnUnconfirmedAnswerIsNotCalledAnsweredElsewhere() throws {
+        var outcomes = Outcomes()
+        let item = try request(expires: 500)
+        outcomes.unconfirmed(id: item.id, now: 100)
+        update(&outcomes, [item], listed: [item.id], at: 101)
+        XCTAssertEqual(outcomes.entries, [], "still listed, so it can be answered again")
+        update(&outcomes, [item], listed: [], at: 104)
+        XCTAssertEqual(outcomes.entries.map(\.ending), [.unconfirmed])
+        outcomes.answered(item, id: item.id, verdict: .approve, now: 105)
+        XCTAssertEqual(outcomes.entries.map(\.ending), [.approved])
+    }
+
+    /// What `deliver` ends with when the relay answers each try in turn. Nil for delivered.
+    private func delivery(_ replies: Error?...) async -> Error? {
+        var left = replies
+        do {
+            try await RelayClient.deliver(pause: 0) { if let error = left.removeFirst() { throw error } }
+            return nil
+        } catch { return error }
+    }
+
+    func testALostReplyIsNeverTakenForSuccess() async {
+        let gone = RelayClient.Failure(status: 404)
+        for lost: Error in [URLError(.timedOut), URLError(.networkConnectionLost), RelayClient.Failure(status: 502)] {
+            let ended = await delivery(lost, gone)
+            XCTAssertTrue(ended is RelayClient.Unconfirmed, "\(lost)")
+        }
+        let silent = await delivery(URLError(.timedOut), URLError(.cannotConnectToHost), URLError(.cannotConnectToHost))
+        XCTAssertTrue(silent is RelayClient.Unconfirmed)
+    }
+
+    func testAnAnswerThatNeverLeftIsSaidSo() async {
+        let gone = RelayClient.Failure(status: 404)
+        let late = await delivery(URLError(.notConnectedToInternet), gone)
+        XCTAssertEqual(late as? RelayClient.Failure, gone)
+        let down = await delivery(URLError(.cannotConnectToHost), URLError(.cannotConnectToHost), URLError(.cannotConnectToHost))
+        XCTAssertTrue(down is URLError)
+        let second = await delivery(URLError(.timedOut), nil)
+        XCTAssertNil(second)
+    }
+
     func testOnlyTheLastFewAreKept() throws {
         var outcomes = Outcomes()
         for n in 0..<9 { outcomes.answered(try request("r\(n)"), id: "r\(n)", verdict: .deny, now: Int64(n)) }

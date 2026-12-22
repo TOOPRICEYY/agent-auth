@@ -658,8 +658,13 @@ final class AppModel: ObservableObject {
                 + "\(request.account), or was not sealed to this Mac. Nothing was released."
         } catch let failure as RelayClient.Failure {
             notice = "The answer was not delivered: \(Wording.sentence(Self.describe(failure)))"
+        } catch is RelayClient.Unconfirmed {
+            outcomes.unconfirmed(id: item.id, now: Self.now)
+            notice =
+                "The connection dropped, so your answer about \(request.origin) may not have arrived. "
+                + "If the request is still here, answer again. If not, check on the computer."
         } catch is URLError {
-            notice = "The relay could not be reached, so the answer may not have arrived. If the request is still here, answer again."
+            notice = "Your answer was not sent: the relay could not be reached. If the request is still here, answer again."
         } catch {
             notice = "No answer was sent: \(Wording.sentence(Self.describe(error)))"
         }

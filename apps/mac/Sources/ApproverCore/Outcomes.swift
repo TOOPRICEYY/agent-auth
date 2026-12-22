@@ -14,6 +14,8 @@ public struct Outcomes: Equatable, Sendable {
         case answeredElsewhere
         /// This Mac answered and the computer asked again, so it did not count the answer.
         case notAccepted
+        /// This Mac answered, but the connection dropped before the relay confirmed it, and the request has since gone.
+        case unconfirmed
     }
 
     public struct Entry: Equatable, Identifiable, Sendable {
@@ -27,6 +29,7 @@ public struct Outcomes: Equatable, Sendable {
     /// Newest first.
     public private(set) var entries: [Entry] = []
     private var answered: [String: Int64] = [:]
+    private var unconfirmed: [String: Int64] = [:]
     static let kept = 5
     /// A list asked for sooner than this after an answer may have crossed it on the way.
     static let settle: Int64 = 5
@@ -38,8 +41,12 @@ public struct Outcomes: Equatable, Sendable {
 
     public mutating func answered(_ request: ApprovalRequest, id: String, verdict: Verdict, now: Int64) {
         answered[id] = now
+        unconfirmed[id] = nil
         add(request, id: id, verdict == .approve ? .approved : .denied, now)
     }
+
+    /// An answer that may not have arrived. The request stays on screen while the relay lists it.
+    public mutating func unconfirmed(id: String, now: Int64) { unconfirmed[id] = now }
 
     /// Compares one computer's requests on screen with what its relay lists now.
     ///
@@ -48,7 +55,9 @@ public struct Outcomes: Equatable, Sendable {
     /// - `askedAt`: when that list was asked for.
     public mutating func update(shown: [(id: String, request: ApprovalRequest)], listed: Set<String>, askedAt: Int64, now: Int64) {
         for item in shown where !listed.contains(item.id) && !isAnswered(item.id) {
-            add(item.request, id: item.id, now >= item.request.expiresAt ? .expired : .answeredElsewhere, now)
+            let ending: Ending =
+                unconfirmed[item.id] != nil ? .unconfirmed : now >= item.request.expiresAt ? .expired : .answeredElsewhere
+            add(item.request, id: item.id, ending, now)
         }
         // The relay hides a request once it holds an answer, and lists it again
         // only if the computer looked at that answer and passed over it.
@@ -58,6 +67,7 @@ public struct Outcomes: Equatable, Sendable {
         }
         // Requests live two minutes; nothing needs an id after ten.
         answered = answered.filter { now - $0.value < 600 }
+        unconfirmed = unconfirmed.filter { now - $0.value < 600 }
     }
 
     private mutating func add(_ request: ApprovalRequest, id: String, _ ending: Ending, _ now: Int64) {

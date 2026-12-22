@@ -20,8 +20,8 @@ export class RelayUnreachable extends Error {
 }
 
 /**
- * An answer was sent, its reply was lost, and by the next try the request was
- * gone. The computer may have used the answer, or the request may have ended
+ * An answer was sent, its reply was lost, and the next try was refused, most
+ * often because the request was gone by then. The computer may have used the answer, or the request may have ended
  * without it. This phone cannot tell, so it must not say "Approved".
  */
 export class RelayUnsure extends Error {
@@ -112,7 +112,7 @@ export class RelayClient {
         await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
         return;
       } catch (e) {
-        if (maybeSent && e instanceof RelayRefused && e.status === 404) throw new RelayUnsure();
+        if (maybeSent && e instanceof RelayRefused && e.status < 500) throw new RelayUnsure();
         if (!(e instanceof RelayUnreachable) && !(e instanceof RelayRefused && e.status >= 500)) throw e;
         maybeSent ||= e instanceof RelayRefused || e.mayHaveArrived;
         if (attempt === 2) throw e instanceof RelayUnreachable ? new RelayUnreachable(e.host, maybeSent) : e;

@@ -135,6 +135,7 @@ struct OutcomeRow: View {
         case .denied: return ("xmark.circle", "Denied here")
         case .expired: return ("clock", "Expired without an answer")
         case .answeredElsewhere: return ("iphone", "Answered on another device, or no longer needed")
+        case .unconfirmed: return ("questionmark.circle", "Your answer may not have arrived. Check on the computer")
         case .notAccepted:
             return (
                 "exclamationmark.triangle",
@@ -154,7 +155,7 @@ struct OutcomeRow: View {
                         + Date(timeIntervalSince1970: TimeInterval(entry.at)).formatted(date: .omitted, time: .shortened)
                 )
                 .font(.callout)
-                .foregroundColor(entry.ending == .notAccepted ? .orange : .secondary)
+                .foregroundColor(entry.ending == .notAccepted || entry.ending == .unconfirmed ? .orange : .secondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
