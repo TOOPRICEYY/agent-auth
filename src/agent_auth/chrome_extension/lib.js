@@ -253,7 +253,9 @@ function base32Decode(text) {
   return Uint8Array.from(out);
 }
 
-const LAST_MOMENT_MS = 2_000;
+// A page with a box per digit is given 4 s to send the code on by itself before its button is pressed
+// (AUTO_MS in page.js), and the code must still be good then.
+const LAST_MOMENT_MS = 7_000;
 
 /**
  * How long to wait before typing an authenticator code: 0, or until the next
