@@ -112,10 +112,14 @@ export function SentView({ title, body, autoClose }: { title: string; body?: str
   const theme = useTheme();
   // Only while it is the screen in front: closing goes back to the list, and
   // would take a request that has just been opened on top of this one with it.
+  // Uncovered again it has nothing left to say, and would read as if that
+  // other request had been answered.
+  const shown = useRef(false);
   useFocusEffect(
     useCallback(() => {
       if (!autoClose) return;
-      const timer = setTimeout(goHome, 1500);
+      const timer = setTimeout(goHome, shown.current ? 0 : 1500);
+      shown.current = true;
       return () => clearTimeout(timer);
     }, [autoClose]),
   );

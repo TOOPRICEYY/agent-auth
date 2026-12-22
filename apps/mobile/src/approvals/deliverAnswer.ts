@@ -6,7 +6,7 @@ import type { Verdict } from "@/protocol/types";
 import type { RelayClient } from "@/relay/client";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
-import { relayFor } from "./inbox";
+import { answering, relayFor } from "./inbox";
 import { type Alarm, type Answer, deliver, outbox, subscribe } from "./outbox";
 
 // Longer than a send that is merely slow, and well inside the time a request stays open.
@@ -46,6 +46,7 @@ export function deliverAnswer(
   verdict: Verdict,
   signed: Parameters<RelayClient["decide"]>[1],
 ): Promise<void> {
+  answering(request.id);
   return deliver(
     { id: request.id, subject, computer: computerLabel(pairing), verdict, expiresAt: request.expires_at },
     () => relayFor(pairing).decide(request.id, signed),
