@@ -11,7 +11,7 @@ import pytest
 from mcp import types
 
 from agent_auth import chrome_guard
-from agent_auth.approvals.agent_fill import AgentFills
+from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.audit.log import AuditLog
 from agent_auth.chrome_guard import HELD, PAUSED, STUCK, TOOLS, Guard, origin_of, prepare_profile, server_command, web_url
 
@@ -331,23 +331,36 @@ def test_chrome_is_told_to_keep_no_passwords_and_its_other_settings_stay(tmp_pat
 async def test_a_request_made_outside_the_guard_never_reaches_the_guarded_chrome(tmp_path):
     fills = AgentFills(tmp_path / "blocked.json", AuditLog(tmp_path / "audit.jsonl"))
     ask = dict(origin=SITE, url=LOGIN, account="work", methods=["password"], reason="")
-    for made_for, others in (("", "guarded"), ("guarded", ""), ("guarded", "guessed")):
-        asking = asyncio.create_task(fills.ask(**ask, browser=made_for))
+    for made_for, others in (("", "g1"), ("g1", ""), ("g1", "guessed")):
+        asking = asyncio.create_task(fills.ask(**ask, guard=made_for))
         await asyncio.sleep(0)
-        assert await fills.next(0.05, "a", others) is None
-        wish = await fills.next(1, "b", made_for)
-        assert "guarded" not in json.dumps(wish.public())  # the extension's answer goes nowhere near the id
+        assert await fills.next(0.05, "a", "Agent Ab3d", others) is None
+        wish = await fills.next(1, "b", "Agent Ab3d" if made_for else "", made_for)
+        assert wish and "g1" not in json.dumps(wish.public())
         fills.finish(wish.id, "filled", "")
         assert (await asking)["status"] == "filled"
 
 
-async def test_a_chrome_the_request_is_not_for_is_not_waited_for(tmp_path):
+async def test_the_guarded_chrome_cannot_be_named_and_does_not_make_others_ambiguous(tmp_path):
     fills = AgentFills(tmp_path / "blocked.json", AuditLog(tmp_path / "audit.jsonl"))
-    everyday = asyncio.create_task(fills.next(5, "everyday"))
-    await asyncio.sleep(0)
-    asking = asyncio.create_task(fills.ask(origin=SITE, url=LOGIN, account="work", methods=["password"], reason="", browser="guarded"))
-    wish = await fills.next(1, "agent", "guarded")
-    fills.decline(wish.id, "wrong_tab", "No tab.")
-    assert (await asyncio.wait_for(asking, 2))["status"] == "wrong_tab"  # at once: no other Chrome may have it
-    assert not everyday.done()
-    everyday.cancel()
+    ask = dict(origin=SITE, url=LOGIN, account="work", methods=["password"], reason="")
+    await fills.next(0, "x", "Agent Ab3d")  # opened once without the guard, to set it up
+    await fills.next(0, "y", "Everyday Zz9z")
+    await fills.next(0, "x2", "Agent Ab3d", "g1")
+    assert [n for n, _ in fills.browsers()] == ["Everyday Zz9z"]
+    with pytest.raises(AgentFillRefused):
+        await fills.ask(**ask, browser="Agent Ab3d")
+    asking = asyncio.create_task(fills.ask(**ask))
+    wish = await fills.next(1, "y", "Everyday Zz9z")
+    assert wish.browser == "Everyday Zz9z"
+    fills.finish(wish.id, "filled", "")
+    await asking
+
+
+async def test_the_key_must_be_the_guarded_chromes_own(tmp_path):
+    fills = AgentFills(tmp_path / "blocked.json", AuditLog(tmp_path / "audit.jsonl"))
+    asking = asyncio.create_task(fills.ask(origin=SITE, url=LOGIN, account="work", methods=["password"], reason="", guard="g1"))
+    wish = await fills.next(1, "a", "Agent Ab3d", "g1")
+    with pytest.raises(AgentFillRefused):
+        fills.check_key(wish, "BAAA" + "A" * 80)
+    assert (await asking)["status"] == "failed"

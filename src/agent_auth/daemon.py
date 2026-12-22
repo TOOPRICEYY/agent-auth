@@ -1258,8 +1258,9 @@ async def _browser_fill(body: FillIn):
             return {"status": "off", "detail": f"the agent may not ask for fills on {origin}"}
         try:
             wish = broker.agent_fills.claim(body.agent_request, origin, body.account, [m.value for m in methods])
+            broker.agent_fills.check_key(wish, browser.enc_public_key)
         except AgentFillRefused as e:
-            return {"status": "refused", "detail": str(e)}
+            return {"status": e.status, "detail": str(e)}
 
     def ended(status: str, detail: str) -> dict:
         # The agent hears how its request ended from here when the phone said
@@ -1329,7 +1330,8 @@ class AgentFillIn(BaseModel):
     account: str | None = None
     fill: str = "password"
     reason: str = ""
-    guard: str = ""  # the guarded Chrome it is for; only the guard that started that Chrome knows this
+    browser: str | None = None  # the name of the Chrome the agent is driving; needed where several are linked
+    guard: str = ""  # instead of a name: the Chrome this guard started. Only the guard and that Chrome know it
 
 
 @app.post("/browser/agent-fill")
@@ -1380,10 +1382,10 @@ async def browser_agent_fill(body: AgentFillIn):
         methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
         return await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.guard
+            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard
         )
     except AgentFillRefused as e:
-        return {"status": "refused", "detail": str(e)}
+        return {"status": e.status, "detail": str(e)}
 
 
 # Session hand-over: the agent asks for the person's Chrome to be signed in,
@@ -1408,6 +1410,7 @@ class AgentSessionIn(BaseModel):
     url: str
     account: str | None = None
     reason: str = ""
+    browser: str | None = None
     guard: str = ""
 
 
@@ -1448,10 +1451,10 @@ async def browser_agent_session(body: AgentSessionIn):
             reason=body.reason,
             kind="session",
             ttl_s=SESSION_WISH_S,
-            browser=body.guard,
+            browser=body.browser, guard=body.guard,
         )
     except AgentFillRefused as e:
-        return {"status": "refused", "detail": str(e)}
+        return {"status": e.status, "detail": str(e)}
 
 
 class SessionIn(BaseModel):
@@ -1485,8 +1488,9 @@ async def _browser_session(body: SessionIn):
     broker = _broker()
     try:
         wish = broker.agent_fills.claim_session(body.agent_request, origin)
+        broker.agent_fills.check_key(wish, browser.enc_public_key)
     except AgentFillRefused as e:
-        return {"status": "refused", "detail": str(e)}
+        return {"status": e.status, "detail": str(e)}
 
     def ended(status: str, detail: str) -> dict:
         broker.agent_fills.finish(wish.id, status, detail)
@@ -1633,10 +1637,10 @@ async def _agent_passkey(origin: str, site, body) -> dict:
     try:
         return await broker.agent_fills.ask(
             origin=origin, url=origin + "/", account=labels[0], methods=["passkey"], reason=body.reason,
-            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button, browser=body.guard,
+            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button, browser=body.browser, guard=body.guard,
         )
     except AgentFillRefused as e:
-        return {"status": "refused", "detail": str(e)}
+        return {"status": e.status, "detail": str(e)}
 
 
 class PasskeyAskIn(BaseModel):
@@ -1668,7 +1672,7 @@ async def _browser_passkey(body: PasskeyAskIn):
     try:
         wish = broker.agent_fills.claim_kind(body.agent_request, origin, "passkey")
     except AgentFillRefused as e:
-        return {"status": "refused", "detail": str(e)}
+        return {"status": e.status, "detail": str(e)}
 
     def ended(status: str, detail: str) -> dict:
         broker.agent_fills.finish(wish.id, status, detail)
@@ -1722,11 +1726,11 @@ async def _browser_passkey(body: PasskeyAskIn):
 
 
 @app.get("/browser/agent-fill/next")
-async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener: str = "", guard: str = ""):
+async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener: str = "", name: str = "", guard: str = ""):
     """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
     fills = _broker().agent_fills
     wish = await _while_chrome_waits(
-        request, None, fills.next(max(0.0, min(wait, 25.0)), listener[:64], guard), late=lambda w: w and fills.put_back(w)
+        request, None, fills.next(max(0.0, min(wait, 25.0)), listener[:64], name, guard), late=lambda w: w and fills.put_back(w)
     )
     if isinstance(wish, dict):
         wish = None  # that Chrome has closed; whatever this answers, nobody reads it
@@ -1754,9 +1758,7 @@ async def browser_agent_fill_done(body: AgentFillDone):
     """The extension saying how an agent's request ended. Words for the agent; nothing depends on them."""
     if body.status not in _AGENT_DONE:
         raise HTTPException(400, "unknown status")
-    fills = _broker().agent_fills
-    end = fills.decline if body.status in ("wrong_tab", "not_allowed") else fills.finish
-    return {"status": "ok", "known": end(body.id, body.status, body.detail)}
+    return {"status": "ok", "known": _broker().agent_fills.finish(body.id, body.status, body.detail)}
 
 
 class EnrolIn(BaseModel):

@@ -127,8 +127,18 @@ What happens when it asks:
    moved on, it asks for a code, or it still asks (`not_accepted`). Never a
    value.
 
-With several Chromes linked (yours and the agent's own, say), the request goes
-to each in turn until one has a tab on the site and leave to use it.
+### More than one Chrome
+
+Each linked Chrome has a name, such as `Chrome Ab3d`, shown and changed on the
+extension's options page. A request is for one of them. With several linked in
+the last week the agent has to say which (`browser="Agent's Chrome"`; the start
+of the name will do); if it does not, it is told the names and nothing happens.
+To settle it once, set `AGENT_AUTH_BROWSER` to that name in the environment of
+the agent's `agent-auth mcp`. The answer to the agent names the Chrome that was
+signed in or filled.
+
+The broker also checks that the key a login is sealed to belongs to the Chrome
+the request is for.
 
 If Chrome closes or restarts before that, the request is taken off the phone,
 a sign-in under way in the broker's own browser is stopped, and the agent is
@@ -320,8 +330,10 @@ hand-over is the default; `fill="password"`, `"login"`, `"code"` and
    closed, and if that fails too the agent stays cut off. If the site asks for
    a code within the same document, the agent stays cut off until the code is
    filled or it gives up with `resume_browser`.
-4. **No other way to ask.** A request from agent-auth's own
-   `fill_in_my_browser` never reaches this Chrome, and fills from the
+4. **No other way to ask.** A request made through the guard is for the Chrome
+   it started; you give no name. Any other request is for a Chrome by name, and
+   a guarded Chrome is not among those: agent-auth's own `fill_in_my_browser`
+   can never reach it, named or not, and fills from the
    extension's menu are refused in it. Chrome is reached through a pipe, so
    there is no debugging port.
 

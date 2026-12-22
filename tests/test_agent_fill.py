@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -265,47 +266,47 @@ async def test_the_wrong_tab_in_front_ends_it_without_the_phone(rig):
     assert (await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "denied"})).status_code == 400
 
 
-async def test_with_two_chromes_linked_the_one_with_the_tab_gets_it(rig):
-    def poll(who, wait=20):
-        return asyncio.create_task(rig.http.get("/browser/agent-fill/next", params={"wait": wait, "listener": who}))
+async def test_a_request_is_for_one_chrome_and_never_for_whichever_asks_first(rig, extension):
+    from agent_auth.approvals.agent_fill import key_mark
 
-    async def decline(wish, status, detail):
-        await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": detail})
+    ours = f"Agent's Chrome {key_mark(extension.ask().enc_public_key)}"
 
-    main = poll("main")
+    def poll(name, wait=20):
+        return asyncio.create_task(rig.http.get("/browser/agent-fill/next", params={"wait": wait, "listener": name, "name": name}))
+
+    main, agents = poll("Chrome Main"), poll(ours)
     await asyncio.sleep(0.05)
-    asking = rig.agent()
-    wish = (await main).json()["wish"]  # first come, first served
-    agents = poll("agents")
-    await decline(wish, "wrong_tab", "no tab on that site")
-    main = poll("main", 1)  # asks again at once, and does not get the same one again
-    assert (await agents).json()["wish"]["id"] == wish["id"]
-    assert (await main).json()["wish"] is None
-    assert not asking.done()
+    unclear = (await rig.agent()).json()
+    assert unclear["status"] == "needs_choice" and "Chrome Main" in unclear["detail"] and ours in unclear["detail"]
+    assert (await rig.agent(browser="Firefox")).json()["status"] == "needs_choice"
+    asking = rig.agent(browser="agent's chrome")
+    wish = (await agents).json()["wish"]
+    assert not main.done()  # it was waiting first, and may have the site open too
     assert (await rig.fill_for(wish))["status"] == "approved"
-    # Claimed: the phone was asked, and nobody passes it on from here.
-    await decline(wish, "wrong_tab", "too late")
-    assert not asking.done()
     await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "filled", "detail": "Filled."})
-    assert (await asking).json()["status"] == "filled"
+    assert (await asking).json() == {"status": "filled", "detail": f"Filled. (In “{ours}”.)"}
+
+    # Another Chrome's key in its place: nothing is sealed to it, and the phone does not ring.
+    asking, agents = rig.agent(browser="Chrome Main"), None
+    wish = (await main).json()["wish"]
+    rang = len(rig.channel.delivered)
+    assert (await rig.fill_for(wish))["status"] == "refused" and len(rig.channel.delivered) == rang
+    assert (await asking).json()["status"] == "failed"
 
 
-async def test_when_no_linked_chrome_can_do_it_the_agent_hears_why_from_each(rig):
-    async def chrome(who, status, detail):
-        wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 20, "listener": who})).json()["wish"]
-        await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": detail})
-
-    both = asyncio.gather(chrome("main", "wrong_tab", "No tab there."), chrome("agents", "not_allowed", "Not allowed there."))
-    await asyncio.sleep(0.05)
-    answer = (await asyncio.wait_for(rig.agent(), 5)).json()
-    await both
-    assert answer["status"] == "wrong_tab"
-    assert "No tab there." in answer["detail"] and "Not allowed there." in answer["detail"]
-    assert rig.channel.delivered == []
-    # One that listened lately and does not come back holds the answer up for a moment only.
-    asking = rig.agent()
-    await chrome("main", "wrong_tab", "No tab there.")
-    assert (await asyncio.wait_for(asking, 5)).json() == {"status": "wrong_tab", "detail": "No tab there."}
+async def test_a_chrome_that_is_closed_still_counts_as_one_that_may_be_meant(rig, tmp_path):
+    """The agent's Chrome not yet open after a restart must not hand its request to the other one."""
+    for name in ("Chrome Main", "Agent Ab3d"):
+        await rig.http.get("/browser/agent-fill/next", params={"wait": 0, "listener": name, "name": name})
+    later = AgentFills(tmp_path / "agent-fill-blocked.json", rig.broker.audit)
+    assert later.browsers() == [("Agent Ab3d", False), ("Chrome Main", False)]
+    with pytest.raises(agent_fill.WhichBrowser, match="several"):
+        later._for(None)
+    # Renamed, it is the same one; a week unheard of, it is none.
+    await later.next(0, "x", "My agent Ab3d")
+    assert [n for n, _ in later.browsers()] == ["Chrome Main", "My agent Ab3d"]
+    later._clock = lambda: time.time() + agent_fill.REMEMBER_S + 60
+    assert later.browsers() == [] and later._for(None) == ""
 
 
 async def test_a_deny_reaches_the_agent_and_never_closes_the_site_until_reopened(rig, monkeypatch, capsys):
@@ -362,10 +363,10 @@ def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
             calls.append(("POST", path, kw.get("json")))
             return httpx.Response(200, json={"status": "ok", "known": True})
 
-    assert native_host.handle({"type": "agent_next"}, Http()) == {"status": "ok", "wish": None}
+    assert native_host.handle({"type": "agent_next", "name": "Chrome Ab3d"}, Http()) == {"status": "ok", "wish": None}
     native_host.handle({"type": "agent_done", "request": "w1", "status": "filled", "detail": "x" * 999}, Http())
     native_host.handle({"type": "fill", "url": ORIGIN, "account": "a", "methods": ["password"], "browser": {}, "agent_request": "w1", "tab_title": "t" * 999, "reason": "mine"}, Http())
-    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25, "listener": native_host.LISTENER, "guard": ""})
+    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25, "listener": native_host.LISTENER, "name": "Chrome Ab3d", "guard": ""})
     assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 600
     sent = calls[2][2]
     assert sent["agent_request"] == "w1" and len(sent["tab_title"]) == 120 and "reason" not in sent
@@ -403,3 +404,22 @@ async def test_an_extension_not_heard_from_is_reported_soon_and_one_that_may_com
     now[0] += agent_fill.SILENT_S + 1
     answer = await asyncio.wait_for(ask(), agent_fill.COLLECT_SILENT_S + 2)
     assert answer["status"] == "unavailable" and "not connected" in answer["detail"]
+
+
+@pytest.mark.parametrize("tool", ["sign_in_my_browser", "fill_in_my_browser"])
+def test_the_agents_tools_say_which_chrome(monkeypatch, tool):
+    from agent_auth import mcp_server
+
+    sent = []
+
+    def post(path, json, timeout):
+        sent.append(json["browser"])
+        return httpx.Response(200, json={"status": "filled", "detail": "ok"}, request=httpx.Request("POST", "http://x"))
+
+    monkeypatch.setattr(mcp_server, "http", SimpleNamespace(post=post))
+    call = getattr(mcp_server, tool)
+    assert call(url=ORIGIN) == "filled: ok"
+    monkeypatch.setattr(mcp_server, "MY_BROWSER", "Agent")  # AGENT_AUTH_BROWSER, set once for this agent
+    call(url=ORIGIN)
+    call(url=ORIGIN, browser="Chrome Ab3d")
+    assert sent == [None, "Agent", "Chrome Ab3d"]

@@ -15,6 +15,11 @@
     </p>
     <canvas id="qr" width="10" height="10" aria-label="This browser's code"></canvas>
     <p id="name" class="muted"></p>
+    <form id="rename" class="row">
+      <input id="new-name" type="text" maxlength="40" placeholder="Agent's Chrome" aria-label="A name for this browser" autocomplete="off" />
+      <button type="submit" class="quiet">Rename</button>
+    </form>
+    <p id="rename-note" class="muted">With more than one Chrome linked, the agent has to say by name which one it is driving.</p>
     <p class="muted">
       Treat the code like a key: show it only to your own phone. Anyone who photographs it could make this browser
       accept a login they chose, though they still could not read yours.
