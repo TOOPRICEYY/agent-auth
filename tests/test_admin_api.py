@@ -303,8 +303,9 @@ async def test_over_relay(rig):
     assert r.status_code == 200
     out = app.read(r.json()["envelope"], signing.public_key_b64u(broker.key))
     assert out["ok"] and out["data"]["session"]
-    # Delivered once.
-    assert (await dev.get(f"/v1/mailboxes/{mb}/admin/{signed.call.id}/result")).status_code == 204
+    # The app may have lost that answer on the way: asking again gives the same one, for a few minutes.
+    again = await dev.get(f"/v1/mailboxes/{mb}/admin/{signed.call.id}/result")
+    assert again.status_code == 200 and again.json() == r.json()
 
 
 # -- owner-only: a later approver may tighten, never widen ----------------------

@@ -73,6 +73,12 @@ class PromptBudget:
             write_private(self._path, json.dumps({"sent": sent, "quiet": quiet}))
         return None
 
+    def refund(self) -> None:
+        """Give back the latest prompt: it never reached the relay, so no phone rang."""
+        with locked(self._path):
+            sent, quiet = self._read()
+            write_private(self._path, json.dumps({"sent": sent[:-1], "quiet": quiet}))
+
     def unanswered(self, origin: str) -> None:
         with locked(self._path):
             sent, quiet = self._read()

@@ -8,6 +8,7 @@ does not hold a paired device key.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable
@@ -16,11 +17,32 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from agent_auth.approvals.channels.base import MalformedAnswer
+from agent_auth.approvals.channels.base import ChannelUnavailable, MalformedAnswer
 from agent_auth.approvals.models import SignedDecision, SignedRequest
 
 
 log = logging.getLogger("agent_auth.relay")
+
+# How long a request keeps trying to reach the relay before the agent is told
+# it cannot. Long enough for a relay restart or a network change.
+DELIVER_FOR_S = 15.0
+# One long poll. Shorter than the relay allows: a connection that has died
+# without a word is only noticed when the poll is overdue.
+HOLD_S = 15.0
+RETRY_FIRST_S, RETRY_MAX_S = 0.2, 2.0
+UNREACHABLE = "the relay that reaches the user's phone is not answering. Tell the user; `agent-auth relay status` says more"
+UNKNOWN_MAILBOX = "the relay does not accept this computer any more. Tell the user to pair their phone again (`agent-auth pair`)"
+
+
+def _refused(r: httpx.Response) -> None:
+    """Raise if the relay answered with a refusal, in words fit for the agent."""
+    if r.status_code < 400:
+        return
+    if r.status_code in (401, 403):
+        raise ChannelUnavailable(UNKNOWN_MAILBOX)
+    if r.status_code == 429:
+        raise ChannelUnavailable("too many requests are already waiting for the user's phone. Try again when they are answered")
+    raise ChannelUnavailable(f"the relay would not take the request ({r.status_code})")
 
 
 class RelayChannel:
@@ -33,22 +55,44 @@ class RelayChannel:
         self._http = client or httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
             headers={"Authorization": f"Bearer {broker_token}"},
-            timeout=40.0,
+            timeout=httpx.Timeout(20.0, connect=5.0),
             # No proxy from the environment: requests, sealed keys and the
             # relay token go to the relay named in relay.json and nowhere else.
             trust_env=False,
         )
+        # What was delivered and is still being waited for, to put back if the relay forgets it.
+        self._posted: dict[str, dict] = {}
 
     async def deliver(self, signed_request: SignedRequest) -> None:
-        r = await self._http.post(
-            f"/v1/mailboxes/{self._mailbox}/requests",
-            json={
-                "id": signed_request.request.id,
-                "expires_at": signed_request.request.expires_at,
-                "envelope": signed_request.model_dump(mode="json"),
-            },
-        )
-        r.raise_for_status()
+        """Put the request in the mailbox, riding out a short outage. Raises ChannelUnavailable.
+
+        Safe to repeat: the relay keeps one request per id, with any answer it already has.
+        """
+        body = {
+            "id": signed_request.request.id,
+            "expires_at": signed_request.request.expires_at,
+            "envelope": signed_request.model_dump(mode="json"),
+        }
+        deadline = time.monotonic() + DELIVER_FOR_S
+        pause = RETRY_FIRST_S
+        while not await self._post(body):
+            if time.monotonic() + pause >= deadline:
+                raise ChannelUnavailable(UNREACHABLE)
+            await asyncio.sleep(pause)
+            pause = min(pause * 2, RETRY_MAX_S)
+        self._posted[body["id"]] = body
+
+    async def _post(self, body: dict) -> bool:
+        """One try. False if it is worth another; raises if the relay said no."""
+        try:
+            r = await self._http.post(f"/v1/mailboxes/{self._mailbox}/requests", json=body)
+        except httpx.TransportError as e:
+            log.warning("relay: %s while sending a request", type(e).__name__)
+            return False
+        if r.status_code >= 500:  # an HTTPS front whose relay is down answers 502
+            return False
+        _refused(r)
+        return True
 
     async def wait(
         self,
@@ -64,14 +108,48 @@ class RelayChannel:
         request to the approver apps again.
         """
         # The relay holds the connection for up to `wait` seconds (long poll).
+        # A lost connection loses nothing: the relay keeps every answer until
+        # the request is cancelled, so the next poll picks it up.
         deadline = time.monotonic() + timeout_s
         after = 0
+        pause = RETRY_FIRST_S
+        reached = True
         while (remaining := deadline - time.monotonic()) > 0:
-            hold = min(25.0, remaining)
-            params = {"wait": max(1, int(hold))}
+            hold = max(1, int(min(HOLD_S, remaining)))
+            params = {"wait": hold}
             if admit is not None:
                 params["after"] = after
-            r = await self._http.get(f"/v1/mailboxes/{self._mailbox}/requests/{request_id}/decision", params=params)
+            try:
+                r = await self._http.get(
+                    f"/v1/mailboxes/{self._mailbox}/requests/{request_id}/decision",
+                    params=params,
+                    timeout=httpx.Timeout(hold + 5.0, connect=5.0),
+                )
+                reached = r.status_code < 500
+            except httpx.TransportError as e:
+                log.warning("relay: %s while waiting for an answer", type(e).__name__)
+                reached = False
+            if reached and r.status_code == 404 and request_id in self._posted:
+                # The relay restarted: requests live in its memory only. Put
+                # this one back; it is the same signed request, so an approval
+                # of it counts as before.
+                log.warning("relay: it lost a waiting request; sending it again")
+                after = 0
+                try:
+                    reached = await self._post(self._posted[request_id])
+                except ChannelUnavailable:
+                    if self._posted[request_id]["expires_at"] <= time.time():
+                        return None  # it ran out meanwhile, which is a timeout and not a fault
+                    raise
+                if reached:
+                    # Paced, so a relay that keeps losing it is not hammered.
+                    await asyncio.sleep(min(pause, max(0.0, deadline - time.monotonic())))
+                    continue
+            if not reached:
+                await asyncio.sleep(min(pause, max(0.0, deadline - time.monotonic())))
+                pause = min(pause * 2, RETRY_MAX_S)
+                continue
+            pause = RETRY_FIRST_S
             if r.status_code == 200:
                 body = r.json()
                 # A relay from before numbered answers sends no index, and
@@ -94,11 +172,19 @@ class RelayChannel:
                 after = index + 1
                 continue
             if r.status_code != 204:
-                r.raise_for_status()
+                _refused(r)
+        if not reached:
+            # Someone may have answered; the answer could not be fetched.
+            raise ChannelUnavailable(UNREACHABLE)
         return None
 
     async def cancel(self, request_id: str) -> None:
-        await self._http.delete(f"/v1/mailboxes/{self._mailbox}/requests/{request_id}")
+        """Take the request down. Best effort: it expires by itself, and a login must not wait on this."""
+        self._posted.pop(request_id, None)
+        try:
+            await self._http.delete(f"/v1/mailboxes/{self._mailbox}/requests/{request_id}", timeout=3.0)
+        except httpx.TransportError as e:
+            log.warning("relay: %s while taking a request down", type(e).__name__)
 
     # -- hand-off streams (agent_auth/handoff.py) ------------------------------
     # The relay stores these as opaque strings; they are encrypted end to end.
@@ -117,8 +203,18 @@ class RelayChannel:
         r.raise_for_status()
 
     async def receive_up(self, stream_id: str, wait_s: int = 25) -> list[str] | None:
-        """Input messages in order, or None once the stream is gone."""
-        r = await self._http.get(f"/v1/mailboxes/{self._mailbox}/streams/{stream_id}/up", params={"wait": wait_s})
+        """Input messages in order, or None once the stream is gone. A dropped connection is an empty batch: ask again."""
+        try:
+            r = await self._http.get(
+                f"/v1/mailboxes/{self._mailbox}/streams/{stream_id}/up", params={"wait": wait_s}, timeout=wait_s + 5.0
+            )
+        except httpx.TransportError as e:
+            log.warning("relay: %s during a hand-off", type(e).__name__)
+            await asyncio.sleep(0.5)
+            return []
+        if r.status_code >= 500:
+            await asyncio.sleep(0.5)
+            return []
         if r.status_code == 404:
             return None
         r.raise_for_status()
