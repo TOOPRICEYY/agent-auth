@@ -131,6 +131,10 @@ def main(argv: list[str] | None = None) -> None:
     vadd.add_argument("--totp", action="store_true", help="also store an authenticator seed")
     vadd.add_argument("--totp-only", action="store_true", help="store only an authenticator seed")
     vsub.add_parser("list", help="show stored accounts (labels only)")
+    vdef = vsub.add_parser("default", help="which account a site uses when none is named; without --label, show it")
+    vdef.add_argument("url")
+    vdef.add_argument("--label", default=None, help="make this account the default")
+    vdef.add_argument("--none", action="store_true", help="have no default: the agent has to name one")
     vrm = vsub.add_parser("remove", help="delete stored secrets for an account")
     vrm.add_argument("url")
     vrm.add_argument("--label", default="default")
@@ -449,6 +453,8 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 if args.vault_cmd == "list":
                     sys.exit(admin.vault_list())
+                if args.vault_cmd == "default":
+                    sys.exit(admin.vault_default(args.url, args.label, clear=args.none))
                 sys.exit(admin.vault_remove(args.url, args.label, args.kind))
             if cmd == "pair":
                 sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))

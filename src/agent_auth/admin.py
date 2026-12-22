@@ -590,6 +590,27 @@ def vault_list() -> int:
     return 0
 
 
+def vault_default(url: str, label: str | None, *, clear: bool = False) -> int:
+    from agent_auth.approvals.accounts import DefaultAccounts, UnknownAccount
+    from agent_auth.policy.engine import origin_of
+
+    home, origin = ensure_home(), origin_of(url)
+    defaults = DefaultAccounts(home / "default-accounts.json", _vault(home).accounts, AuditLog(home / "audit.jsonl"))
+    if label is not None or clear:
+        try:
+            defaults.set(origin, None if clear else label, by="computer")
+        except UnknownAccount as e:
+            print(f"{e}. `agent-auth vault list` shows what is.")
+            return 1
+    row = defaults.all().get(origin)
+    if row is None:
+        print(f"{origin} has no default account.")
+    else:
+        who = {"agent": "the agent", "app": "an approver app", "computer": "this command"}[row["by"]]
+        print(f"{origin} uses [{row['label']}] when no account is named (set by {who}).")
+    return 0
+
+
 def vault_remove(url: str, label: str, kind: str | None) -> int:
     from agent_auth.policy.engine import origin_of
 

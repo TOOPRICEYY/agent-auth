@@ -246,6 +246,7 @@ class Handovers:
         self._clock = clock
         self._on_never = on_never
         self._busy = False
+        self._asking = None  # the request on the phone now
         self._used: set[str] = set()
         self._cooldown: dict[tuple[str, str], int] = {}
 
@@ -253,6 +254,10 @@ class Handovers:
     def _channels(self) -> list[ApprovalChannel]:
         source = self._channel_source
         return [c for c in (source() if callable(source) else source) if c.signed]
+
+    def unanswered(self, request_id: str):
+        asking = self._asking
+        return asking if asking is not None and asking.id == request_id and request_id not in self._used else None
 
     def _counts(self, request, answer) -> bool:
         """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
@@ -304,7 +309,7 @@ class Handovers:
             browser=browser, keys=keys, now=now, asked_by=asked_by, reason=reason, tab_title=tab_title,
             answer_within_s=self._answer_within_s(),
         )
-        request = pending.signed.request
+        request = self._asking = pending.signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "handover.requested", request_id=request.id, origin=origin, account=account,
@@ -365,7 +370,7 @@ class Handovers:
             self._audit.append("handover.rejected", request_id=request.id, why=str(e))
             raise
         finally:
-            self._busy = False
+            self._busy, self._asking = False, None
             for channel in channels:
                 try:
                     await channel.cancel(request.id)

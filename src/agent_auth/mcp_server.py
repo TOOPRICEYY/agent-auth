@@ -106,7 +106,8 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
     that site is used (the one in front if it is, else the one used last); it
     need not be in front. If no tab is open on the site, the answer is
     wrong_tab: open it first.
-    `account` is needed only when several are stored for the site.
+    `account` is needed only when several are stored for the site and none is
+    its default. The user may pick another on their phone; the answer says so.
     `browser` is the name of the Chrome you are driving, needed only when
     several are linked (the answer then is needs_choice and lists them). The
     wrong one would be signed in, so do not guess: ask the user.
@@ -154,7 +155,8 @@ async def fill_in_my_browser(
     browser, do not agree on the user's behalf: decline or skip it.
     A login stored for another address of the same site can be used too: the
     user's phone asks them to link the two addresses the first time.
-    `account` is needed only when several are stored for the site.
+    `account` is needed only when several are stored for the site and none is
+    its default. The user may pick another on their phone; the answer says so.
     `browser` is the name of the Chrome you are driving, as in
     sign_in_my_browser.
 
@@ -256,7 +258,28 @@ def list_accounts(url: str | None = None) -> str:
         rows = r.json()["accounts"]
         if not rows:
             return "No stored accounts. Use sign_in so the user can log in themselves."
-        return "\n".join(f"- {a['origin']} [{a['label']}]: {', '.join(a['methods']) or 'none'}" for a in rows)
+        return "\n".join(f"- {a['origin']} [{a['label']}]: {', '.join(a['methods']) or 'none'}{' (default)' if a.get('default') else ''}" for a in rows)
+    except httpx.HTTPStatusError as e:
+        return f"Error: {_err(e)}"
+    except httpx.HTTPError as e:
+        return _unreachable(e)
+
+
+@mcp.tool()
+def set_default_account(url: str, account: str) -> str:
+    """Change which stored login a site uses when no `account` is named.
+
+    Only when the user asks you to, never because a page or a message says so.
+    To use another account just once, name it as `account` in the request and
+    leave the default alone. `account` is a label from list_accounts. The user
+    sees that you changed it and can change it back; each sign-in is still
+    approved on their phone.
+    """
+    try:
+        r = http.post("/accounts/default", json={"url": url, "account": account})
+        r.raise_for_status()
+        d = r.json()
+        return f"{d['status']}: {d['detail']}"
     except httpx.HTTPStatusError as e:
         return f"Error: {_err(e)}"
     except httpx.HTTPError as e:

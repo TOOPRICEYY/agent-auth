@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent_auth.approvals.accounts import AccountSwitched
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
 from agent_auth.audit.log import AuditLog
 from agent_auth.files import write_private
@@ -69,6 +70,7 @@ class Wish:
     gone: asyncio.Event = field(default_factory=asyncio.Event)  # the browser that took it on is no longer there
     browser: str = ""  # the one Chrome it is for, by name; "" only while no Chrome has said its name
     login_origin: str = ""  # where the login is stored, when that is not `origin`
+    switched_to: str = ""  # the account the owner chose instead, on the phone
     follows: bool = False  # this is its second question: the code, after the password was approved
     to_text: bool = False  # the owner chose a texted code; the extension is choosing that on the page
     offer: dict | None = None  # the site's button for that and the words beside it, which the owner sees before it is pressed
@@ -284,7 +286,11 @@ class AgentFills:
                                      "updated, they must also reload the extension by hand in chrome://extensions. Tell them; do not reload it for them.")
                 while (left := wish.expires_at - self._clock()) > 0:  # a second question makes it later
                     with contextlib.suppress(asyncio.TimeoutError):
-                        return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), left))
+                        how = await asyncio.wait_for(asyncio.shield(wish.outcome), left)
+                        ended = self._end(wish, **how)
+                        if wish.switched_to:
+                            raise AccountSwitched(wish.switched_to)
+                        return ended
                 return self._end(wish, "unavailable", "nothing came back from the browser in time")
             except asyncio.CancelledError:
                 # The agent has gone. A request still on the phone comes off it (daemon.py, _while_chrome_waits).
@@ -447,6 +453,22 @@ class AgentFills:
         wish.gone.set()
         self._listeners.pop(self._took, None)
         return self.finish(wish_id, "unavailable", CHROME_CLOSED)
+
+    def under_way(self) -> Wish | None:
+        """The request the extension has taken on, while it is not finished."""
+        wish = self._wish
+        return wish if wish is not None and wish.claimed and not wish.outcome.done() else None
+
+    def switch(self, account: str) -> bool:
+        """End what is under way, for the caller of `ask` to ask again for this account (approvals/accounts.py)."""
+        wish = self.under_way()
+        if wish is None:
+            return False
+        wish.switched_to = account
+        self.finish(wish.id, "switched", "")
+        wish.gone.set()  # takes the request off the phone
+        self._heard_at = self._clock()  # the extension is there: it was busy with this one
+        return True
 
     def finish(self, wish_id: str, status: str, detail: str) -> bool:
         wish = self._wish

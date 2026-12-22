@@ -198,7 +198,7 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
     total = len(details)
     if limit is not None:
         details = details[offset : offset + limit]
-    rows = []
+    rows, defaults = [], broker.defaults.all()
     for row in details:
         approvers = sorted({d for item in row["items"] for d in item["approvers"]})
         methods = sorted({item["kind"] for item in row["items"]})
@@ -208,6 +208,7 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
             "methods": methods,
             "approvers": approvers,
             "blocked": broker.policy.blocked(row["origin"]),
+            "default": defaults.get(row["origin"], {}).get("label") == row["label"],
         }
         if not brief:
             for item in row["items"]:
@@ -218,6 +219,35 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
             out["items"] = row["items"]
         rows.append(out)
     return {"accounts": rows, "total": total, "offset": offset if limit is not None else 0}
+
+
+def _default(broker, origin: str, row: dict) -> dict:
+    device = _devices(broker).get(row.get("device_id", ""))
+    return {"origin": origin, "label": row["label"], "by": row["by"], "device_id": row.get("device_id", ""),
+            "device": device.label if device else None, "at": row.get("at", 0), "before": row.get("before")}
+
+
+@op("vault.defaults", Scope.READ, summary="Which account each site uses when none is named, and who chose it")
+def vault_defaults(broker, args: dict, ctx: Ctx) -> dict:
+    stored = {(a.origin, a.label) for a in broker.vault.accounts()}
+    return {"defaults": [_default(broker, o, r) for o, r in sorted(broker.defaults.all().items()) if (o, r["label"]) in stored]}
+
+
+@op("vault.set_default", Scope.WRITE, summary="Choose the account a site uses when none is named, or none")
+def vault_set_default(broker, args: dict, ctx: Ctx) -> dict:
+    # Any approver may, as the agent may: each sign-in is still approved, with its account shown.
+    from agent_auth.approvals.accounts import UnknownAccount
+
+    origin = _origin(args)
+    if "label" not in args:
+        raise AdminError("bad_args", "label is required; null means no default")
+    label = None if args["label"] is None else _text(args, "label", limit=128)
+    try:
+        changed = broker.defaults.set(origin, label, by="app", device_id=ctx.device_id)
+    except UnknownAccount as e:
+        raise AdminError("not_found", str(e)) from e
+    row = broker.defaults.all().get(origin)
+    return {"origin": origin, "changed": changed, "default": _default(broker, origin, row) if row else None}
 
 
 @op("vault.put", Scope.WRITE, summary="Store or replace a login and/or an authenticator seed")

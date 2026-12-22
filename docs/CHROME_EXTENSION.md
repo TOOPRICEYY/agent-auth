@@ -109,7 +109,8 @@ What happens when it asks:
 
 1. The agent names a site, what to fill (`login` for the whole sign-in,
    `password`, `code` for an authenticator code, or `phone_code` for one you
-   type on the phone) and a reason. It does not name a tab, a frame or an address to open.
+   type on the phone) and a reason. With several accounts stored it also names
+   the account, unless one is the site's default. It does not name a tab, a frame or an address to open.
 2. The extension picks **a tab on the site named**, by Chrome's own record of
    each tab's address: the tab in front if it is on that site, otherwise the
    one used most recently. It need not be in front, so the agent can work in a

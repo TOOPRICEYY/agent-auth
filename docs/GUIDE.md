@@ -198,10 +198,30 @@ agent-auth vault remove https://github.com --label work               # or --kin
 - Only HTTPS origins (and `http://localhost`) are accepted.
 - `--label` names the account. It is what the phone shows, and how the agent
   picks between several accounts on one site (`list_accounts`, then
-  `login(..., account="work")`).
+  `login(..., account="work")`). See the next section for a default.
 - Pair first: each secret is sealed to the paired approvers when it is added.
   An approver that the site's policy does not accept (for example a Mac
   approver where `approvers = ["phone"]`) does not get a copy.
+
+**Several accounts on one site.** One can be the default, which is used when
+the agent names none. Without a default the agent has to ask you which.
+
+```bash
+agent-auth vault default https://github.com                # show it
+agent-auth vault default https://github.com --label work   # set it
+agent-auth vault default https://github.com --none
+```
+
+- The apps can set it, and so can the agent (`set_default_account`). The
+  audit log and the apps say who changed it last and what it was before.
+- To use another account once, tell the agent which (it passes `account`), or
+  pick another on the approval screen, in an app that offers it. That takes
+  the request back, and a new one for the other account comes to your phone.
+- A request on your phone keeps its account, whatever happens to the default.
+- A default belongs to the address the login is stored for, and is used on an
+  address you linked to it too. It is kept per computer and is not synced.
+- A session that is signed in already stays as it is. The agent is told that
+  this may be with another account.
 
 **About TOTP.** Storing the authenticator seed means the broker can produce
 codes. That is still a second factor in practice only because each use needs

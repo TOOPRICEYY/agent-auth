@@ -253,12 +253,17 @@ class BrowserFills:
         self._may_approve = may_approve
         self._clock = clock
         self._busy = False
+        self._asking = None  # the request on the phone now
         self._used: set[str] = set()
         self._cooldown: dict[tuple[str, str], int] = {}
 
     @property
     def _channels(self) -> list[ApprovalChannel]:
         return [c for c in self._channel_source() if c.signed]
+
+    def unanswered(self, request_id: str):
+        asking = self._asking
+        return asking if asking is not None and asking.id == request_id and request_id not in self._used else None
 
     def _counts(self, request, answer) -> bool:
         """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
@@ -334,7 +339,7 @@ class BrowserFills:
             text_offer=text_offer,
             texted=texted,
         )
-        request = signed.request
+        request = self._asking = signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "fill.requested",
@@ -407,7 +412,7 @@ class BrowserFills:
             self._audit.append("fill.rejected", request_id=request.id, why=str(e))
             raise
         finally:
-            self._busy = False
+            self._busy, self._asking = False, None
             for channel in self._channels:
                 try:
                     await channel.cancel(request.id)

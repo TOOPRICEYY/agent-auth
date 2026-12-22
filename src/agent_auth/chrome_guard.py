@@ -112,7 +112,7 @@ SIGN_IN = types.Tool(
         "(fills and sends the form; use it when session answers not_accepted or failed), 'login' (the same, and the "
         "authenticator code if the site asks for one). If the page asks for a code right after the password, the user's "
         "phone is asked for it within the same call: do not ask for it yourself or look for it in their messages. 'code' (authenticator code), 'phone_code' (a code the user "
-        "types on their phone), 'passkey'. account: only when several are stored for the site.\n\n"
+        "types on their phone), 'passkey'. account: only when several are stored for the site and none is its default.\n\n"
         "If the answer is denied, off, refused, not_allowed or not_accepted, do not retry the same way: tell the user."
     ),
     input_schema={

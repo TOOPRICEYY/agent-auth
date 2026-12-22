@@ -331,6 +331,14 @@ the extension changes:
   the extension, and the agent hears how it ended. On by default;
   `agent_fill = false` per site, the phone's "never
   for this site", or withholding the extension's site access turns it off.
+- **The agent can change which account a site uses by default.** That is the
+  one setting it can change, and it gives it no reach: it could always name
+  any account it can list, and each sign-in is approved on a screen that names
+  the account. What is left is that you approve for the wrong account out of
+  habit. So a request never changes account once it is on the phone, a change
+  is recorded with who made it and what was there before, and the agent is told
+  which account was used. Picking another account on the phone approves
+  nothing: it takes the request back and has a new one made.
 - **Session hand-over (`sign_in_my_browser`): a session, never a secret.**
   The broker signs in inside its own browser after the phone approves and
   passes that site's cookies and localStorage to the extension, sealed to its key from a

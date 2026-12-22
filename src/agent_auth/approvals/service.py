@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth import sealed
 from agent_auth.approvals import signing
+from agent_auth.approvals.accounts import AccountSwitched
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
 from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
@@ -116,6 +117,8 @@ class ApprovalService:
         self._pending = 0
         # Requests on their way to an approver now, for the admin apps' "waiting" list.
         self._inflight: dict[str, ApprovalRequest] = {}
+        self._waits: dict[str, list[asyncio.Task]] = {}  # by request id: what listens for its answer
+        self._switched: dict[str, str] = {}  # by request id: the account the owner chose instead
 
     # -- grants ---------------------------------------------------------
 
@@ -185,6 +188,18 @@ class ApprovalService:
             }
             for r in self._inflight.values()
         ]
+
+    def unanswered(self, request_id: str) -> ApprovalRequest | None:
+        return None if request_id in self._used or request_id not in self._waits else self._inflight.get(request_id)
+
+    def switch(self, request_id: str, account: str) -> bool:
+        """End this request, if it still waits; whoever made it gets AccountSwitched (approvals/accounts.py)."""
+        if self.unanswered(request_id) is None or request_id in self._switched:
+            return False
+        self._switched[request_id] = account
+        for task in self._waits[request_id]:
+            task.cancel()
+        return True
 
     def revoke(self, origin: str, account: str | None = None) -> int:
         """End the standing grants for one site (and account), now."""
@@ -432,9 +447,17 @@ class ApprovalService:
                     self._budget.refund()  # nothing rang
                 raise
             waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=partial(self._counts, request))) for c in signed_channels]
+            self._waits[request.id] = waits
             try:
                 for finished in asyncio.as_completed(waits):
-                    signed_decision = await finished
+                    try:
+                        signed_decision = await finished
+                    except asyncio.CancelledError:
+                        if request.id not in self._switched or asyncio.current_task().cancelling():
+                            raise  # whoever asked has gone
+                    if request.id in self._switched:
+                        self._audit.append("approval.switched", request_id=request.id, origin=request.origin, account=request.account)
+                        raise AccountSwitched(self._switched[request.id])
                     if signed_decision is not None:
                         return self.accept(signed_request, signed_decision)
             finally:
@@ -456,6 +479,8 @@ class ApprovalService:
         finally:
             self._pending -= 1
             self._inflight.pop(request.id, None)
+            self._waits.pop(request.id, None)
+            self._switched.pop(request.id, None)
             self._reply_keys.pop(request.id, None)
             for channel in signed_channels:
                 try:

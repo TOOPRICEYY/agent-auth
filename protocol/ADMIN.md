@@ -92,7 +92,11 @@ paired later, is an approver; it is not a second administrator.
 | `audit.verify` | read | | `intact`, `good_entries`, `head` |
 | `security.lockout` | write | `hours` (1 to 720) | refuses every sign-in until then and ends all grants; never shortens one |
 | `security.unlock` | write | | |
-| `vault.list` | read | `brief`, `query`, `limit` (1 to 1000), `offset` | `accounts[]`, `total` (before paging), `offset`. `brief` leaves out per-item detail; `query` keeps accounts whose site or name contains it |
+| `vault.defaults` | read | | `defaults[]`: `origin`, `label` (the account used there when a request names none), `by` (`agent`, `app` or `computer`), `device_id` and `device` (the approver's name, or null) when `by` is `app`, `at` (seconds), `before` (the label before that, or null) |
+| `vault.set_default` | write | `origin`, `label` (null: no default) | `origin`, `changed`, `default` (a row as in `vault.defaults`, or null). Any approver may, as the agent may. `not_found` if no such account is stored there. Not synced between computers |
+| `requests.accounts` | read | `request_id` | `account`, `others[]` (`label`, `default`): the accounts this waiting request could be made for instead. Empty when it cannot: a code after a password, a fill the person started. `not_found` once it no longer waits |
+| `requests.switch_account` | write | `request_id`, `label` | `switched`, `account`. Approves nothing: the request is withdrawn, and a new one, with another id, comes for that account. Only by a device the site accepts as an approver |
+| `vault.list` | read | `brief`, `query`, `limit` (1 to 1000), `offset` | `accounts[]` (each with `default`), `total` (before paging), `offset`. `brief` leaves out per-item detail; `query` keeps accounts whose site or name contains it |
 | `policy.get` | read | `custom_only` | defaults, `sites[]`, `blocked`, `settable`. With `custom_only`, only sites that have rules of their own |
 | `policy.site` | read | `origin` | `written`, `effective`, `custom`, `accounts[]` for one site, whether or not it has rules |
 | `links.list` | read | | `links[]`: `login` (the address a login is stored for), `address` (where it may be used too), `scope` (`code` or `all`, the password included), `at` (seconds) |

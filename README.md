@@ -168,7 +168,8 @@ phone are covered in **[docs/GUIDE.md](docs/GUIDE.md)**.
 | Tool | What it does |
 |---|---|
 | `login(name, url, account?, reason)` | Sign in with stored credentials after phone approval. Returns `signed_in`, `needs_human`, `needs_choice`, `denied`, `no_answer`, `unavailable` or `failed`. With nothing stored, it reuses a live session or hands the window to you. |
-| `list_accounts(url?)` | Stored logins: site, label, methods. Never secrets. |
+| `list_accounts(url?)` | Stored logins: site, label, methods, and which is the site's default. Never secrets. |
+| `set_default_account(url, account)` | Change which login the site uses when none is named. You see that the agent changed it. |
 | `sign_in(name, url)` | Open a visible window for you to sign in by hand. |
 | `complete_sign_in(name)` | Save the session after you signed in. |
 | `browse(name, url?)` | Load a page in the session and return its text. |
@@ -180,8 +181,9 @@ MCP server: a Chrome of the agent's own, which it cannot see into while a
 login is filled. See
 [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md#a-chrome-of-the-agents-own-with-a-guard).
 
-No tool reads or writes a secret, pairs a device or changes policy. Those are
-CLI commands you run yourself (`agent-auth --help`).
+No tool reads or writes a secret, pairs a device or changes policy. The
+one setting an agent can change is a site's default account. The rest are CLI
+commands you run yourself (`agent-auth --help`).
 
 ## Your browser is never touched
 
