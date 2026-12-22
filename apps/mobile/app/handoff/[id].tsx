@@ -187,7 +187,7 @@ export default function HandoffScreen() {
         </Text>
         <ErrorText text={error} />
         <SendingLabel id={id} />
-        <ExpiryLabel secondsLeft={secondsLeft} />
+        <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
         <ActionButton color={theme.approve} label="Open the page here" busy={busy} disabled={busy} onPress={() => void decide("approve")} />
         <ActionButton color={theme.deny} outline label="Decline" disabled={busy} onPress={() => void decide("deny")} />
       </ScrollView>

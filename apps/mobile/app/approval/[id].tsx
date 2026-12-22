@@ -204,7 +204,7 @@ export default function ApprovalScreen() {
 
       <ErrorText text={error} />
       <SendingLabel id={id} />
-      <ExpiryLabel secondsLeft={secondsLeft} />
+      <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
 
       <ActionButton
         color={theme.approve}

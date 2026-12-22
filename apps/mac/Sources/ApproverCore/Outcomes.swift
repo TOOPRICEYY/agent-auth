@@ -65,9 +65,9 @@ public struct Outcomes: Equatable, Sendable {
             guard let at = answered[entries[index].id], askedAt >= at + Self.settle else { continue }
             entries[index].ending = .notAccepted
         }
-        // Requests live two minutes; nothing needs an id after ten.
-        answered = answered.filter { now - $0.value < 600 }
-        unconfirmed = unconfirmed.filter { now - $0.value < 600 }
+        // How long a request lives is the computer's setting, in minutes; nothing needs an id after a day.
+        answered = answered.filter { now - $0.value < 86_400 }
+        unconfirmed = unconfirmed.filter { now - $0.value < 86_400 }
     }
 
     private mutating func add(_ request: ApprovalRequest, id: String, _ ending: Ending, _ now: Int64) {

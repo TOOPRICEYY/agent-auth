@@ -4,13 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, FlatList, Linking, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { clearAnsweredNotifications } from "@/notifications/push";
 import { type Found, type Inbox, emptyInbox, fetchInbox } from "@/approvals/inbox";
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { routeFor } from "@/approvals/useRequest";
 import { transferSummary } from "@/transfer/transfer";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
-import { Banner, Button } from "@/ui/controls";
+import { Banner, Button, ago } from "@/ui/controls";
 import { clock } from "@/ui/request";
 import { useTheme } from "@/ui/theme";
 
@@ -72,10 +73,16 @@ export default function InboxScreen() {
       const current = await loadPairings();
       if (mine !== latest.current) return;
       setPairings(current);
+      const asked = Date.now();
       const next = await fetchInbox(current);
       if (mine !== latest.current) return;
       setInbox(next);
       setNow(Math.floor(Date.now() / 1000));
+      // Only when every computer answered: one that did not may still hold the request a notification is about.
+      if (next.unreachable === 0) {
+        const open = new Set(all(next).map((f) => f.signed.request.id));
+        void clearAnsweredNotifications(open, asked).catch(() => undefined);
+      }
       const permission = await Notifications.getPermissionsAsync().catch(() => null);
       if (mine === latest.current && permission) setPushOff(!permission.granted);
     } catch {
@@ -241,6 +248,7 @@ export default function InboxScreen() {
                 <Text style={{ color: left <= 30 ? theme.deny : theme.muted, fontVariant: ["tabular-nums"] }}>{clock(left)}</Text>
               </View>
               <Text style={{ color: theme.muted }}>{card.detail}</Text>
+              <Text style={{ color: theme.muted }}>Asked {ago(item.signed.request.created_at)}</Text>
               {several ? <Text style={{ color: theme.muted }}>From {computerLabel(item.pairing)}</Text> : null}
             </Pressable>
           </Link>

@@ -27,6 +27,8 @@ public struct ApprovalRequest: Equatable, Sendable {
     public let id: String
     public let brokerID: String
     public let expiresAt: Int64
+    /// When the computer says it asked. For showing its age, nothing else.
+    public let createdAt: Int64
     public let origin: String
     public let account: String
     public let methods: [String]
@@ -55,6 +57,7 @@ public struct ApprovalRequest: Equatable, Sendable {
         self.id = id
         self.brokerID = brokerID
         self.expiresAt = expiresAt
+        self.createdAt = raw["created_at"]?.intValue ?? Int64(Date().timeIntervalSince1970)
         self.origin = origin
         self.account = account
         self.methods = try methods.map { method in

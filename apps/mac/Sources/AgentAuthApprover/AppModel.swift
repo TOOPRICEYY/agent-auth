@@ -485,7 +485,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Asks every computer's relay for waiting requests, each on its own, so
-    /// one that hangs does not hold up the others: a request lives two minutes.
+    /// one that hangs does not hold up the others: a request does not wait for long.
     func refresh() {
         guard phase == .ready else { return }
         for pairing in settings.pairings where polling.insert(pairing.id).inserted {

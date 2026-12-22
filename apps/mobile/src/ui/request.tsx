@@ -8,6 +8,7 @@ import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
+import { ago } from "./controls";
 import { useTheme } from "./theme";
 
 /** The parts every request screen is built from, so the five look and behave the same. */
@@ -56,7 +57,7 @@ export function Loading() {
 
 const GONE_TEXT: Record<Gone, { title: string; body: string }> = {
   expired: { title: "Too late", body: "This request ran out of time. If the agent still needs it, it will ask again." },
-  answered: { title: "Already answered", body: "This request was answered on another device, or the computer withdrew it." },
+  answered: { title: "No longer waiting", body: "This request was answered on another device, or the agent stopped waiting for it." },
   missing: { title: "Nothing to answer", body: "This request has expired or was withdrawn." },
   unsure: { title: "Not confirmed", body: "The request closed before this phone heard back. Check on the computer whether it went through." },
 };
@@ -128,11 +129,12 @@ export function SentView({ title, body, autoClose }: { title: string; body?: str
 
 export const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-export function ExpiryLabel({ secondsLeft }: { secondsLeft: number }) {
+/** How long is left, and how long ago it was asked: with minutes to answer, an old request may no longer be wanted. */
+export function ExpiryLabel({ secondsLeft, askedAt }: { secondsLeft: number; askedAt: number }) {
   const theme = useTheme();
   return (
     <Text style={[rs.small, { color: secondsLeft <= 30 ? theme.deny : theme.muted, textAlign: "center" }]}>
-      Expires in {clock(secondsLeft)}
+      Asked {ago(askedAt)} · expires in {clock(secondsLeft)}
     </Text>
   );
 }

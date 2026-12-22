@@ -153,7 +153,7 @@ export default function TransferScreen() {
 
       <ErrorText text={error} />
       <SendingLabel id={id} />
-      <ExpiryLabel secondsLeft={secondsLeft} />
+      <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
       {card && !mismatch ? (
         <ActionButton color={theme.approve} label="Make it an approver" busy={busy} disabled={busy} onPress={() => void answer("approve")} />
       ) : null}

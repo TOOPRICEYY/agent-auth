@@ -189,7 +189,10 @@ struct RequestCard: View {
             // Counts down, so a request about to lapse is not approved into nothing.
             TimelineView(.periodic(from: Date(), by: 1)) { context in
                 let left = max(0, Int(request.expiresAt) - Int(context.date.timeIntervalSince1970))
-                Text(verbatim: left > 0 ? "Expires in \(left / 60):\(left % 60 < 10 ? "0" : "")\(left % 60)" : "Expired")
+                // With minutes to answer, an old request may no longer be wanted.
+                let age = max(0, Int(context.date.timeIntervalSince1970) - Int(request.createdAt)) / 60
+                let asked = age == 0 ? "Asked just now" : "Asked \(age) min ago"
+                Text(verbatim: left > 0 ? "\(asked) · expires in \(left / 60):\(left % 60 < 10 ? "0" : "")\(left % 60)" : "Expired")
                     .font(.callout)
                     .foregroundColor(left < 20 ? .red : .secondary)
             }
