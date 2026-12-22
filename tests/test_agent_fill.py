@@ -226,11 +226,14 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_fill = false\n')
     off = (await rig.agent()).json()
     assert off["status"] == "off" and "agent_fill = false" in off["detail"]
-    rig.load("")  # filling in Chrome not enabled for the site at all
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = false\n')  # nothing of this site's in Chrome at all
     assert (await rig.agent()).json()["status"] == "off"
     rig.load()
     assert (await rig.agent(account="nobody")).json()["status"] == "refused"
     assert (await rig.agent(fill="passkey")).json()["status"] == "refused"  # none stored
+    rig.load("")  # and with no rules anywhere, a code may not be asked for on just any page
+    assert (await rig.agent(url="https://nothing.example/", fill="phone_code")).json()["status"] == "refused"
+    rig.load()
     assert (await rig.agent(fill="pin")).status_code == 400
     assert (await rig.agent(url="http://example.com/")).status_code == 400
     assert rig.channel.delivered == []
@@ -260,6 +263,49 @@ async def test_the_wrong_tab_in_front_ends_it_without_the_phone(rig):
     assert rig.channel.delivered == []
     # The extension cannot report a Deny that the phone did not sign.
     assert (await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "denied"})).status_code == 400
+
+
+async def test_with_two_chromes_linked_the_one_with_the_tab_gets_it(rig):
+    def poll(who, wait=20):
+        return asyncio.create_task(rig.http.get("/browser/agent-fill/next", params={"wait": wait, "listener": who}))
+
+    async def decline(wish, status, detail):
+        await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": detail})
+
+    main = poll("main")
+    await asyncio.sleep(0.05)
+    asking = rig.agent()
+    wish = (await main).json()["wish"]  # first come, first served
+    agents = poll("agents")
+    await decline(wish, "wrong_tab", "no tab on that site")
+    main = poll("main", 1)  # asks again at once, and does not get the same one again
+    assert (await agents).json()["wish"]["id"] == wish["id"]
+    assert (await main).json()["wish"] is None
+    assert not asking.done()
+    assert (await rig.fill_for(wish))["status"] == "approved"
+    # Claimed: the phone was asked, and nobody passes it on from here.
+    await decline(wish, "wrong_tab", "too late")
+    assert not asking.done()
+    await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "filled", "detail": "Filled."})
+    assert (await asking).json()["status"] == "filled"
+
+
+async def test_when_no_linked_chrome_can_do_it_the_agent_hears_why_from_each(rig):
+    async def chrome(who, status, detail):
+        wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 20, "listener": who})).json()["wish"]
+        await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": detail})
+
+    both = asyncio.gather(chrome("main", "wrong_tab", "No tab there."), chrome("agents", "not_allowed", "Not allowed there."))
+    await asyncio.sleep(0.05)
+    answer = (await asyncio.wait_for(rig.agent(), 5)).json()
+    await both
+    assert answer["status"] == "wrong_tab"
+    assert "No tab there." in answer["detail"] and "Not allowed there." in answer["detail"]
+    assert rig.channel.delivered == []
+    # One that listened lately and does not come back holds the answer up for a moment only.
+    asking = rig.agent()
+    await chrome("main", "wrong_tab", "No tab there.")
+    assert (await asyncio.wait_for(asking, 5)).json() == {"status": "wrong_tab", "detail": "No tab there."}
 
 
 async def test_a_deny_reaches_the_agent_and_never_closes_the_site_until_reopened(rig, monkeypatch, capsys):
@@ -300,8 +346,8 @@ def test_the_agent_may_ask_wherever_filling_is_on_unless_the_site_says_otherwise
     policy = PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = true\n[site."https://bank.example"]\nfill_in_browser = true\nagent_fill = false\n'))
     assert policy.for_origin(ORIGIN).agent_fill is True
     assert policy.for_origin("https://bank.example").agent_fill is False
-    # On by default does not switch filling on: a site nobody named still has none.
-    assert policy.for_origin("https://other.example").fill_in_browser is False
+    # Nor does a site need naming: the phone is the gate.
+    assert policy.for_origin("https://other.example").fill_in_browser is True
 
 
 def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
@@ -319,7 +365,7 @@ def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
     assert native_host.handle({"type": "agent_next"}, Http()) == {"status": "ok", "wish": None}
     native_host.handle({"type": "agent_done", "request": "w1", "status": "filled", "detail": "x" * 999}, Http())
     native_host.handle({"type": "fill", "url": ORIGIN, "account": "a", "methods": ["password"], "browser": {}, "agent_request": "w1", "tab_title": "t" * 999, "reason": "mine"}, Http())
-    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25})
+    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25, "listener": native_host.LISTENER, "guard": ""})
     assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 600
     sent = calls[2][2]
     assert sent["agent_request"] == "w1" and len(sent["tab_title"]) == 120 and "reason" not in sent

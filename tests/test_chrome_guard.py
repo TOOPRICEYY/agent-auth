@@ -334,8 +334,20 @@ async def test_a_request_made_outside_the_guard_never_reaches_the_guarded_chrome
     for made_for, others in (("", "guarded"), ("guarded", ""), ("guarded", "guessed")):
         asking = asyncio.create_task(fills.ask(**ask, browser=made_for))
         await asyncio.sleep(0)
-        assert await fills.next(0.05, others) is None
-        wish = await fills.next(1, made_for)
+        assert await fills.next(0.05, "a", others) is None
+        wish = await fills.next(1, "b", made_for)
         assert "guarded" not in json.dumps(wish.public())  # the extension's answer goes nowhere near the id
         fills.finish(wish.id, "filled", "")
         assert (await asking)["status"] == "filled"
+
+
+async def test_a_chrome_the_request_is_not_for_is_not_waited_for(tmp_path):
+    fills = AgentFills(tmp_path / "blocked.json", AuditLog(tmp_path / "audit.jsonl"))
+    everyday = asyncio.create_task(fills.next(5, "everyday"))
+    await asyncio.sleep(0)
+    asking = asyncio.create_task(fills.ask(origin=SITE, url=LOGIN, account="work", methods=["password"], reason="", browser="guarded"))
+    wish = await fills.next(1, "agent", "guarded")
+    fills.decline(wish.id, "wrong_tab", "No tab.")
+    assert (await asyncio.wait_for(asking, 2))["status"] == "wrong_tab"  # at once: no other Chrome may have it
+    assert not everyday.done()
+    everyday.cancel()

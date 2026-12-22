@@ -390,7 +390,7 @@ struct SiteEditor: View {
 
     static func explain(_ key: String) -> String {
         switch key {
-        case "fill_in_browser": return "The Chrome extension may fill this login, after an approval"
+        case "fill_in_browser": return "This login may be used in your own Chrome, each time after an approval"
         case "agent_fill": return "The agent may ask for that fill (not only you)"
         case "agent_session": return "The agent may ask to sign your Chrome in with a session"
         default: return key

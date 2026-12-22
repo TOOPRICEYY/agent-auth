@@ -22,14 +22,16 @@ passkey (below); the passkey's private key stays with the broker.
    **Load unpacked** and pick the folder the command printed
    (`agent-auth chrome path` prints it again).
 
-3. Allow filling for the sites you want. It is off everywhere until you do.
-   In `~/.agent-auth/policy.toml`:
+3. Nothing to allow: any stored login may be used in this Chrome, each time
+   after an approval on your phone. To keep a site out of it, turn off **Use
+   in Chrome** for that site in the phone app, or in
+   `~/.agent-auth/policy.toml`:
 
-       [site."https://github.com"]
-       fill_in_browser = true
+       [site."https://mybank.example"]
+       fill_in_browser = false
 
-   Then restart the daemon so it reads the change
-   ([guide](GUIDE.md#restarting-the-daemon)).
+   The same line under `[default]` keeps out every site that does not say
+   `true`.
 
 4. Link your phone, once per browser. The first time you fill something, the
    phone says this Chrome is not linked and offers **Scan Chrome's code**.
@@ -79,7 +81,7 @@ No password, code or passkey enters the Chrome the agent can read. The agent
 gets what it would after any login it is allowed to do: a signed-in session on
 that site, and nothing for any other.
 
-It is on by default where `fill_in_browser = true`, uses the same "Let the
+It is on by default, uses the same "Let the
 agent ask" grant on the options page (which now includes Chrome's cookie
 permission for those sites), and is turned off per site with
 `agent_session = false`. The phone's "never for this site" covers it too.
@@ -91,7 +93,7 @@ example) can reach a sign-in page with nobody at the keyboard. It can then ask
 for the fill itself, with the MCP tool `fill_in_my_browser(url, fill, account,
 reason)`. You still approve each one on your phone, and that is all you do.
 
-It is **on by default wherever `fill_in_browser = true`**, and needs one thing
+It is **on by default**, and needs one thing
 from you first: on the extension's options page, under **Let the agent ask**,
 choose the sites (or every site). Chrome lets an extension touch a page nobody
 clicked on only with that grant. Without it no page is looked at and your
@@ -124,6 +126,9 @@ What happens when it asks:
 5. The agent is told how it ended, in words, and what the page did next: it
    moved on, it asks for a code, or it still asks (`not_accepted`). Never a
    value.
+
+With several Chromes linked (yours and the agent's own, say), the request goes
+to each in turn until one has a tab on the site and leave to use it.
 
 If Chrome closes or restarts before that, the request is taken off the phone,
 a sign-in under way in the broker's own browser is stopped, and the agent is
@@ -240,7 +245,10 @@ The points that carry the security:
 - **The four digits tie the approval to your click.** One fill can be pending
   at a time, and its digits are chosen by the extension and shown in its
   menu. A request you did not make shows other digits.
-- **Off by default, per site.** `fill_in_browser` must be set for the site.
+- **On by default, gated by the phone.** No secret or session leaves without
+  an approval for that one use. `fill_in_browser = false` closes a site. The
+  phone is asked to type a code only for sites with a stored login or rules of
+  their own.
 - **The agent can ask, never answer.** `fill_in_my_browser` and
   `sign_in_my_browser` let the agent leave a request (on by default; turn it
   off per site with `agent_fill = false`). The phone still decides, and
@@ -258,11 +266,91 @@ minute is up, or when the tab leaves the site. For an authenticator, what
 waits is two computed codes, not the seed. Nothing secret is written to
 storage or logged.
 
+## Agents with DevTools
+
+If your agent drives Chrome through DevTools (chrome-devtools-mcp, or anything
+else that uses a remote debugging port), either put
+[the guard](#a-chrome-of-the-agents-own-with-a-guard) in front of it, or use
+the session hand-over and passkeys only and turn fills off:
+
+    [default]
+    agent_fill = false
+
+Tested with chrome-devtools-mcp 1.17.0, a test Chrome and a stand-in site:
+
+| | Default settings | No page scripts, headers redacted |
+|---|---|---|
+| Hand-over: is the password anywhere it can read? | no | no |
+| Fill: can it read the password? | yes, with a script in the page | yes, in the body of the sign-in request |
+| The signed-in site's session cookie | readable in the request headers | hidden |
+
+`agent_fill = false` also turns off the passkey request, which goes through the
+same tool. Set `agent_fill = true` again for a site where you want it.
+
+An open debugging port is wider than the agent: any program on the computer
+that can reach it can read every site's cookies in that Chrome, and use the
+extension as it is linked to your phone.
+
+### A Chrome of the agent's own, with a guard
+
+`agent-auth chrome guard` is an MCP server that takes the place of
+chrome-devtools-mcp in your agent's settings. It starts chrome-devtools-mcp
+and a separate Chrome itself, and cuts the agent off while a login is filled:
+
+    claude mcp add chrome -- agent-auth chrome guard
+
+Once, before the first use: ask the agent to list its tabs, which opens this
+Chrome, then in that window open `chrome://extensions`, load the extension (`agent-auth chrome path`
+prints the folder), link your phone, and switch on **Let the agent ask**. Its
+data is in `~/.agent-auth-chrome` (`--profile` to change), never in your own
+Chrome's folder. `--allow https://example.com` limits it to the sites named.
+
+The agent signs in with `sign_in_here(url, fill, account, reason)`. The
+hand-over is the default; `fill="password"`, `"login"`, `"code"` and
+`"phone_code"` fill the page. What the guard does:
+
+1. **Only listed tools reach the agent**: tabs, navigation, snapshots,
+   screenshots, clicks and typing. Nothing that runs script, or reads network
+   requests, the console, memory, traces or files, and only `http` and
+   `https` addresses.
+2. **Every call is refused from before the phone is asked until the fill is
+   over.** Calls already running are waited for first.
+3. **The filled page is cleared before the agent is back.** A tab still
+   showing the document that was filled is loaded afresh. If that fails it is
+   closed, and if that fails too the agent stays cut off. If the site asks for
+   a code within the same document, the agent stays cut off until the code is
+   filled or it gives up with `resume_browser`.
+4. **No other way to ask.** A request from agent-auth's own
+   `fill_in_my_browser` never reaches this Chrome, and fills from the
+   extension's menu are refused in it. Chrome is reached through a pipe, so
+   there is no debugging port.
+
+A pause alone would not do. With chrome-devtools-mcp 1.17.0 the password was
+readable *after* the fill in four ways: in the log of network requests, by a
+script put in the page beforehand, on a page that keeps what was typed and
+shows it again on its Back button, and by Chrome's own Back, which restores a
+page as it was. `tests/test_chrome_guard_e2e.py` tries them.
+
+What it does not cover:
+
+- **An agent with a shell as your user goes round it.** It can start its own
+  Chrome on the same profile, or read the guard's memory of which browser is
+  its own. The guard is for an agent that has tools and no shell.
+- **The site itself.** A page that shows the password later, or an address on
+  that site that runs the agent's script (cross-site scripting), is beyond it.
+- **What a sign-in is used for.** The agent is signed in afterwards.
+- A page whose sign-in lives only in the open document asks again once it has
+  been loaded afresh. Use the hand-over there.
+
 ## What it does not protect against
 
 - **The page, and other extensions on that page, can read a filled field.**
   That is true of every password manager. Fill only on sites you trust with
-  that login, and keep `fill_in_browser` to those sites.
+  that login, and set `fill_in_browser = false` for the others.
+- **An agent that can watch the network sees a filled password, whatever the
+  extension does.** Tools built on Chrome's DevTools (chrome-devtools-mcp, for
+  example) can list the page's requests, and the request that signs in has the
+  password in its body. See [below](#agents-with-devtools).
 - **A program running as you can take what you fill.** Chrome keeps the
   extension's key and the shared secret in your profile folder, and the
   native messaging manifest and launcher are files you own. Something with a

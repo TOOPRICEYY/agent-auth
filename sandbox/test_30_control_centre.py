@@ -48,7 +48,7 @@ def test_a_write_costs_exactly_one_more_face_id(world):
     phone = world.phone
     before = len(phone.prompts())
     site = world.sites["quiet"]
-    phone.admin("policy.set_site", {"origin": site.origin, "set": {"fill_in_browser": True}}, write=True, prompt=f"Allow filling {site.origin}")
+    phone.admin("policy.set_site", {"origin": site.origin, "set": {"fill_in_browser": False}}, write=True, prompt=f"Keep {site.origin} out of Chrome")
     prompts = phone.prompts()[before:]
     assert len(prompts) == 1 and site.origin in prompts[0]["text"], prompts
     got = phone.admin("policy.get")["result"]

@@ -1118,8 +1118,8 @@ async def browser_accounts(url: str):
         return {
             "origin": origin,
             "enabled": False,
-            "detail": f"Filling is off for {origin}. To allow it, open the agent-auth app on your phone: the computer, "
-            f"then Sites, then Allow filling on a site, and enter {origin}. (Or add fill_in_browser = true under "
+            "detail": f"You turned this off for {origin}. To allow it, open the agent-auth app on your phone: the computer, "
+            f"then Sites, find {origin}, and turn on Use in Chrome. (Or change fill_in_browser under "
             f'[site."{origin}"] in the policy file.)',
             "accounts": [],
         }
@@ -1132,11 +1132,23 @@ async def browser_accounts(url: str):
         for a in _broker().vault.accounts(origin)
     ]
     accounts = [a for a in accounts if a["methods"]]
-    if not accounts and otp:
+    if not accounts and otp and _code_may_be_asked(origin):
         # A code typed on the phone needs nothing from the vault, so it can be
-        # offered on a site with no stored login.
+        # offered on a site with no stored login, if the owner gave it rules.
         accounts = [{"label": "code only", "methods": otp}]
     return {"origin": origin, "enabled": True, "accounts": accounts}
+
+
+def _code_may_be_asked(origin: str) -> bool:
+    """Whether the phone may be asked to type a code for this site: one with a stored login, or with rules of its own.
+
+    A password request needs something stored for the site, so it can only ever
+    be about a site of the owner's. A code request needs nothing. Without this
+    any page the agent opens could have the phone ask for a code, and a person
+    can be talked into typing one meant for somewhere else.
+    """
+    broker = _broker()
+    return origin in broker.policy.sites or bool(broker.vault.accounts(origin))
 
 
 class FillIn(BaseModel):
@@ -1230,6 +1242,8 @@ async def _browser_fill(body: FillIn):
     labels = {a.label: a for a in vault.accounts(origin)}
     account = labels.get(body.account)
     stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
+    if not stored and not _code_may_be_asked(origin):
+        return {"status": "refused", "detail": f"nothing is stored for {origin}"}
     if stored and (
         account is None
         or (Method.PASSWORD in stored and not account.has_password)
@@ -1328,8 +1342,8 @@ async def browser_agent_fill(body: AgentFillIn):
     broker = _broker()
     where = f'[site."{origin}"] in the agent-auth policy file'
     if not site.fill_in_browser:
-        return {"status": "off", "detail": f"Filling in Chrome is off for {origin}. The owner allows it with "
-                f"fill_in_browser = true under {where}. Do not retry; tell the user."}
+        return {"status": "off", "detail": f"The owner turned off filling in Chrome for {origin} (fill_in_browser = false; "
+                f"a site is set under {where}). Do not retry; tell the user."}
     if not site.agent_fill:
         return {"status": "off", "detail": f"The owner set agent_fill = false under {where}: the agent may not ask "
                 "for fills on this site. Do not retry; tell the user."}
@@ -1341,6 +1355,9 @@ async def browser_agent_fill(body: AgentFillIn):
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
     if method is Method.OTP:
+        if not _code_may_be_asked(origin):
+            return {"status": "refused", "detail": f"nothing is stored for {origin}, so the phone is not asked for a code "
+                    f"there{_stored_nearby(origin)}"}
         labels = [a.label for a in broker.vault.accounts(origin)]
         account = body.account or (labels[0] if len(labels) == 1 else "code only")
     else:
@@ -1403,8 +1420,8 @@ async def browser_agent_session(body: AgentSessionIn):
     broker = _broker()
     where = f'[site."{origin}"] in the agent-auth policy file'
     if not site.fill_in_browser:
-        return {"status": "off", "detail": f"Signing in the user's Chrome is off for {origin}. The owner allows it "
-                f"with fill_in_browser = true under {where}. Do not retry; tell the user."}
+        return {"status": "off", "detail": f"The owner turned off signing in their Chrome for {origin} (fill_in_browser = false; "
+                f"a site is set under {where}). Do not retry; tell the user."}
     if not site.agent_session:
         return {"status": "off", "detail": f"The owner set agent_session = false under {where}. Do not retry; tell the user."}
     if not ISOLATED:
@@ -1705,11 +1722,11 @@ async def _browser_passkey(body: PasskeyAskIn):
 
 
 @app.get("/browser/agent-fill/next")
-async def browser_agent_fill_next(request: Request, wait: float = 25.0, guard: str = ""):
+async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener: str = "", guard: str = ""):
     """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
     fills = _broker().agent_fills
     wish = await _while_chrome_waits(
-        request, None, fills.next(max(0.0, min(wait, 25.0)), guard), late=lambda w: w and fills.put_back(w)
+        request, None, fills.next(max(0.0, min(wait, 25.0)), listener[:64], guard), late=lambda w: w and fills.put_back(w)
     )
     if isinstance(wish, dict):
         wish = None  # that Chrome has closed; whatever this answers, nobody reads it
@@ -1737,7 +1754,9 @@ async def browser_agent_fill_done(body: AgentFillDone):
     """The extension saying how an agent's request ended. Words for the agent; nothing depends on them."""
     if body.status not in _AGENT_DONE:
         raise HTTPException(400, "unknown status")
-    return {"status": "ok", "known": _broker().agent_fills.finish(body.id, body.status, body.detail)}
+    fills = _broker().agent_fills
+    end = fills.decline if body.status in ("wrong_tab", "not_allowed") else fills.finish
+    return {"status": "ok", "known": end(body.id, body.status, body.detail)}
 
 
 class EnrolIn(BaseModel):

@@ -269,13 +269,11 @@ def main(argv: list[str] | None = None) -> None:
         print(f"  2. Load unpacked, and choose: {folder}")
         print("  3. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
         print()
-        print("Filling is off for every site until you allow it. In the policy file, for each site:")
+        print("Every login used in this browser is approved on your phone first. For the agent to ask for one,")
+        print("switch on 'Let the agent ask' on the extension's options page, for the sites you choose or for")
+        print("every site. To keep a site out of this browser, in the policy file or the phone app:")
         print('  [site."https://example.com"]')
-        print("  fill_in_browser = true")
-        print()
-        print("On those sites the agent may also ask for a fill (you approve each on your phone, which says")
-        print("the agent asked). To stop that for a site, add agent_fill = false beside it. For it to work at")
-        print("all, switch on 'Let the agent ask' on the extension's options page.")
+        print("  fill_in_browser = false")
         return
     if cmd == "relay":
         from agent_auth import ensure_home, relay_service, separate

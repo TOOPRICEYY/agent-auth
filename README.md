@@ -175,6 +175,11 @@ phone are covered in **[docs/GUIDE.md](docs/GUIDE.md)**.
 | `list_sessions()` | Named sessions and whether a window is open. |
 | `revoke(name)` | Delete a session and its browser profile. |
 
+For an agent that needs a whole browser, `agent-auth chrome guard` is a second
+MCP server: a Chrome of the agent's own, which it cannot see into while a
+login is filled. See
+[docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md#a-chrome-of-the-agents-own-with-a-guard).
+
 No tool reads or writes a secret, pairs a device or changes policy. Those are
 CLI commands you run yourself (`agent-auth --help`).
 

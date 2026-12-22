@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import secrets
 import struct
 import sys
 import threading
@@ -30,6 +31,8 @@ from typing import BinaryIO
 import httpx
 
 from agent_auth import BASE, HOME, browser_headers
+
+LISTENER = secrets.token_hex(8)  # tells this Chrome's wait for the agent from another's; means nothing else
 
 HOST_NAME = "com.agentauth.fill"
 # The extension's ID follows from the public key in its manifest.json, so it
@@ -122,7 +125,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
             }
             r = http.post("/browser/passkey", json=body, timeout=FILL_WAIT_S)
         elif kind == "agent_next":
-            r = http.get("/browser/agent-fill/next", params={"wait": 25, "guard": guard_id()}, timeout=40.0)
+            r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "guard": guard_id()}, timeout=40.0)
         elif kind == "agent_done":
             body = {"id": str(message.get("request", "")), "status": str(message.get("status", "")),
                     "detail": str(message.get("detail") or "")[:600]}
