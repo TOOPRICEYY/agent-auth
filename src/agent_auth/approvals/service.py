@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer, wait_counted
+from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     AgentInfo,
@@ -415,7 +415,12 @@ class ApprovalService:
             agent=request.agent.model_dump(),
         )
         try:
-            await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
+            try:
+                await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
+            except ChannelUnavailable:
+                if self._budget is not None:
+                    self._budget.refund()  # nothing rang
+                raise
             waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=self._counts)) for c in signed_channels]
             try:
                 for finished in asyncio.as_completed(waits):
@@ -429,6 +434,9 @@ class ApprovalService:
             if self._budget is not None:
                 self._budget.unanswered(request.origin)
             raise ApprovalTimeout("nobody answered the approval request in time")
+        except ChannelUnavailable as e:
+            self._audit.append("approval.unavailable", request_id=request.id, why=str(e))
+            raise ApprovalUnavailable(str(e)) from e
         except MalformedAnswer as e:
             self._audit.append("approval.rejected", request_id=request.id, why=str(e))
             raise ApprovalRejected(str(e)) from e

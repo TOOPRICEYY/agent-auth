@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer, wait_counted
+from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable, check_browser
 from agent_auth.approvals.models import (
@@ -300,7 +300,12 @@ class Handovers:
             methods=[m.value for m in methods], asked_by=asked_by,
         )
         try:
-            await asyncio.gather(*(c.deliver(pending.signed) for c in channels))
+            try:
+                await asyncio.gather(*(c.deliver(pending.signed) for c in channels))
+            except ChannelUnavailable:
+                if self._budget is not None:
+                    self._budget.refund()  # nothing rang
+                raise
             waits = [
                 asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedSessionDecision, admit=self._counts))
                 for c in channels
@@ -339,6 +344,9 @@ class Handovers:
             if self._budget is not None:
                 self._budget.unanswered(origin)
             raise FillUnavailable("nobody answered on the phone in time")
+        except ChannelUnavailable as e:
+            self._audit.append("handover.unavailable", request_id=request.id, why=str(e))
+            raise FillUnavailable(str(e)) from e
         except MalformedAnswer as e:
             self._audit.append("handover.rejected", request_id=request.id, why=str(e))
             raise FillRejected(str(e)) from e

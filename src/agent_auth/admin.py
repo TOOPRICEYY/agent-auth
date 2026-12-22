@@ -324,6 +324,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
     import asyncio
 
     from agent_auth.approvals import transfer
+    from agent_auth.approvals.channels.base import ChannelUnavailable
     from agent_auth.approvals.channels.relay import RelayChannel
     from agent_auth.approvals.models import TRANSFER_TTL_S, SignedTransferDecision
     from agent_auth.vault.local import LocalVault
@@ -396,7 +397,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
         log.append("vault.transfer_denied", to=new.device_id, via=holder.device_id)
         print(e)
         return 1
-    except (transfer.TransferRejected, httpx.HTTPError) as e:
+    except (transfer.TransferRejected, ChannelUnavailable, httpx.HTTPError) as e:
         print(f"Transfer failed: {e}")
         return 1
     log.append("vault.keys_transferred", to=new.device_id, via=holder.device_id, items=total)

@@ -10,6 +10,10 @@ class MalformedAnswer(Exception):
     """What a channel brought back is not a decision at all. Callers report it as a rejected answer."""
 
 
+class ChannelUnavailable(Exception):
+    """The channel could not carry the request. The message is safe to show to the agent."""
+
+
 class ApprovalChannel(Protocol):
     """Carries a signed request to the human and a signed decision back.
 

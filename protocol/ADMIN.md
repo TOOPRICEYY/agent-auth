@@ -103,10 +103,10 @@ few hundred accounts does not fit the relay's envelope (below).
 
 | Method and path | Caller |
 |---|---|
-| `POST /v1/mailboxes/{id}/admin` `{envelope}` | device |
+| `POST /v1/mailboxes/{id}/admin` `{envelope}` | device; with `?wait=20` it answers `200 {envelope}` with the result if that comes in time, otherwise (and on a relay from before this) `202`, then ask `/result` |
 | `GET /v1/mailboxes/{id}/admin?wait=25` | broker, returns `{calls: [{id, envelope}]}`; at least once (a call unanswered 5 s after it was handed out is handed out again) |
 | `POST /v1/mailboxes/{id}/admin/{cid}/result` `{envelope}` | broker |
-| `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device, delivered once |
+| `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device; kept for 5 minutes, so it may be asked for again |
 
 A relay from before this channel answers 404; the app says "update the relay".
 
