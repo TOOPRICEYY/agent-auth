@@ -77,7 +77,9 @@ export default function TransferScreen() {
         sig: out.sig,
         ...(out.signedEndorsement ? { endorsement: out.signedEndorsement } : {}),
       });
-      result = { shared: out.decision.keys.length, skipped: out.skipped };
+      const released = new Set(out.decision.keys.map((k) => k.item));
+      const whole = transferSummary({ ...request, items: request.items.filter((i) => released.has(i.item)) }).logins;
+      result = { shared: whole, skipped: out.skipped };
     });
     if (ok) setSent({ verdict, ...result });
   }
@@ -88,7 +90,7 @@ export default function TransferScreen() {
         title="Confirmed"
         body={
           `It can now approve sign-ins, and unlock ${sent.shared} saved login${sent.shared === 1 ? "" : "s"}.` +
-          (sent.skipped > 0 ? ` ${sent.skipped} could not be opened and were left out.` : "")
+          (sent.skipped > 0 ? ` ${sent.skipped} saved item${sent.skipped === 1 ? "" : "s"} could not be opened and ${sent.skipped === 1 ? "was" : "were"} left out.` : "")
         }
       />
     ) : (
@@ -119,7 +121,7 @@ export default function TransferScreen() {
 
       <Card>
         <Text style={[rs.body, rs.left, { color: theme.text }]}>
-          It will be able to approve sign-ins, and to unlock {summary.items} saved login{summary.items === 1 ? "" : "s"} on{" "}
+          It will be able to approve sign-ins, and to unlock {summary.logins} saved login{summary.logins === 1 ? "" : "s"} on{" "}
           {summary.sites.length} site{summary.sites.length === 1 ? "" : "s"}, the same as this phone.
         </Text>
         {summary.sites.slice(0, 8).map((site) => (

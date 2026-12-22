@@ -28,8 +28,12 @@ export interface UnlockedKey {
 export interface DeviceKey {
   publicKey(): Promise<string>;
   encPublicKey(): Promise<string>;
-  /** Prompts for biometrics once, runs `use`, then wipes the keys. Rejects if the user cancels. */
-  unlock<T>(prompt: string, use: (key: UnlockedKey) => T): Promise<T>;
+  /**
+   * Prompts for biometrics once, runs `use`, then wipes the keys. Rejects if the user cancels.
+   * `read` fetches the stored entry in place of the prompt here, for a caller
+   * whose own Face ID covers it too (passkeys/enclave.ts).
+   */
+  unlock<T>(prompt: string, use: (key: UnlockedKey) => T, read?: (item: string) => Promise<string | null>): Promise<T>;
   destroy(): Promise<void>;
 }
 
@@ -89,11 +93,10 @@ export class SoftwareDeviceKey implements DeviceKey {
     return pk;
   }
 
-  async unlock<T>(prompt: string, use: (key: UnlockedKey) => T): Promise<T> {
-    const stored = await SecureStore.getItemAsync(SECRET, {
-      requireAuthentication: true,
-      authenticationPrompt: prompt,
-    });
+  async unlock<T>(prompt: string, use: (key: UnlockedKey) => T, read?: (item: string) => Promise<string | null>): Promise<T> {
+    const stored = read
+      ? await read(SECRET)
+      : await SecureStore.getItemAsync(SECRET, { requireAuthentication: true, authenticationPrompt: prompt });
     if (!stored) throw new Error("device key is missing; pair again");
     const both = b64uDecode(stored);
     if (both.length !== 64) throw new Error("device key is from an older version; pair again");

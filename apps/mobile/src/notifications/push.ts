@@ -4,6 +4,8 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+import { RelayUnreachable } from "@/relay/client";
+
 /**
  * Push here is a doorbell. The payload carries a request id and nothing else;
  * the app fetches the signed request from the relay and verifies it before
@@ -77,7 +79,11 @@ export async function registerForPush(): Promise<PushTarget[]> {
   return targets;
 }
 
-/** Tell one relay mailbox where to ring. Returns the provider it accepted, or null. */
+/**
+ * Tell one relay mailbox where to ring. Returns the provider it accepted, or
+ * null when it answered and took none: it will not ring this phone. Throws
+ * when the relay could not be reached, which says nothing about its push.
+ */
 export async function setPushTarget(
   relay: { setPushTarget(provider: PushTarget["provider"], target: string): Promise<void> },
   targets: PushTarget[],
@@ -86,7 +92,8 @@ export async function setPushTarget(
     try {
       await relay.setPushTarget(provider, target);
       return provider;
-    } catch {
+    } catch (e) {
+      if (e instanceof RelayUnreachable) throw e;
       // This relay does not run that provider (or refused the token); try the next.
     }
   }

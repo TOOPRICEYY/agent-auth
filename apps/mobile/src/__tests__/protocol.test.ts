@@ -224,7 +224,7 @@ describe("key transfer to a second phone", () => {
     const { decision, skipped } = buildTransferDecision(request, "dev_test", "approve", LIVE, newPhone, releaser());
     expect(skipped).toBe(1);
     expect(decision.keys.map((k) => k.item)).toEqual(["itm_test"]);
-    expect(transferSummary(request)).toEqual({ items: 2, sites: ["https://bank.example", "https://github.com"] });
+    expect(transferSummary(request)).toEqual({ logins: 2, sites: ["https://bank.example", "https://github.com"] });
   });
 
   it("round-trips a device card and rejects other codes", () => {

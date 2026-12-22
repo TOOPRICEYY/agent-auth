@@ -129,13 +129,14 @@ export default function Sites() {
         <Row
           title="Never let the agent ask"
           detail={site.blocked ? "On: every request for this site is refused" : "Off"}
-          right={<Toggle value={site.blocked} disabled={busy || (site.blocked && !owner)} onChange={(v) => void (v ? block(open.origin) : unblock(open.origin))} />}
+          right={<Toggle label="Never let the agent ask" value={site.blocked} disabled={busy || (site.blocked && !owner)} onChange={(v) => void (v ? block(open.origin) : unblock(open.origin))} />}
         />
         <Row
           title="Ask every time"
           detail={timed ? `Off: one approval may last up to ${duration(site.max_grant_ttl_s)}` : "On"}
           right={
             <Toggle
+              label="Ask every time"
               value={!timed}
               disabled={busy || (!timed && !owner)}
               onChange={(v) => void change(v ? { approval: "always" } : { approval: "grant", max_grant_ttl: "1h" }, v ? "Ask every time" : "Allow approvals of up to 1 hour")}
@@ -150,6 +151,7 @@ export default function Sites() {
             detail={f.detail}
             right={
               <Toggle
+                label={f.title}
                 value={!!site[f.key]}
                 disabled={busy || (!site[f.key] && !owner)}
                 onChange={(v) => void change({ [f.key]: v }, `${v ? "Turn on" : "Turn off"} “${f.title}”`)}
@@ -162,6 +164,7 @@ export default function Sites() {
           detail="Refuse approvals from a Mac for this site"
           right={
             <Toggle
+              label="Phone only"
               value={site.approvers.length === 1 && site.approvers[0] === "phone"}
               disabled={busy || !owner}
               onChange={(v) => void change({ approvers: v ? ["phone"] : ["phone", "mac"] }, v ? "Require a phone" : "Allow a Mac to approve")}
@@ -178,6 +181,7 @@ export default function Sites() {
               title={METHOD_WORDS[m]}
               right={
                 <Toggle
+                  label={METHOD_WORDS[m]}
                   value={on}
                   disabled={busy || (!on && !owner)}
                   onChange={(v) => void change({ methods: v ? [...site.methods, m] : site.methods.filter((x) => x !== m) }, `${v ? "Allow" : "Stop"} “${METHOD_WORDS[m]}”`)}

@@ -86,8 +86,9 @@ export function checkTransfer(
 }
 
 /** For the screen: how much is being handed over. */
-export function transferSummary(request: TransferRequest): { items: number; sites: string[] } {
-  return { items: request.items.length, sites: [...new Set(request.items.map((i) => i.origin))].sort() };
+export function transferSummary(request: TransferRequest): { logins: number; sites: string[] } {
+  // One login is several items (password, authenticator seed); people count logins.
+  return { logins: new Set(request.items.map((i) => `${i.origin}\n${i.account}`)).size, sites: [...new Set(request.items.map((i) => i.origin))].sort() };
 }
 
 export class TransferMismatch extends Error {

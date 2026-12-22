@@ -3,7 +3,7 @@ import * as Crypto from "expo-crypto";
 import { publicKeyOf } from "@/crypto/p256";
 import { RelayClient, RelayRefused, RelayUnreachable } from "@/relay/client";
 import { loadIdentity } from "@/storage/identity";
-import { type Pairing, computerLabel, savePairing } from "@/storage/pairingStore";
+import { type Pairing, computerLabel, updatePairing } from "@/storage/pairingStore";
 
 import { isCancelled } from "@/crypto/cancelled";
 
@@ -37,6 +37,15 @@ interface ReadSession {
   secret: Uint8Array;
   expiresAt: number;
   transportKey: string;
+}
+
+/** What `session.open` answers. */
+interface Opened {
+  session: string;
+  expires_at: number;
+  transport_key: string;
+  computer?: string;
+  you_are_owner?: boolean;
 }
 
 // Kept in memory only, per computer. Gone when the app is closed.
@@ -163,6 +172,27 @@ export class AdminClient {
     }
   }
 
+  /**
+   * Right after pairing: ask the computer whether it has recorded this phone,
+   * and what the phone is to it. One Face ID, which also opens the read
+   * session, so the computer's screens open without another.
+   *
+   * "unknown" is the computer saying it did not take the pairing. Throws when
+   * it does not answer, or Face ID is cancelled: the pairing may still be good.
+   */
+  async greet(): Promise<"approver" | "waiting" | "unknown"> {
+    try {
+      const session = await this.openSession(5);
+      sessions.set(this.pairing.brokerId, session);
+      held.delete(this.pairing.brokerId);
+      return "approver";
+    } catch (e) {
+      if (e instanceof AdminRefused && e.code === "not_confirmed") return "waiting";
+      if (e instanceof AdminRefused && e.code === "unknown_device") return "unknown";
+      throw e;
+    }
+  }
+
   private async readWith<T>(session: ReadSession, op: string, args: Record<string, unknown>): Promise<T> {
     const call = buildCall({
       op,
@@ -205,33 +235,42 @@ export class AdminClient {
     }
   }
 
-  private async openSession(): Promise<ReadSession> {
+  /** `tries` above 1: ask again while the computer says it does not know this phone, which it needs a moment for after pairing. */
+  private async openSession(tries = 1): Promise<ReadSession> {
     const secret = newSecretKey(random);
     const replySecret = newSecretKey(random);
     try {
-      const call = buildCall({
-        op: "session.open",
-        args: { read_key: publicKeyOf(secret), ttl_s: SESSION_S },
-        brokerId: this.pairing.brokerId,
-        deviceId: this.pairing.deviceId,
-        replyKey: publicKeyOf(replySecret),
-        nowS: now(),
-        random,
-      });
-      const signed = await (await deviceKey()).unlock(`View ${this.label()}`, (k) => ({ call, sig: k.sign(call) }));
-      const data = await this.exchange<{
-        session: string;
-        expires_at: number;
-        transport_key: string;
-        computer?: string;
-        you_are_owner?: boolean;
-      }>(call.id, signed, openWith(replySecret));
+      // A call can be used once, so each try is its own, all signed in the one Face ID.
+      const calls = Array.from({ length: tries }, () =>
+        buildCall({
+          op: "session.open",
+          args: { read_key: publicKeyOf(secret), ttl_s: SESSION_S },
+          brokerId: this.pairing.brokerId,
+          deviceId: this.pairing.deviceId,
+          replyKey: publicKeyOf(replySecret),
+          nowS: now(),
+          random,
+        }),
+      );
+      const prompt = tries > 1 ? "Finish pairing with this computer" : `View ${this.label()}`;
+      const signed = await (await deviceKey()).unlock(prompt, (k) => calls.map((call) => ({ call, sig: k.sign(call) })));
+      let data: Opened | undefined;
+      for (const [i, one] of signed.entries()) {
+        try {
+          data = await this.exchange<Opened>(one.call.id, one, openWith(replySecret), false, tries > 1 ? 8 : 20);
+          break;
+        } catch (e) {
+          if (!(e instanceof AdminRefused && e.code === "unknown_device") || i === signed.length - 1) throw e;
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+      if (!data) throw new AdminUnavailable(`${this.label()} did not answer.`);
       transportKeys.set(this.pairing.brokerId, data.transport_key);
       if (typeof data.you_are_owner === "boolean") owners.set(this.pairing.brokerId, data.you_are_owner);
       if (data.computer && data.computer !== this.pairing.computerName) {
         // Remembered so lists and Face ID prompts can call the computer by name.
         this.pairing.computerName = data.computer;
-        void savePairing(this.pairing).catch(() => undefined);
+        void updatePairing(this.pairing.brokerId, { computerName: data.computer }).catch(() => undefined);
       }
       return { id: data.session, secret, expiresAt: data.expires_at, transportKey: data.transport_key };
     } catch (e) {
@@ -251,21 +290,36 @@ export class AdminClient {
     envelope: unknown,
     open: Parameters<typeof openResult>[2],
     change = false,
+    waitS = 20,
   ): Promise<T> {
-    try {
-      await this.relay.postAdmin(envelope);
-    } catch (e) {
-      throw this.transportProblem(e);
-    }
     // The computer answers within a second or two when it is running. A change
     // gets longer: giving up on one that is still being made invites doing it twice.
-    for (let i = 0; i < (change ? 3 : 2); i++) {
-      let raw;
-      try {
-        raw = await this.relay.adminResult(callId, 20);
-      } catch (e) {
-        if (change) throw new AdminUnanswered(`Lost the connection to ${this.label()} before it answered. The change may have been made: pull down to check before trying again.`);
-        throw this.transportProblem(e);
+    const rounds = change ? 3 : 2;
+    let lost = 0;
+    let raw: unknown | null = null;
+    try {
+      raw = await this.relay.postAdmin(envelope, waitS);
+    } catch (e) {
+      // A connection lost while waiting: the relay may hold the call, or its answer by now.
+      if (!(e instanceof RelayUnreachable && e.mayHaveArrived)) throw this.transportProblem(e);
+      lost = 1;
+    }
+    for (let i = 0; i < rounds; i++) {
+      if (raw === null) {
+        try {
+          raw = await this.relay.adminResult(callId, waitS);
+        } catch (e) {
+          if (e instanceof RelayUnreachable && lost < 3) {
+            lost += 1;
+            await new Promise((r) => setTimeout(r, 1000));
+            i -= 1;
+            continue;
+          }
+          if (change) throw new AdminUnanswered(`Lost the connection to ${this.label()} before it answered. The change may have been made: pull down to check before trying again.`);
+          // 404 here: the relay restarted and forgot the call. An old relay without the channel already said so above.
+          if (e instanceof RelayRefused && e.status === 404) throw new AdminUnavailable("The relay restarted before the answer came. Pull down to try again.");
+          throw this.transportProblem(e);
+        }
       }
       if (raw === null) continue;
       const answer: AdminAnswer<T> = openResult<T>(

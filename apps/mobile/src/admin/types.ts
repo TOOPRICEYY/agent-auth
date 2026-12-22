@@ -22,6 +22,14 @@ export interface Status {
   you_are_owner?: boolean;
 }
 
+/** `prompts.get`: how long an agent must wait after a request nobody answered. */
+export interface PromptRules {
+  unanswered_wait_s: number;
+  default_s: number;
+  min_s: number;
+  max_s: number;
+}
+
 export interface DeviceRow {
   device_id: string;
   name: string;

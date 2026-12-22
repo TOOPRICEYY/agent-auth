@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { type Found, type Inbox, emptyInbox, fetchInbox } from "@/approvals/inbox";
 import { routeFor } from "@/approvals/useRequest";
+import { transferSummary } from "@/transfer/transfer";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
 import { Banner, Button } from "@/ui/controls";
 import { clock } from "@/ui/request";
@@ -35,7 +36,7 @@ function describe(found: Found): { title: string; detail: string; urgent: boolea
     case "handoff":
       return { title: found.signed.request.origin, detail: "Sign in by hand, on this phone", urgent: true };
     case "transfer": {
-      const n = found.signed.request.items.length;
+      const n = transferSummary(found.signed.request).logins;
       return { title: `Confirm ${found.signed.request.new_device.name}`, detail: `A new approver · ${n} saved login${n === 1 ? "" : "s"}`, urgent: true };
     }
   }
@@ -141,6 +142,8 @@ export default function InboxScreen() {
 
   const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now) : [];
   const several = pairings.length > 1;
+  // Not said of a computer that cannot be reached: that is the bigger news, and stands above.
+  const silent = pairings.filter((p) => p.push === false && !inbox?.unreachableComputers.some((u) => u.brokerId === p.brokerId));
 
   return (
     <FlatList
@@ -160,6 +163,11 @@ export default function InboxScreen() {
           {inbox && inbox.dropped > 0 ? (
             <Banner
               text={`${inbox.dropped} request${inbox.dropped === 1 ? "" : "s"} did not come from a paired computer and ${inbox.dropped === 1 ? "was" : "were"} ignored.`}
+            />
+          ) : null}
+          {!pushOff && silent.length > 0 ? (
+            <Banner
+              text={`Notifications are off for ${silent.map(computerLabel).join(" and ")}: its relay cannot ring this phone, so its requests only show while this app is open. On the computer, “agent-auth relay status” says why.`}
             />
           ) : null}
           {pushOff ? (

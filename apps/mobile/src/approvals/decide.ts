@@ -75,6 +75,15 @@ export function releaseKeys(request: ApprovalRequest, deviceId: string, releaser
     });
 }
 
+/**
+ * True when the login needs saved secrets and this phone cannot unlock all of
+ * them: it was paired after they were saved, or it is not confirmed yet.
+ */
+export function lacksKeys(request: Pick<ApprovalRequest, "keys">, deviceId: string): boolean {
+  const mine = new Set(request.keys.filter((k) => k.device_id === deviceId).map((k) => k.item));
+  return request.keys.some((k) => !mine.has(k.item));
+}
+
 export function buildDecision(
   request: ApprovalRequest,
   deviceId: string,

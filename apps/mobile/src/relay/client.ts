@@ -10,7 +10,11 @@ export class RelayRefused extends Error {
 
 /** The relay did not answer at all: no network, Tailscale off, or it took too long. */
 export class RelayUnreachable extends Error {
-  constructor(readonly host: string) {
+  constructor(
+    readonly host: string,
+    /** It was silent for a while rather than unreachable at once, so it may have taken the message. */
+    readonly mayHaveArrived = false,
+  ) {
     super(`Could not reach the relay at ${host}`);
   }
 }
@@ -31,6 +35,7 @@ export class RelayClient {
   private async call(method: string, path: string, body?: unknown, allow404 = false, waitS = 0): Promise<Response> {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), TIMEOUT_MS + waitS * 1000);
+    const started = Date.now();
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl.replace(/\/$/, "")}/v1/mailboxes/${this.mailbox}${path}`, {
@@ -40,7 +45,7 @@ export class RelayClient {
         signal: abort.signal,
       });
     } catch {
-      throw new RelayUnreachable(this.baseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, ""));
+      throw new RelayUnreachable(this.baseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, ""), Date.now() - started > 1500);
     } finally {
       clearTimeout(timer);
     }
@@ -68,9 +73,16 @@ export class RelayClient {
     return ((await response.json()) as { requests: PendingEnvelope[] }).requests;
   }
 
-  /** Queue a signed admin call (protocol/ADMIN.md). Throws RelayRefused(404) on a relay without the admin channel. */
-  async postAdmin(envelope: unknown): Promise<void> {
-    await this.call("POST", "/admin", { envelope });
+  /**
+   * Queue a signed admin call (protocol/ADMIN.md) and wait up to `waitS` for
+   * its result. Null when none came in time, or from a relay that does not
+   * wait here: ask `adminResult`. Throws RelayRefused(404) on a relay without
+   * the admin channel.
+   */
+  async postAdmin(envelope: unknown, waitS: number): Promise<unknown | null> {
+    const response = await this.call("POST", `/admin?wait=${waitS}`, { envelope }, false, waitS);
+    if (response.status !== 200) return null;
+    return ((await response.json()) as { envelope?: unknown }).envelope ?? null;
   }
 
   /** Long-poll for an admin result. Null when none came within `waitS`. */
@@ -81,7 +93,22 @@ export class RelayClient {
   }
 
   async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedFillDecision | SignedSessionDecision | SignedHandoffDecision): Promise<void> {
-    await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
+    let maybeSent = false;
+    // Sent again after a dropped connection: it is one signed answer, and the
+    // computer takes the first copy that counts and ignores the rest.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
+        return;
+      } catch (e) {
+        // An earlier copy whose reply was lost got there, was used, and the request is closed.
+        if (attempt > 0 && maybeSent && e instanceof RelayRefused && e.status === 404) return;
+        if (!(e instanceof RelayUnreachable) && !(e instanceof RelayRefused && e.status >= 500)) throw e;
+        maybeSent ||= e instanceof RelayRefused || e.mayHaveArrived;
+        if (attempt === 2) throw e;
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
   }
 
   /**

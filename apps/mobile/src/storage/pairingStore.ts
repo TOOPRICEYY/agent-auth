@@ -12,6 +12,8 @@ export interface Pairing {
   pairedAt: number;
   /** The computer's name as its broker reports it (status.get), or one set on this phone. */
   computerName?: string;
+  /** False when its relay would not ring this phone, true when it will, absent when that is not known. */
+  push?: boolean;
 }
 
 // Each pairing is its own entry, with an index beside them: secure storage
@@ -75,6 +77,24 @@ export async function savePairing(pairing: Pairing): Promise<void> {
   const ids = await index();
   if (!ids.includes(pairing.brokerId)) await SecureStore.setItemAsync(INDEX, JSON.stringify([...ids, pairing.brokerId]));
   cached = null;
+}
+
+/**
+ * Change what is remembered about a paired computer. Read again first: it may
+ * have been unpaired meanwhile, and saving a stale copy would bring it back.
+ */
+export function updatePairing(brokerId: string, change: Pick<Partial<Pairing>, "computerName" | "push">): Promise<void> {
+  // One at a time: two at once would each read the pairing as it was and undo the other.
+  updates = updates.catch(() => undefined).then(() => applyUpdate(brokerId, change));
+  return updates;
+}
+
+let updates: Promise<void> = Promise.resolve();
+
+async function applyUpdate(brokerId: string, change: Pick<Partial<Pairing>, "computerName" | "push">): Promise<void> {
+  const current = (await loadPairings()).find((p) => p.brokerId === brokerId);
+  if (!current || Object.entries(change).every(([k, v]) => current[k as keyof Pairing] === v)) return;
+  await savePairing({ ...current, ...change });
 }
 
 export async function removePairing(brokerId: string): Promise<void> {

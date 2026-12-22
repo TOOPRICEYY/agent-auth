@@ -58,7 +58,8 @@ export function sendErrorText(e: unknown, pairing?: Pairing): string {
   return e instanceof Error && e.message ? e.message : "Could not send your answer.";
 }
 
-const RECHECK_MS = 6000;
+const RECHECK_MS = 4000;
+const CONFIRM_GONE_MS = 2500;
 
 /**
  * Everything the five request screens share: finding the request, the expiry
@@ -126,11 +127,14 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
   useEffect(() => {
     if (!pairing) return;
     let alive = true;
+    // Two in a row: a relay that has just restarted lists nothing until the computer puts the request back.
+    let missing = 0;
     const check = async () => {
       if (sending.current || settled.current) return;
       try {
         const ids = await relayFor(pairing).pendingIds();
-        if (alive && !sending.current && !settled.current && !ids.includes(id)) {
+        missing = ids.includes(id) ? 0 : missing + 1;
+        if (alive && !sending.current && !settled.current && missing >= 2) {
           forgetRequest(id);
           setState({ kind: "gone", why: "answered" });
         }
@@ -138,13 +142,19 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
         // Unreachable right now: the send will say so if it still is.
       }
     };
-    const timer = setInterval(check, RECHECK_MS);
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const timer = setInterval(() => {
+      void check().then(() => {
+        if (alive && missing === 1) again = setTimeout(() => void check(), CONFIRM_GONE_MS);
+      });
+    }, RECHECK_MS);
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") void check();
     });
     return () => {
       alive = false;
       clearInterval(timer);
+      clearTimeout(again);
       sub.remove();
     };
   }, [pairing, id]);
@@ -165,9 +175,15 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
         forgetRequest(id);
         return true;
       } catch (e) {
-        if (e instanceof RelayRefused && (e.status === 409 || e.status === 404 || e.status === 410)) {
+        const refused = e instanceof RelayRefused ? e.status : 0;
+        const live = expiresAt !== undefined && expiresAt > Math.floor(Date.now() / 1000);
+        if (refused === 404 && live) {
+          // Withdrawn, or the relay restarted and the computer is about to put
+          // it back. The checks above settle which; until then it can be tried again.
+          setError("The relay does not have this request right now. If it is still open it will be back in a few seconds: try again then.");
+        } else if (refused === 409 || refused === 404 || refused === 410) {
           forgetRequest(id);
-          setState({ kind: "gone", why: e.status === 409 ? "answered" : "expired" });
+          setState({ kind: "gone", why: refused === 409 ? "answered" : "expired" });
         } else {
           setError(sendErrorText(e, pairing));
         }
@@ -177,7 +193,7 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
         setBusy(false);
       }
     },
-    [id, pairing],
+    [id, pairing, expiresAt],
   );
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);

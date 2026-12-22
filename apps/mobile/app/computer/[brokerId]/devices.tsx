@@ -1,15 +1,28 @@
-import { router, useLocalSearchParams } from "expo-router";
-import { useState } from "react";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useCallback, useState } from "react";
 import { Alert, RefreshControl, ScrollView, Text, View } from "react-native";
 
 import { AdminClient } from "@/admin/client";
 import { forgetAnswers, mayLoosen, useComputer, useRead, useWrite } from "@/admin/hooks";
 import type { DeviceRow } from "@/admin/types";
+import { fetchInbox } from "@/approvals/inbox";
 import { goHome } from "@/approvals/useRequest";
 import { type PinnedBrowser, loadBrowsers } from "@/storage/browserStore";
-import { removePairing } from "@/storage/pairingStore";
+import { loadPairings, removePairing } from "@/storage/pairingStore";
 import { Banner, Button, Field, Heading, LinkText, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
+
+/** The request to scan a new device's code, once it reaches this phone. Null if it has not in 8 seconds. */
+async function transferFor(brokerId: string, deviceId: string): Promise<string | null> {
+  const pairings = (await loadPairings()).filter((p) => p.brokerId === brokerId);
+  for (let i = 0; i < 8; i++) {
+    const { transfers } = await fetchInbox(pairings);
+    const found = transfers.find((t) => t.signed.request.new_device.device_id === deviceId);
+    if (found) return found.signed.request.id;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return null;
+}
 
 export default function Devices() {
   const theme = useTheme();
@@ -20,8 +33,14 @@ export default function Devices() {
   const owner = mayLoosen(client);
   const [open, setOpen] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [waitingFor, setWaitingFor] = useState<string | null>(null);
   const [browsers, setBrowsers] = useState<PinnedBrowser[] | null>(null);
-  if (browsers === null) void loadBrowsers().then(setBrowsers, () => setBrowsers([]));
+  // Read on every visit: "Link a browser…" below comes back here.
+  useFocusEffect(
+    useCallback(() => {
+      void loadBrowsers().then(setBrowsers, () => setBrowsers([]));
+    }, []),
+  );
 
   const me = list.data?.devices.find((d) => d.is_you);
 
@@ -67,6 +86,11 @@ export default function Devices() {
   async function confirm(d: DeviceRow) {
     const out = await write.run(`Confirm ${d.name} as an approver`, "devices.grant_keys", { device_id: d.device_id, via: me?.device_id });
     if (!out) return;
+    // The computer sends the request that carries the keys a moment later. Go straight to it.
+    setWaitingFor(d.name);
+    const id = await transferFor(brokerId, d.device_id);
+    setWaitingFor(null);
+    if (id) return router.push({ pathname: "/transfer/[id]", params: { id } });
     Alert.alert(
       "Now scan its code",
       `A request to confirm ${d.name} will appear on this phone's home screen in a moment. Open it and scan the code shown on ${d.name} (Settings on a phone, “This Mac” in the Mac app).`,
@@ -110,7 +134,7 @@ export default function Devices() {
                     <Text style={{ color: theme.muted }}>
                       Confirm it only if it is yours and in front of you. You will scan its code with this phone.
                     </Text>
-                    <Button filled label={`Confirm ${d.name}…`} busy={write.busy} onPress={() => void confirm(d)} />
+                    <Button filled label={`Confirm ${d.name}…`} busy={write.busy || waitingFor !== null} onPress={() => void confirm(d)} />
                   </>
                 ) : (
                   <Text style={{ color: theme.muted }}>Only the first approver paired with this computer can confirm it.</Text>
@@ -120,9 +144,13 @@ export default function Devices() {
               <LinkText disabled={write.busy || !name.trim() || name.trim() === d.name} onPress={() => void rename(d)}>
                 Save the new name
               </LinkText>
-              <LinkText danger disabled={write.busy} onPress={() => unpair(d)}>
-                {d.pending ? "Remove it…" : "Unpair…"}
-              </LinkText>
+              {d.is_you || owner ? (
+                <LinkText danger disabled={write.busy} onPress={() => unpair(d)}>
+                  {d.pending ? "Remove it…" : "Unpair…"}
+                </LinkText>
+              ) : (
+                <Text style={{ color: theme.muted }}>Only the first approver paired with this computer can remove another.</Text>
+              )}
             </View>
           ) : null}
         </View>

@@ -2,6 +2,7 @@ import { Stack, router } from "expo-router";
 import * as Notifications from "expo-notifications";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
+import { AppState } from "react-native";
 
 import { requestIdFrom } from "@/notifications/push";
 import { refreshPushTargets } from "@/pairing/pair";
@@ -11,7 +12,12 @@ export default function RootLayout() {
   const theme = useTheme();
 
   useEffect(() => {
-    refreshPushTargets().catch(() => undefined);
+    const refresh = () => void refreshPushTargets().catch(() => undefined);
+    refresh();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") refresh();
+    });
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {
