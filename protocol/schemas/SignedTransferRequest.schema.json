@@ -32,6 +32,19 @@
           "title": "Account",
           "type": "string"
         },
+        "code": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: a seed that stays on phones; sealed under sealed.code_key_info.",
+          "title": "Code"
+        },
         "ct": {
           "title": "Ct",
           "type": "string"

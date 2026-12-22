@@ -32,7 +32,7 @@ def test_a_thousand_sites_import_in_one_vault_write(rig, monkeypatch):  # noqa: 
     real = os.replace
     monkeypatch.setattr(local.os, "replace", lambda src, dst: (writes.append(str(dst)), real(src, dst))[1])
     done = ok(app.write(api, "vault.import", {"sites": sites, "confirm": "import"}, {"file": export}))
-    assert done["counts"] == {"password": N, "totp": 0, "passkey": 0, "skipped": 0}
+    assert done["counts"] == {"password": N, "totp": 0, "passkey": 0, "skipped": 0, "logins": N}
     assert len(broker.vault.accounts()) == N
     assert len([w for w in writes if w.endswith("vault.json")]) == 1
 

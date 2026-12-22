@@ -688,6 +688,18 @@ if [ "$MIGRATE" = "1" ] && [ -d "$LOGIN_HOME/.agent-auth" ]; then
   done
 fi
 
+# Two vaults on one machine look like lost logins: this broker reads its own and never mentions the other.
+if as_owner "$LOGIN_USER" /bin/test -s "$LOGIN_HOME/.agent-auth/vault.json"; then
+  if ! as_owner "$SERVICE_USER" /bin/test -e "$SERVICE_HOME/.agent-auth/vault.json"; then
+    echo "    NOTE: $LOGIN_HOME/.agent-auth holds a vault that this install does not use, so its logins"
+    echo "    will not be listed. Run this again with --migrate to copy it. Nothing in it was changed."
+  elif ! as_owner "$LOGIN_USER" /bin/cat "$LOGIN_HOME/.agent-auth/vault.json" \
+      | as_owner "$SERVICE_USER" /usr/bin/cmp -s - "$SERVICE_HOME/.agent-auth/vault.json"; then
+    echo "    NOTE: $LOGIN_HOME/.agent-auth/vault.json is still there and differs from the vault this install"
+    echo "    uses. A login missing from 'vault list' may be in it. It was left alone."
+  fi
+fi
+
 BROKER_NOTE=""
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "==> broker service, as $SERVICE_USER, started at boot"

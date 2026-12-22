@@ -235,15 +235,7 @@ struct ImportCard: View {
             Text("Nothing in this file can be imported.").foregroundColor(.secondary)
         }
         if !preview.sites.isEmpty { sitePicker(preview.sites) }
-        if !preview.skipped.isEmpty {
-            DisclosureGroup("Not importable (\(preview.skipped.reduce(0) { $0 + $1.origins.count }))") {
-                ForEach(preview.skipped, id: \.reason) { skip in
-                    Text(verbatim: "\(skip.reason): \(skip.origins.prefix(8).joined(separator: ", "))"
-                        + (skip.origins.count > 8 ? " and \(skip.origins.count - 8) more" : ""))
-                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
+        if !preview.skipped.isEmpty { leftOut(preview.skipped) }
         ForEach(preview.notes, id: \.self) { note in
             Text(verbatim: "Note: \(note)").font(.caption).foregroundColor(.secondary)
         }
@@ -269,6 +261,16 @@ struct ImportCard: View {
             }
     }
 
+    private func leftOut(_ skipped: [LocalImport.Skipped]) -> some View {
+        DisclosureGroup("Not importable (\(skipped.reduce(0) { $0 + $1.count }))") {
+            ForEach(skipped, id: \.reason) { skip in
+                Text(verbatim: "\(skip.count) × \(skip.reason): \(skip.origins.prefix(8).joined(separator: ", "))"
+                    + (skip.origins.count > 8 ? " and \(skip.origins.count - 8) more" : ""))
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     @ViewBuilder
     private func doneView(_ result: LocalImport.Imported) -> some View {
         Text(
@@ -277,6 +279,13 @@ struct ImportCard: View {
                 + "they were. Your other linked computers receive them on their next sync."
         )
         .fixedSize(horizontal: false, vertical: true)
+        if let others = result.notChosen, others > 0 {
+            Text("\(others) other site(s) in the file were not ticked and were not imported.").foregroundColor(.orange)
+        }
+        if !result.leftOut.isEmpty { leftOut(result.leftOut) }
+        if let total = result.storedLogins {
+            Text("That computer's vault now holds \(total) login(s).").font(.callout).foregroundColor(.secondary)
+        }
         if importer.file != nil {
             Divider()
             Text("Delete the export").font(.headline)

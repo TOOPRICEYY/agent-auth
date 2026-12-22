@@ -414,6 +414,9 @@ function validWish(wish) {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const DRAW_MS = 5_000; // how long a page gets to draw its sign-in form before "there is none" is believed
 const STEP_MS = 20_000; // how long an approved value waits for the step of the sign-in that asks for it
+const TEXT_MS = 30_000; // how long choosing "text me a code" on a page may take in all,
+const TEXT_IDLE_MS = 8_000; // and since the last thing that could be pressed
+const PRESSED_MS = 1_000;
 const RESULT_MS = 12_000; // how long a site gets to take a login before the agent is told it did not
 
 /**
@@ -487,6 +490,51 @@ async function asksForCodeAt(tabId) {
     const shows = await look(tabId, now.origin);
     seen = shows.some((d) => d.code) && !shows.some((d) => d.password) ? seen + 1 : 0;
     if (seen >= 2) return now.origin; // twice: not a page on its way out
+    await pause(300);
+  }
+  return null;
+}
+
+/**
+ * The owner wants a texted code: get there on the page, as a person would.
+ * Returns { offer }, the site's own words, when the next press would have the
+ * text sent and the owner has not seen them yet; { at }, the address that asks
+ * for the texted code, once it was sent; or null where that could not be done.
+ * `way` carries what was pressed from the one to the other. No secret is involved.
+ */
+async function haveItTexted(tabId, origin, way) {
+  let calm = 0;
+  let changed = Date.now();
+  const until = changed + TEXT_MS;
+  while (Date.now() < until && Date.now() - changed < TEXT_IDLE_MS) {
+    if (!(await stillOn(tabId, origin))) {
+      const at = way.sent ? await asksForCodeAt(tabId) : null;
+      return at && { at };
+    }
+    const seen = [];
+    try {
+      // One document at a time, and one press before everything is looked at again.
+      for (const id of await framesOf(tabId, origin)) {
+        const [{ result }] = await inPage({ target: { tabId, documentIds: [id] }, func: onPage, args: [origin, "text", way] });
+        if (result) seen.push(result);
+        if (result?.did || result?.several || result?.offer) break;
+      }
+    } catch {
+      // between two pages
+    }
+    const last = seen.at(-1);
+    if (last?.several) return null;
+    if (last?.offer) return { offer: last.offer };
+    if (last?.did) {
+      way.pressed.push(last.did);
+      way.sent ||= Boolean(last.sends);
+      changed = Date.now();
+      calm = 0;
+      await pause(PRESSED_MS);
+      continue;
+    }
+    calm = way.sent && seen.some((s) => s.code) ? calm + 1 : 0;
+    if (calm >= 3) return { at: origin };
     await pause(300);
   }
   return null;
@@ -596,6 +644,20 @@ async function askAndFill(wish, tab, site, done, before = "") {
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
     });
+    if (answer.status === "text_instead") {
+      const way = wish.way ? { ...wish.way, agreed: true } : { pressed: [], sent: false, agreed: false };
+      const got = await haveItTexted(tabId, site.origin, way);
+      const at = got?.at ?? site.origin;
+      const step = got && (await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, offer: got.offer }).catch(() => null));
+      if (step?.status === "ok") {
+        const now = await chrome.tabs.get(tabId);
+        const next = { ...wish, origin: at, methods: step.methods, way: got.offer ? way : undefined };
+        return await askAndFill(next, now, { origin: at, url: `${at}/` }, done, got.offer ? before : `${before}The user had the site text the code. `);
+      }
+      Object.assign(mine, { status: "failed", detail: "The text option could not be chosen on the page. The agent was told to do it." });
+      await done("text_me", `${before}The user wants the site to text them a code, and has agreed to being texted, but that option could not be chosen automatically. Choose it on the page yourself (if there are several phone numbers, ask the user which), then ask with fill=phone_code.`);
+      return;
+    }
     if (answer.status !== "approved") {
       // The broker has already told the agent; this is for the menu. Unless
       // the broker never heard the question (the native host could not reach

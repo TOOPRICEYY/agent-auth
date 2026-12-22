@@ -359,6 +359,12 @@ the extension changes:
   that rents out names below its own and is missing from the Public Suffix
   List, a tenant's address could be offered for linking; the phone shows it
   in full. `links.json` is the broker's; writing it makes a link.
+- **"Text me instead" presses buttons on the site, and nothing else.** Up to
+  three: other ways, the text option, and the site's own confirmation. Only on
+  the address the request named, only after a signed answer, and the one that
+  has the text sent only after a second one, made over the site's own words.
+  Those words come from the page, so a page can lie in them; what it can gain
+  is a text to a number it already has.
 - **Texted codes are only as private as your messages.** agent-auth takes them
   from your phone, sealed to the extension, and never reads Messages. An
   agent with access to Messages or mail on the computer can read them there,

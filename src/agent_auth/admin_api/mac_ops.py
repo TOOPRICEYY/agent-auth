@@ -333,7 +333,15 @@ def vault_import(broker, args: dict, ctx: Ctx) -> dict:
     except NoDevice as e:
         raise AdminError("no_approver", str(e)) from e
     _sync(broker, ctx)
-    return {"imported": True, "counts": counts, "sites": sorted(chosen_origins)}
+    return {
+        "imported": True,
+        "counts": counts,
+        "sites": sorted(chosen_origins),
+        # So that the answer accounts for the whole file, not only for what went well.
+        "not_chosen": len({e.origin for e in parsed.entries} - chosen_origins),
+        "left_out": import_store.left_out(parsed),
+        "stored_logins": len(broker.vault.accounts()),
+    }
 
 
 # -- policy --------------------------------------------------------------------

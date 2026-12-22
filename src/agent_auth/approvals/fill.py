@@ -49,6 +49,7 @@ from agent_auth.approvals.models import (
     SealedCode,
     SignedFillDecision,
     SignedFillRequest,
+    TextOffer,
     Verdict,
     WrappedKey,
 )
@@ -76,6 +77,10 @@ class FillDenied(FillError):
     pass
 
 
+class FillTextInstead(FillError):
+    """Not this code: the owner wants the site to text one, and will then type that."""
+
+
 class FillUnavailable(FillError):
     pass
 
@@ -94,7 +99,7 @@ def check_browser(browser: FillBrowser) -> None:
         raise FillRejected("the extension's key or nonce is malformed")
 
 
-_ONLY_IF_SENT = frozenset({"asked_by", "never_for_agent", "login_origin", "link"})
+_ONLY_IF_SENT = frozenset({"asked_by", "never_for_agent", "login_origin", "link", "instead"})
 
 
 def wire(decision: FillDecision) -> dict:
@@ -132,6 +137,9 @@ def build_request(
     code_origins: list[str] | None = None,
     follows: bool = False,
     codes: list[SealedCode] | None = None,
+    can_text: bool = False,
+    text_offer: TextOffer | None = None,
+    texted: bool = False,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -153,7 +161,10 @@ def build_request(
         link=link,
         code_origins=code_origins or None,
         follows=follows or None,
-        codes=(codes or None) if Method.OTP in methods else None,
+        codes=(codes or None) if Method.OTP in methods and text_offer is None and not texted else None,
+        can_text=can_text or None,
+        text_offer=text_offer,
+        texted=texted or None,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -186,8 +197,12 @@ def accept(
         raise FillRejected("answer does not match the request contents")
     if now >= request.expires_at:
         raise FillRejected("answer arrived after the request expired")
+    if decision.verdict is Verdict.DENY and decision.instead == "text" and request.can_text:
+        raise FillTextInstead("the owner wants the site to text a code")
     if decision.verdict is Verdict.DENY:
         raise FillDenied("the fill was denied on the phone")
+    if request.text_offer is not None:
+        raise FillRejected("the site has not sent a code yet, so there was nothing to approve")
     if decision.asked_by != request.asked_by:
         # A phone that approved an agent's request without saying it knew the
         # agent asked showed its owner the wrong screen.
@@ -276,6 +291,9 @@ class BrowserFills:
         code_origins: list[str] | None = None,
         follows: bool = False,
         codes: list[SealedCode] | None = None,
+        can_text: bool = False,
+        text_offer: TextOffer | None = None,
+        texted: bool = False,
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -313,6 +331,9 @@ class BrowserFills:
             code_origins=code_origins,
             follows=follows,
             codes=codes,
+            can_text=can_text,
+            text_offer=text_offer,
+            texted=texted,
         )
         request = signed.request
         self._audit.append(
@@ -344,6 +365,9 @@ class BrowserFills:
                     self._used.add(request.id)
                     try:
                         decision = accept(signed, answer, self._devices, self._may_approve, int(self._clock()))
+                    except FillTextInstead:
+                        self._audit.append("fill.text_instead", request_id=request.id, origin=origin)
+                        raise  # a choice, not a no: nothing has to cool down
                     except FillDenied:
                         self._cooldown[(origin, account)] = int(self._clock()) + DENY_COOLDOWN_S
                         # accept() checked the signature before it looked at the

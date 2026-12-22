@@ -405,7 +405,8 @@ function Review(props: { plan: Plan; client: AdminClient; computer: string; sour
       <ScrollView contentContainerStyle={styles.screen}>
         <Banner tone="ok" text={stored.length ? `Saved ${stored.join(", ")} on ${computer}.` : `Nothing new to save on ${computer}.`} />
         {counts.skipped ? <Text style={{ color: theme.muted }}>{some(counts.skipped, "item was", "items were")} already there and left as they were.</Text> : null}
-        {tooLong.length ? <Banner text={`Too long to store: ${tooLong.map(bare).join(", ")}.`} /> : null}
+        {tooLong.length ? <Banner text={`Not saved, too long to store: ${tooLong.map(bare).join(", ")}.`} /> : null}
+        {plan.unsealable.length ? <Banner text={`Not saved, because this phone may not approve for them: ${plan.unsealable.map(bare).join(", ")}.`} /> : null}
         {plan.leftOut.length ? <LeftOut names={plan.leftOut} /> : null}
         <Button filled label="Done" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} />
       </ScrollView>
@@ -438,6 +439,9 @@ function Review(props: { plan: Plan; client: AdminClient; computer: string; sour
       ) : null}
       {plan.leftOut.length ? <LeftOut names={plan.leftOut} /> : null}
       <Banner text={error} />
+      {error && sent.current.size ? (
+        <Banner text={`Only ${sent.current.size} of ${sealed.current?.length} parts are saved so far. Try again sends the rest.`} />
+      ) : null}
       <Button
         filled
         label={progress ? "" : error ? "Try again" : "Import with Face ID"}

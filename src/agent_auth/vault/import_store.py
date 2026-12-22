@@ -13,13 +13,15 @@ from __future__ import annotations
 from contextlib import nullcontext
 
 from agent_auth.vault.importers import Entry, Parsed
+from agent_auth.vault.local import PHONE_CODE
 
 
 def stored_index(vault) -> tuple[set[tuple[str, str, str]], set[str]]:
     """(origin, label, kind) of every stored item, and every stored passkey's credential id. No secrets."""
     items = vault.export()["items"].values()
     return (
-        {(i["origin"], i["label"], i["kind"]) for i in items},
+        # A seed kept on the phone is a stored seed: a file must not put a copy the computer can use in its place.
+        {(i["origin"], i["label"], "totp" if i["kind"] == PHONE_CODE else i["kind"]) for i in items},
         {i["meta"].get("credential_id") for i in items if i["kind"] == "passkey"},
     )
 
@@ -47,11 +49,16 @@ def already_stored(entry: Entry, have: set, have_passkeys: set) -> int:
     return n + sum((entry.origin, entry.label, k) in have for k in ("password", "totp") if getattr(entry, k))
 
 
+def left_out(parsed: Parsed) -> list[dict]:
+    """What in the file cannot be imported, by reason. `count` is entries: several can share one origin, or have none."""
+    out: dict[str, list[str]] = {}
+    for s in parsed.skipped:
+        out.setdefault(s.reason, []).append(s.origin or "(no web address)")
+    return [{"reason": r, "origins": sorted(set(o)), "count": len(o)} for r, o in sorted(out.items())]
+
+
 def preview(parsed: Parsed, index: tuple[set, set] | None) -> dict:
     """What a person sees before choosing: per origin, counts only. `index` None = vault not read."""
-    skipped: dict[str, set[str]] = {}
-    for s in parsed.skipped:
-        skipped.setdefault(s.reason, set()).add(s.origin or "(no web address)")
     return {
         "format": parsed.format,
         "sites": [
@@ -65,7 +72,7 @@ def preview(parsed: Parsed, index: tuple[set, set] | None) -> dict:
             }
             for origin, entries in by_origin(parsed).items()
         ],
-        "skipped": [{"reason": r, "origins": sorted(o)} for r, o in sorted(skipped.items())],
+        "skipped": left_out(parsed),
         "notes": list(parsed.notes),
         "has_passkeys": any(e.passkeys for e in parsed.entries),
     }
@@ -74,17 +81,22 @@ def preview(parsed: Parsed, index: tuple[set, set] | None) -> dict:
 def import_entries(vault, audit, entries: list[Entry], *, replace: bool, source: str) -> dict[str, int]:
     """Store `entries` (already chosen by the person). Raises the vault's NoDevice if nothing can be sealed.
 
-    Returns counts: password, totp, passkey (stored), skipped (already there).
+    Returns counts: password, totp, passkey (stored), skipped (already there), and
+    `logins`, the accounts something was stored for. All or nothing: if this
+    raises, nothing was stored, and the audit log says nothing was.
     """
-    have, have_passkeys = stored_index(vault)
-    counts = {"password": 0, "totp": 0, "passkey": 0, "skipped": 0}
+    counts = {"password": 0, "totp": 0, "passkey": 0, "skipped": 0, "logins": 0}
     batch = getattr(vault, "batch", None)
     with batch() if batch else nullcontext():
-        _store(vault, audit, entries, have, have_passkeys, counts, replace=replace, source=source)
+        # Read with the vault's lock held, so that an entry stored a moment ago is seen and kept.
+        stored = _store(vault, entries, *stored_index(vault), counts, replace=replace)
+    for entry, kinds in stored:
+        audit.append("vault.imported", origin=entry.origin, account=entry.label, kinds=kinds, source=source)
     return counts
 
 
-def _store(vault, audit, entries, have, have_passkeys, counts, *, replace: bool, source: str) -> None:
+def _store(vault, entries, have, have_passkeys, counts, *, replace: bool) -> list[tuple[Entry, list[str]]]:
+    stored = []
     for entry in entries:
         done = []
         for kind, value in (("password", entry.password), ("totp", entry.totp)):
@@ -106,4 +118,6 @@ def _store(vault, audit, entries, have, have_passkeys, counts, *, replace: bool,
         for kind in done:
             counts[kind] += 1
         if done:
-            audit.append("vault.imported", origin=entry.origin, account=entry.label, kinds=sorted(set(done)), source=source)
+            counts["logins"] += 1
+            stored.append((entry, sorted(set(done))))
+    return stored

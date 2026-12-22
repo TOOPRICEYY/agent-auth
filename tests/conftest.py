@@ -87,7 +87,7 @@ class Phone:
 def phone_decide_fill(
     phone: Phone, signed_request, pin: bytes, verdict: Verdict = Verdict.APPROVE, *, otp: str | None = None,
     pinned_key: str | None = None, decided_at: int | None = None, never: bool = False, old_app: bool = False,
-    link: str | None = None, unlinkable: bool = False,
+    link: str | None = None, unlinkable: bool = False, text_instead: bool = False,
 ):
     """What the app does for a browser fill: re-seal the item keys to the Chrome it pinned, and MAC the answer.
 
@@ -130,6 +130,11 @@ def phone_decide_fill(
         **({"login_origin": request.login_origin} if request.login_origin and not (old_app or unlinkable) else {}),
         **({"link": link or ("all" if "password" in request.methods else "code")} if request.link == "ask" and not (old_app or unlinkable) else {}),
     )
+    if text_instead:  # signed like any deny, with nothing about addresses
+        assert request.can_text
+        decision = FillDecision(**{k: v for k, v in fill.wire(decision).items() if k not in ("login_origin", "link", "never_for_agent")}
+                                | {"verdict": Verdict.DENY, "keys": [], "instead": "text"})
+        return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, fill.wire(decision)))
     from agent_auth.approvals.canonical import b64u_encode
 
     decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())

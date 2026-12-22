@@ -28,19 +28,21 @@ final class ImportTests: XCTestCase {
         // As `vault.import` answers a preview (mac_ops.py, import_store.preview).
         let preview = try JSON.parse(
             #"""
-            {"imported": false, "preview": {"format": "Chrome/Edge CSV", "sites": [{"origin": "https://github.com", "accounts": 1, "passwords": 1, "totps": 0, "passkeys": 0, "already_stored": 0}], "skipped": [{"reason": "not HTTPS: a secret typed there can be read in transit", "origins": ["http://insecure.example"]}], "notes": ["CSV exports never contain passkeys"], "has_passkeys": false}}
+            {"imported": false, "preview": {"format": "Chrome/Edge CSV", "sites": [{"origin": "https://github.com", "accounts": 1, "passwords": 1, "totps": 0, "passkeys": 0, "already_stored": 0}], "skipped": [{"reason": "not HTTPS: a secret typed there can be read in transit", "origins": ["http://insecure.example"], "count": 3}], "notes": ["CSV exports never contain passkeys"], "has_passkeys": false}}
             """#)
         guard case .preview(let p) = LocalImport.outcome(fromAnswer: preview) else { return XCTFail("not a preview") }
         XCTAssertEqual(p.sites.map(\.origin), ["https://github.com"])
         XCTAssertEqual(p.sites[0].alreadyStored, 0)
         XCTAssertEqual(p.skipped.first?.origins, ["http://insecure.example"])
+        XCTAssertEqual(p.skipped.first?.count, 3)
 
         // ...and an import (import_store.import_entries counts).
         let done = try JSON.parse(
-            #"{"imported": true, "counts": {"password": 1, "totp": 0, "passkey": 2, "skipped": 1}, "sites": ["https://gitlab.com"]}"#)
+            #"{"imported": true, "counts": {"password": 1, "totp": 0, "passkey": 2, "skipped": 1}, "sites": ["https://gitlab.com"], "not_chosen": 4, "left_out": [{"reason": "no web address", "origins": [], "count": 2}], "stored_logins": 9}"#)
         XCTAssertEqual(
             LocalImport.outcome(fromAnswer: done),
-            .imported(.init(passwords: 1, totps: 0, passkeys: 2, alreadyStored: 1, sites: ["https://gitlab.com"])))
+            .imported(.init(passwords: 1, totps: 0, passkeys: 2, alreadyStored: 1, sites: ["https://gitlab.com"], notChosen: 4,
+                leftOut: [.init(reason: "no web address", origins: [], count: 2)], storedLogins: 9)))
 
         // A site that is not a plain origin makes the whole preview unusable rather than half shown.
         let odd = try JSON.parse(

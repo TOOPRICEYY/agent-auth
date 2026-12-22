@@ -131,7 +131,10 @@ def fill_in_my_browser(
     user's phone asks them for it (a texted code is typed there) and you wait,
     up to several minutes. Ask for a code yourself only where a page asks for
     one later. Never look for a code in the user's messages or mail, and never
-    press a page's "text me a code" yourself without asking the user.
+    press a page's "text me a code" yourself without asking the user, unless
+    the answer is text_me: then they chose it on their phone and it could not be
+    pressed for you. If a site asks afterwards whether to trust or remember this
+    browser, do not agree on the user's behalf: decline or skip it.
     A login stored for another address of the same site can be used too: the
     user's phone asks them to link the two addresses the first time.
     `account` is needed only when several are stored for the site.

@@ -756,7 +756,7 @@ def vault_import(
         for skip in preview["skipped"]:
             reason, shown = skip["reason"], skip["origins"]
             more = f" and {len(shown) - 8} more" if len(shown) > 8 else ""
-            say(f"  {reason}: {', '.join(shown[:8])}{more}")
+            say(f"  {skip['count']} x {reason}: {', '.join(shown[:8])}{more}")
     for note in parsed.notes:
         say(f"Note: {note}")
     if has_passkeys:
@@ -821,12 +821,14 @@ def vault_import(
             _sync(home)
         print(json.dumps({"preview": preview, "imported": {
             "passwords": counts["password"], "totps": counts["totp"], "passkeys": counts["passkey"],
-            "already_stored": counts["skipped"], "sites": sorted(selected)}}))
+            "already_stored": counts["skipped"], "logins": counts["logins"], "sites": sorted(selected)}}))
         return 0
     _sync(home)
     print(
         f"\nImported {counts['password']} password(s), {counts['totp']} authenticator seed(s) and "
-        f"{counts['passkey']} passkey(s); {counts['skipped']} already stored and left as they were.\n"
+        f"{counts['passkey']} passkey(s) for {counts['logins']} account(s); {counts['skipped']} already stored and left as they were.\n"
+        f"Not imported: {len(by_origin.keys() - selected)} other site(s) you did not choose, and {len(parsed.skipped)} "
+        f"entries that cannot be (listed above). The vault now holds {len(vault.accounts())} account(s).\n"
         "Each is sealed to your approvers; linked computers receive them on the next sync.\n"
     )
     print(_SHRED)

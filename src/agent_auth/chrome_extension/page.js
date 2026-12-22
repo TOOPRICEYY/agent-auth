@@ -20,6 +20,8 @@ export function frameOrigin() {
  *           only; no field's value is read out. Asked before the phone is
  *           rung, so a request that could not be carried out costs no
  *           approval, and again afterwards, to say how it went.
+ *   "text"  press the next thing on the way to having the site text a code.
+ *           Asked only after the owner chose that on the phone.
  *   "fill"  put `what` ({ username, password, code }) into the fields it
  *           belongs in. Returns { filled, submitted, refused? }.
  *
@@ -229,6 +231,81 @@ export function onPage(origin, step, what = {}, how = {}) {
     (at.length > 1 && at.slice(1).every((el) => el.maxLength === 1)) ||
     codeLike(at[0]) ||
     /authenticator|verification code|security code|two.?(factor|step)|2.?step|2fa|one.?time (code|pass)|\d.?digit code|enter (the|your) code/i.test(document.body?.innerText ?? "");
+
+  // -- having the site text a code
+
+  if (step === "text") {
+    // At most one press per call. `what.pressed`: what was pressed before. `what.agreed`: the owner has seen what
+    // the site says about it, so the press that has it sent may be made. Until then that one is only reported.
+    const pressed = new Set(what.pressed);
+    const TEXT = /^(text|sms)( message)?$|\b(text|sms)\b.*(\b(me|messages?|codes?|send|get|phone|mobile|number|verif\w+)\b|[*•·xX.…-]{2,}\W*\d{2,4}\b)|\b(send|get|receive|use|via|by)\b.*\b(text|sms)\b/i;
+    const WAYS = /\b(other|another|different|more|alternat\w+)\b.*\b(ways?|options?|methods?)\b|\b(can.?t|cannot|don.?t|do not)\b.*\b(use|access|have)\b.*\b(app|authenticator|device|code)\b/i;
+    const SEND = /^(send|continue|next|get|request|agree|text)\b/i;
+    const NEVER = /\bsize\b|resend|again|didn.?t|not receive|\b(terms|policy|privacy|rates|learn|help|cancel|back|whatsapp|unsubscribe|opt.?out|stop|remove|delete|add|change|edit|update|trust)\b|e-?mail|\bcall\b|voice/i;
+    const MASKED = /[*•·xX…]{2,}[^\da-z]*(\d{2,4})\b/i;
+    const tidy = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+    const isRadio = (el) => el.matches("input[type=radio], [role=radio]");
+    const picked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
+    const words = (el) => tidy((isRadio(el) && ([...(el.labels ?? [])].map((l) => l.textContent).join(" ") || el.getAttribute("aria-label") || named(el))) || says(el));
+    const beside = (el) =>
+      tidy((el.getAttribute("aria-describedby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ") || el.getAttribute("aria-description"));
+    const can = (el) =>
+      el.matches("button, a, summary, input[type=submit], input[type=button], input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]") &&
+      // A radio is often drawn by something else, and is itself too small to be seen.
+      (isRadio(el) || shown(el)) && !el.disabled && el.getAttribute("aria-disabled") !== "true" &&
+      // Only what stays on this site.
+      !(el instanceof HTMLAnchorElement && /^https?:/.test(el.href) && new URL(el.href).origin !== origin);
+    const choices = everything
+      .filter(can)
+      .map((el) => ({ el, text: words(el) }))
+      .filter(({ text }) => text && text.length <= 160 && !NEVER.test(text));
+    const code = codeAt();
+    const state = { code: Boolean(code && asksForCode(code)), did: null };
+    const press = (el, key) => {
+      setTimeout(() => el.click(), 0); // after this has returned: it may be a link
+      return { ...state, did: key };
+    };
+    /** The press that has a text sent. Not before the owner has seen the site's words for it. */
+    const send = (el, text, option) => {
+      if (what.agreed) return { ...press(el, text), sends: true };
+      const short = everything.filter((e) => e instanceof HTMLElement && shown(e) && !e.matches("script, style"));
+      const inner = (test, most) => {
+        const found = short.filter((e) => { const t = tidy(e.innerText); return t.length <= most && test.test(t); });
+        return found.filter((e) => !found.some((o) => o !== e && e.contains(o))).map((e) => tidy(e.innerText));
+      };
+      const said = [
+        ...(option ? [words(option), beside(option)] : []), beside(el),
+        ...inner(MASKED, 200), ...inner(/\b(consent|agree|rates may apply|by (requesting|continuing|clicking|selecting|tapping))\b/i, 600),
+      ].filter((t) => t && t !== text);
+      const once = said.filter((t, i) => !said.some((o, k) => o.includes(t) && (o.length > t.length || k < i)));
+      return { ...state, offer: { button: text.slice(0, 80), says: once.join(" · ").slice(0, 500) } };
+    };
+
+    if (what.sent) {
+      // A site may want it confirmed once more. A page that already has a box for the code is past that.
+      const more = state.code ? null : choices.find(({ el, text }) => isButton(el) && SEND.test(text) && !pressed.has(text));
+      return more ? press(more.el, more.text) : state;
+    }
+    const texts = choices.filter(({ text }) => TEXT.test(text));
+    // Two phone numbers to choose from is a choice for the person.
+    const numbers = new Set(texts.map(({ el, text }) => (MASKED.exec(`${text} ${beside(el)}`) ?? [])[1]).filter(Boolean));
+    if (numbers.size > 1) return { ...state, several: true };
+    const radio = texts.find(({ el }) => isRadio(el));
+    if (radio && picked(radio.el)) {
+      const button = choices.find(({ el, text }) => isButton(el) && SEND.test(text));
+      return button ? send(button.el, button.text, radio.el) : state;
+    }
+    if (radio) {
+      // Some pages listen on the words beside it and not on the button itself: those first, then the button.
+      const same = (el) => tidy(el.innerText) === radio.text;
+      const spots = [...(radio.el.labels ?? []), ...everything.filter((el) => el.matches("h1, h2, h3, h4, h5, h6, span, p, div") && shown(el) && same(el)).slice(-1), radio.el];
+      const n = spots.findIndex((_, i) => !pressed.has(`choose ${i}`));
+      return n < 0 ? state : press(spots[n], `choose ${n}`);
+    }
+    if (texts.length) return send(texts[0].el, texts[0].text, null);
+    const ways = choices.find(({ text }) => WAYS.test(text) && !pressed.has(text));
+    return ways ? press(ways.el, ways.text) : state;
+  }
 
   // What an earlier fill in this same document left to report. Kept in the
   // extension's own world, which the page cannot see.

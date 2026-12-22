@@ -175,6 +175,16 @@ It is sealed on the phone to that Chrome, put into the page and sent on. This
 happens once per request. Codes asked for in one-digit boxes are typed into
 them one by one.
 
+Where the page wants an authenticator code you have not stored, answer **Text
+me instead** on the phone. The extension opens the site's text option and
+stops before anything is sent. Your phone then shows the masked number and what
+the site says you agree to, in the site's own words, and only your **Text me**
+there has it sent. The phone is then asked for the texted code, all within the
+agent's one request. If the option is not plain (it is not found, or there are
+two numbers), nothing is sent: the agent is told to choose it, and may ask for
+the code again at once. Whether the site should trust the browser afterwards is
+never answered by the extension.
+
 agent-auth does not read your messages. An agent that can read Messages or
 mail on your computer can read a texted code there by itself, whatever
 agent-auth does: do not give it that access if codes are to be kept from it.

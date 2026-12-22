@@ -24,6 +24,8 @@ public enum LocalImport {
     public struct Skipped: Equatable, Sendable {
         public let reason: String
         public let origins: [String]
+        /// Entries, not sites: several can share an address or have none.
+        public let count: Int
     }
 
     public struct Preview: Equatable, Sendable {
@@ -40,6 +42,11 @@ public enum LocalImport {
         public let passkeys: Int
         public let alreadyStored: Int
         public let sites: [String]
+        /// What the file held and the vault did not get. Nil or empty from an agent-auth that does not say.
+        public let notChosen: Int?
+        public let leftOut: [Skipped]
+        /// Logins in that computer's vault after the import.
+        public let storedLogins: Int?
     }
 
     public enum Outcome: Equatable, Sendable {
@@ -84,7 +91,7 @@ public enum LocalImport {
     /// Reads the broker's answer to `vault.import`.
     public static func outcome(fromAnswer answer: JSON) -> Outcome {
         if answer["imported"]?.boolValue == true {
-            guard let counts = answer["counts"], let result = Imported(counts: counts, sites: answer["sites"]) else {
+            guard let counts = answer["counts"], let result = Imported(counts: counts, answer: answer) else {
                 return .failed("the computer's answer was incomplete")
             }
             return .imported(result)
@@ -113,25 +120,33 @@ extension LocalImport.Preview {
         guard let format = json["format"]?.stringValue, let rawSites = json["sites"]?.arrayValue else { return nil }
         let sites = rawSites.compactMap { LocalImport.Site($0) }
         guard sites.count == rawSites.count else { return nil }
-        let skipped = (json["skipped"]?.arrayValue ?? []).compactMap { entry -> LocalImport.Skipped? in
-            guard let reason = entry["reason"]?.stringValue else { return nil }
-            return LocalImport.Skipped(reason: reason, origins: (entry["origins"]?.arrayValue ?? []).compactMap(\.stringValue))
-        }
         self.init(
-            format: format, sites: sites, skipped: skipped,
+            format: format, sites: sites, skipped: LocalImport.Skipped.list(json["skipped"]),
             notes: (json["notes"]?.arrayValue ?? []).compactMap(\.stringValue),
             hasPasskeys: json["has_passkeys"]?.boolValue ?? false)
     }
 }
 
+extension LocalImport.Skipped {
+    static func list(_ json: JSON?) -> [LocalImport.Skipped] {
+        (json?.arrayValue ?? []).compactMap { entry in
+            guard let reason = entry["reason"]?.stringValue else { return nil }
+            let origins = (entry["origins"]?.arrayValue ?? []).compactMap(\.stringValue)
+            return LocalImport.Skipped(reason: reason, origins: origins, count: entry["count"]?.intValue.map { Int($0) } ?? origins.count)
+        }
+    }
+}
+
 extension LocalImport.Imported {
     /// `counts` as `import_store.import_entries` returns it: password, totp, passkey, skipped.
-    init?(counts: JSON, sites: JSON?) {
+    init?(counts: JSON, answer: JSON) {
         guard let passwords = counts["password"]?.intValue, let totps = counts["totp"]?.intValue,
             let passkeys = counts["passkey"]?.intValue, let skipped = counts["skipped"]?.intValue
         else { return nil }
         self.init(
             passwords: Int(passwords), totps: Int(totps), passkeys: Int(passkeys), alreadyStored: Int(skipped),
-            sites: (sites?.arrayValue ?? []).compactMap(\.stringValue))
+            sites: (answer["sites"]?.arrayValue ?? []).compactMap(\.stringValue),
+            notChosen: answer["not_chosen"]?.intValue.map { Int($0) }, leftOut: LocalImport.Skipped.list(answer["left_out"]),
+            storedLogins: answer["stored_logins"]?.intValue.map { Int($0) })
     }
 }

@@ -1225,8 +1225,8 @@ async def browser_fill(body: FillIn, request: Request):
 async def _browser_fill(body: FillIn):
     from pydantic import ValidationError
 
-    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, wire
-    from agent_auth.approvals.models import FillBrowser, Method
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, FillTextInstead, wire
+    from agent_auth.approvals.models import FillBrowser, Method, TextOffer
 
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
@@ -1253,13 +1253,16 @@ async def _browser_fill(body: FillIn):
         return {"status": "off", "detail": f"the agent may not use what is stored for {login_origin}"}
     labels = {a.label: a for a in vault.accounts(login_origin or origin)}
     account = labels.get(body.account)
-    for rules in (site, broker.policy.for_origin(login_origin or origin)):
-        allowed = [m for m in methods if rules.allows(m) or (m is Method.OTP and _phone_answers(rules, account))]
+    # A code the site sends out cannot come from the seed on the phone.
+    sent_out = asked is not None and (asked.sent_out or asked.texted or bool(asked.offer))
+    both = (site, broker.policy.for_origin(login_origin or origin))
+    for rules in both:
+        allowed = [m for m in methods if rules.allows(m) or (m is Method.OTP and not sent_out and _phone_answers(rules, account))]
         if not methods or set(methods) - FILL_METHODS or allowed != methods:
             return {"status": "refused", "detail": "policy does not allow filling that here"}
-    # The seed goes along, sealed to the phone, unless policy keeps such codes from here or the agent said the site texts one.
-    ours = all(_phone_answers(rules, account) for rules in (site, broker.policy.for_origin(login_origin or origin)))
-    codes = vault.phone_codes(login_origin or origin, body.account) if ours and Method.OTP in methods and not (asked and asked.texted) else []
+    # The seed goes along, sealed to the phone, unless policy keeps such codes from here.
+    ours = not sent_out and all(_phone_answers(rules, account) for rules in both)
+    codes = vault.phone_codes(login_origin or origin, body.account) if ours and Method.OTP in methods else []
     stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
     if not stored and not login_origin and not _code_may_be_asked(origin):
         return {"status": "refused", "detail": f"nothing is stored for {origin}"}
@@ -1312,9 +1315,15 @@ async def _browser_fill(body: FillIn):
             code_origins=code_origins,
             follows=bool(wish and wish.follows),
             codes=codes,
+            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and all(rules.allows(Method.OTP) for rules in both)),
+            text_offer=TextOffer(**wish.offer) if wish and wish.offer and not wish.texted else None,
+            texted=bool(wish and wish.texted),
         )
         if link == "ask":
             broker.links.add(login_origin, origin, decision.link, decision.device_id)
+    except FillTextInstead:
+        wish.to_text = True  # the request goes on: the extension tells the site, then asks for the texted code
+        return {"status": "text_instead"}
     except FillDenied as e:
         return ended("denied", str(e))
     except FillRejected as e:
@@ -1406,7 +1415,7 @@ def _stored_nearby(origin: str) -> str:
             "fill_in_my_browser can use it: their phone then asks whether to link the two addresses")
 
 
-_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted"}
+_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted", "text_me"}
 
 
 class AgentFillIn(BaseModel):
@@ -1439,7 +1448,7 @@ async def browser_agent_fill(body: AgentFillIn):
     method = Method(_AGENT_FILL_KINDS[body.fill])
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
-    texted = method is Method.OTP
+    sent_out = method is Method.OTP
     login_origin = ""
     if method is Method.OTP and _code_may_be_asked(origin):
         labels = [a.label for a in broker.vault.accounts(origin)]
@@ -1460,7 +1469,7 @@ async def browser_agent_fill(body: AgentFillIn):
     try:
         return await broker.agent_fills.ask(
             origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser,
-            login_origin=login_origin, texted=texted,
+            login_origin=login_origin, sent_out=sent_out,
         )
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
@@ -1891,6 +1900,7 @@ async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener
 class AgentFillStep(BaseModel):
     id: str
     url: str
+    offer: dict | None = None  # the site can text a code: its button for that, and what it says beside it
 
 
 @app.post("/browser/agent-fill/step")
@@ -1900,6 +1910,7 @@ async def browser_agent_fill_step(body: AgentFillStep):
     So that the person is asked at once, and the agent does not have to look
     at the page in between and ask again. Answers with what to ask the phone
     for: the stored authenticator code, or one typed there (a texted one).
+    Called again once the site was told to text a code, if that was the owner's answer.
     """
     from agent_auth.approvals.agent_fill import AgentFillRefused
     from agent_auth.approvals.models import Method
@@ -1917,15 +1928,18 @@ async def browser_agent_fill_step(body: AgentFillStep):
     if _refused_for(origin):
         return {"status": "off", "detail": f"the agent may not ask for fills on {origin}"}
     login = next((a for a in broker.vault.accounts(stored_for) if a.label == wish.account), None)
+    offer = None
+    if body.offer is not None:
+        offer = {k: " ".join(str(body.offer.get(k) or "").split())[:most] for k, most in (("button", 80), ("says", 500))}
     home = broker.policy.for_origin(stored_for)
-    has_seed = login is not None and login.has_totp
+    has_seed = not wish.to_text and login is not None and login.has_totp
     method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
-    if method is None and _phone_answers(site, login) and _phone_answers(home, login):
+    if method is None and not wish.to_text and _phone_answers(site, login) and _phone_answers(home, login):
         method = Method.OTP  # texted codes are off here, but this one is the authenticator's
     if method is None or (origin != stored_for and broker.links is None):
         return {"status": "refused", "detail": f"policy does not allow codes on {origin}"}
     try:
-        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "")
+        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "", offer)
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
     return {"status": "ok", "methods": [method.value]}
