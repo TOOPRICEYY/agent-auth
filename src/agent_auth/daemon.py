@@ -1394,7 +1394,11 @@ async def _browser_fill(body: FillIn):
         ready = broker.links.covers(login_origin, origin, password=Method.PASSWORD in methods)
         link = broker.links.scope(login_origin, origin) if ready else "ask"
     if wish is not None and Method.PASSWORD in methods and Method.TOTP in methods:
-        code_origins = [o for o in broker.links.code_addresses(login_origin or origin) if o != origin][:5] if broker.links else None
+        # The code goes to these without another question, so what the owner's rules say of each now counts here.
+        code_origins = [
+            o for o in broker.links.code_addresses(login_origin or origin)
+            if o != origin and not _refused_for(o) and broker.policy.for_origin(o).allows(Method.TOTP)
+        ][:5] if broker.links else None
     try:
         signed, decision = await broker.fills.fill(
             origin=origin,

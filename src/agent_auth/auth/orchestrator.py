@@ -188,7 +188,8 @@ class Orchestrator:
         ctx = AuthContext(
             session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
         )
-        ctx.code_origins = tuple(self.links.code_addresses(account.origin)) if self.links else ()
+        linked_to = self.links.code_addresses(account.origin) if self.links else []
+        ctx.code_origins = tuple(o for o in linked_to if not self.policy.for_origin(o).blocked)
         site = self.policy.for_origin(ctx.origin)
         steps: list[str] = []
         mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
@@ -223,6 +224,8 @@ class Orchestrator:
                 method = self._method_for(challenge, ctx)
                 if method is None:
                     return done("needs_human", f"no permitted method for a {challenge.value} challenge")
+                if linked and not self.policy.for_origin(origin_of(page.url)).allows(method.method):
+                    return done("needs_human", f"policy does not allow a {method.method.value} on {origin_of(page.url)}")
 
                 if method.method is Method.PASSKEY and "passkey:advanced" in steps:
                     # The passkey was presented and the site still shows a login.
