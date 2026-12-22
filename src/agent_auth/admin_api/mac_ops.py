@@ -502,6 +502,41 @@ def policy_block_remove(broker, args: dict, ctx: Ctx) -> dict:
     return {"origin": origin, "blocked": broker.policy.blocked(origin)}
 
 
+# -- how often the phone may ring -------------------------------------------------
+
+
+def _prompts(broker) -> dict:
+    from agent_auth.policy import budget, engine
+
+    return {
+        "unanswered_wait_s": broker.policy.unanswered_wait_s,
+        "default_s": budget.UNANSWERED_QUIET_S,
+        "min_s": 0,
+        "max_s": engine.MAX_UNANSWERED_WAIT_S,
+    }
+
+
+@op("prompts.get", Scope.READ, summary="How long a site waits after a request nobody answered")
+def prompts_get(broker, args: dict, ctx: Ctx) -> dict:
+    return _prompts(broker)
+
+
+@op("prompts.set", Scope.WRITE, summary="Change how long a site waits after a request nobody answered")
+def prompts_set(broker, args: dict, ctx: Ctx) -> dict:
+    from agent_auth.admin_api.core import require_owner
+    from agent_auth.policy.engine import MAX_UNANSWERED_WAIT_S
+
+    wait, before = args.get("unanswered_wait_s"), broker.policy.unanswered_wait_s
+    if type(wait) is not int or not 0 <= wait <= MAX_UNANSWERED_WAIT_S:
+        raise AdminError("bad_args", f"unanswered_wait_s must be a whole number of seconds from 0 to {MAX_UNANSWERED_WAIT_S}")
+    if wait < before:  # a longer wait is stricter, and any approver may tighten
+        require_owner(broker, ctx, "shorten the wait after an unanswered request")
+    _change(broker, ctx, lambda s: s.set_unanswered_wait(wait), "prompts.changed", unanswered_wait_s=wait, before=before)
+    if wait < before and broker.budget is not None:
+        broker.budget.cut_waits()
+    return _prompts(broker)
+
+
 # -- pairing and key transfer ---------------------------------------------------
 
 

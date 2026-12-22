@@ -706,7 +706,8 @@ class SignInIn(BaseModel):
 
 # Hand-offs streamed to the approver app, by session name (agent_auth/handoff.py).
 handoffs: dict[str, asyncio.Task] = {}
-# After a decline or no answer, the same site cannot ask again for this long:
+# After a decline, the same site cannot ask again for this long (after no
+# answer, for the shorter wait that policy/budget.py keeps):
 # an agent must not be able to ring the phone until someone taps Approve.
 HANDOFF_COOLDOWN_S = 600
 _handoff_quiet: dict[str, float] = {}
@@ -735,7 +736,7 @@ async def _start_handoff(name: str, body: SignInIn) -> dict:
         return {"ok": False, "message": "The user is already signing in to something else on their phone. Try again after."}
     origin = origin_of(_web_url(body.url))
     if _handoff_quiet.get(origin, 0) > time.time():
-        return {"ok": False, "message": f"The user declined or did not answer a sign-in to {origin} just now. Do not ask again yet."}
+        return {"ok": False, "message": f"The user declined a sign-in to {origin} just now. Do not ask again yet."}
     broker = _broker()
     budget = getattr(broker, "budget", None)
     if budget is not None and (why := budget.refusal(origin)):
@@ -790,7 +791,7 @@ def _run_handoff(name: str, body: SignInIn, origin: str, page, channel) -> dict:
                 may_approve=broker.policy.may_approve,
                 audit=broker.audit,
             )
-            if outcome in ("denied", "timeout", "rejected"):
+            if outcome in ("denied", "rejected"):
                 _handoff_quiet[origin] = time.time() + HANDOFF_COOLDOWN_S
             if outcome == "timeout" and budget is not None:
                 budget.unanswered(origin)
