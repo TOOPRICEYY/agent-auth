@@ -91,6 +91,13 @@ SAUCE = """<form method="post" action="/plain"><input class="input_error form_in
 <input placeholder="Password" type="password" name="password" id="password"><input type="submit" id="login-button" value="Login"></form>"""
 
 FRAMED = """<h1>Shop</h1><p>Please sign in to continue</p><iframe src="/framed/form" width="400" height="200"></iframe>"""
+# The name box belongs to the form without being inside it.
+OUTSIDE = """<h1>Sign in</h1><div><input name="username" form="login"></div><form id="login" method="post" action="/plain">
+<input name="password" type="password"><button>Sign in</button></form>"""
+# Everything on one form: the person has typed the name and password, and wants the code.
+TOGETHER = """<h1>Sign in</h1><form method="post" action="/together"><input name="username"><input name="password" type="password">
+<label>Authenticator code <input name="code" autocomplete="one-time-code" inputmode="numeric"></label><button>Sign in</button></form>"""
+
 FRAMED_FORM = """<form method="post" action="/plain" target="_top"><input name="username"><input name="password" type="password"><button>Sign in</button></form>"""
 
 # Web components: the fields live in shadow trees, one of them closed.
@@ -179,7 +186,7 @@ class RealSite:
                 if path == "/stalling":
                     return self._page('<script src="/stall"></script>')
                 pages = {
-                    "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
+                    "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/outside": OUTSIDE, "/together": TOGETHER, "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
                     "/r/name": R_NAME, "/r/code": CODE_FORM,
                 }
                 if path in ("/framed/form", "/token", "/conditional", "/blank"):
@@ -219,6 +226,8 @@ class RealSite:
                         return self._go("/r/code" if known else "/r/name")
                     case "/r/code":
                         return self._go("/r/invoices" if code_ok else "/r/code", self._new_session() if code_ok else None)
+                    case "/together":
+                        return self._go("/r/invoices" if known and code_ok else "/together", self._new_session() if known and code_ok else None)
                     case "/busy" | "/plain":
                         good = known and (url.path == "/plain" or (form.get("action") == "login" and not form.get("user_url")))
                         return self._go("/r/invoices" if good else url.path, self._new_session() if good else None)

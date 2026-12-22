@@ -723,3 +723,28 @@ def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
 
 
 # -- the agent having this Chrome signed in, with no password coming here ----------------------------
+
+
+def test_a_fresh_browser_makes_one_key_however_many_ask_at_once(rig, tmp_path):
+    """The options page and the background script both ask on first start. Two keys would mean two names for one Chrome."""
+    context = rig._pw.chromium.launch_persistent_context(
+        str(tmp_path / "fresh"), executable_path=CHROMIUM, headless=False,
+        args=["--headless=new", f"--disable-extensions-except={rig._ext}", f"--load-extension={rig._ext}", "--no-sandbox"],
+    )
+    try:
+        page = context.new_page()
+        page.goto(f"{EXT}/options.html")
+        page.get_by_text("Your phone and the agent call this browser").wait_for()
+        names = page.evaluate(
+            """async () => {
+              const { ensureKeys, loadKeys } = await import("./keys.js");
+              const db = await new Promise((ok) => { const r = indexedDB.open("agent-auth", 1); r.onsuccess = () => ok(r.result); });
+              await new Promise((ok) => { const tx = db.transaction("keys", "readwrite"); tx.objectStore("keys").delete("browser"); tx.oncomplete = ok; });
+              db.close();
+              const all = await Promise.all(Array.from({ length: 5 }, () => ensureKeys()));
+              return [...all, await loadKeys()].map((k) => k.name);
+            }"""
+        )
+        assert len(set(names)) == 1, names
+    finally:
+        context.close()

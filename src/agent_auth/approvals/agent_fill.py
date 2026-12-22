@@ -237,7 +237,8 @@ class AgentFills:
                         break
                 if not wish.collected and not wish.outcome.done():
                     return self._end(wish, "unavailable", f"the agent-auth extension in {f'“{wish.browser}”' if wish.browser else 'Chrome'} is not connected. "
-                                     "The user must have it installed, linked to their phone, and Chrome open.")
+                                     "The user must have it installed, linked to their phone, and Chrome open. If agent-auth was just installed or "
+                                     "updated, they must also reload the extension by hand in chrome://extensions. Tell them; do not reload it for them.")
                 return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), ttl_s))
             except asyncio.TimeoutError:
                 return self._end(wish, "unavailable", "nothing came back from the browser in time")

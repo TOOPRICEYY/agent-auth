@@ -112,7 +112,7 @@ WISH = dict(origin=ORIGIN, url=ORIGIN + "/", account="work", methods=["password"
 
 async def test_with_no_extension_listening_the_agent_is_told_so_quickly(wishes):
     ended = await wishes.ask(**WISH)
-    assert ended["status"] == "unavailable" and "not connected" in ended["detail"]
+    assert ended["status"] == "unavailable" and "not connected" in ended["detail"] and "reload the extension" in ended["detail"]
 
 
 async def test_one_wish_at_a_time_handed_out_once_and_claimed_only_as_wished(wishes):

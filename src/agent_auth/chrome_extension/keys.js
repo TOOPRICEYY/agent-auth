@@ -55,9 +55,26 @@ export async function loadKeys() {
   return row ? hydrate(row) : null;
 }
 
-/** Make this browser's keys if it has none. Returns them either way. */
+/**
+ * Make this browser's keys if it has none. Returns them either way.
+ *
+ * The options page and the background script both ask on first start. `add`
+ * lets only one of them win; the other uses the winner's keys. With two, the
+ * code on the page could be for a key already replaced, and the broker would
+ * hear two names from one browser.
+ */
 export async function ensureKeys() {
-  return (await loadKeys()) ?? createKeys();
+  const have = await loadKeys();
+  if (have) return have;
+  const row = await newRow("Chrome");
+  try {
+    await run("readwrite", (store) => store.add(row, ID));
+  } catch (e) {
+    const theirs = await loadKeys();
+    if (!theirs) throw e;
+    return theirs;
+  }
+  return hydrate(row);
 }
 
 /** Call this browser something else. The end of the name comes from its key and stays. */
@@ -68,17 +85,21 @@ export async function renameKeys(name) {
   return loadKeys();
 }
 
-/** New keys. Any phone that scanned the old code no longer recognises this browser. */
-export async function createKeys(name = "Chrome") {
+async function newRow(name) {
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
   const publicPoint = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  const row = {
+  return {
     privateKey: pair.privateKey,
     publicPoint,
     pin: crypto.getRandomValues(new Uint8Array(32)),
     name: `${name} ${b64uEncode(publicPoint.slice(1, 4))}`,
     created: Date.now(),
   };
+}
+
+/** New keys. Any phone that scanned the old code no longer recognises this browser. */
+export async function createKeys(name = "Chrome") {
+  const row = await newRow(name);
   await run("readwrite", (store) => store.put(row, ID));
   return hydrate(row);
 }
