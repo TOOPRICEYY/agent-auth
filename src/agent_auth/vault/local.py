@@ -288,6 +288,59 @@ class LocalVault:
             data["items"][item_id] = item
         return item_id
 
+    def add_sealed(self, items: dict[str, dict], *, replace: bool) -> tuple[dict[str, int], dict[tuple[str, str], set[str]]]:
+        """Store items an approver encrypted itself (admin_api/import_ops.py has checked them).
+
+        The rules are import_store's: an account's existing password or seed is
+        kept unless `replace`, and a passkey already here (same credential id)
+        only has its counter raised. An item sent twice is stored once, so a
+        phone that lost the answer can send again.
+
+        Returns counts per kind plus "skipped", and what was stored per (origin, label).
+        """
+        counts = {"password": 0, "totp": 0, "passkey": 0, "skipped": 0}
+        stored: dict[tuple[str, str], set[str]] = {}
+        with self._edit() as data:
+            have: dict[tuple[str, str, str], list[str]] = {}
+            passkeys: dict[str, dict] = {}
+            for old_id, old in data["items"].items():
+                have.setdefault((old["origin"], old["label"], old["kind"]), []).append(old_id)
+                if old["kind"] == "passkey":
+                    passkeys[old["meta"].get("credential_id", "")] = old
+            for item_id, item in items.items():
+                origin, label, kind = item["origin"], item["label"], item["kind"]
+                same = data["items"].get(item_id)
+                if same is not None:
+                    if same["ct"] != item["ct"]:
+                        raise InvalidVault("an item id is already used by a different item")
+                    counts[kind] += 1
+                    continue
+                if item_id in data["deleted"]:
+                    counts["skipped"] += 1  # stored before, and deleted since
+                    continue
+                if kind == "passkey":
+                    old = passkeys.get(item["meta"]["credential_id"])
+                    if old is not None:
+                        old["meta"]["sign_count"] = max(item["meta"]["sign_count"], old["meta"].get("sign_count", 0))
+                        counts["skipped"] += 1
+                        continue
+                    passkeys[item["meta"]["credential_id"]] = item
+                else:
+                    old_ids = have.get((origin, label, kind), [])
+                    if old_ids and not replace:
+                        counts["skipped"] += 1
+                        continue
+                    for old_id in old_ids:
+                        del data["items"][old_id]
+                        data["deleted"][old_id] = int(time.time())
+                    have[(origin, label, kind)] = [item_id]
+                data["items"][item_id] = item
+                counts[kind] += 1
+                stored.setdefault((origin, label), set()).add(kind)
+            if len(data["items"]) > MAX_ITEMS:
+                raise InvalidVault("the vault would hold more items than it can sync")
+        return counts, stored
+
     def set_password(self, origin: str, label: str, login: PasswordLogin) -> None:
         self._put(
             origin, label, "password", {"username": login.username, "password": login.password.reveal()}, {}, replace=True

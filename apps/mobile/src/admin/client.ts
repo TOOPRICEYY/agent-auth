@@ -30,6 +30,9 @@ import {
 
 // The longest the computer grants. Looking around then costs one Face ID per quarter of an hour.
 const SESSION_S = 900;
+// writeAll: how many calls one Face ID signs, and for how long they are good (the computer's limit).
+const CALLS_PER_PROMPT = 12;
+const CALLS_GOOD_FOR_S = 120;
 const random = (n: number) => Crypto.getRandomBytes(n);
 
 interface ReadSession {
@@ -169,6 +172,50 @@ export class AdminClient {
       return await this.exchange<T>(signed.call.id, signed, openWith(replySecret), true);
     } finally {
       replySecret.fill(0);
+    }
+  }
+
+  /**
+   * The same change in several parts, each small enough for the relay, under
+   * one Face ID. Parts go one after another; `onAnswer` hears each as it is
+   * done. Stops at the first that fails, and throws why.
+   *
+   * A signed call is good for two minutes. If the parts take longer, the ones
+   * left are signed again, which asks for Face ID again.
+   */
+  async writeAll<T = Record<string, unknown>>(
+    prompt: string,
+    op: string,
+    argsList: Record<string, unknown>[],
+    onAnswer: (index: number, answer: T) => void,
+  ): Promise<void> {
+    const transportKey = transportKeys.get(this.pairing.brokerId) ?? (await this.session(true)).transportKey;
+    for (let next = 0; next < argsList.length; ) {
+      const replySecret = newSecretKey(random);
+      try {
+        const signedAt = now();
+        const calls = argsList.slice(next, next + CALLS_PER_PROMPT).map((args) =>
+          buildCall({
+            op,
+            args,
+            brokerId: this.pairing.brokerId,
+            deviceId: this.pairing.deviceId,
+            transportKey,
+            replyKey: publicKeyOf(replySecret),
+            nowS: signedAt,
+            lifetimeS: CALLS_GOOD_FOR_S,
+            random,
+          }),
+        );
+        const signed = await (await deviceKey()).unlock(prompt, (k) => calls.map((call) => ({ call, sig: k.sign(call) })));
+        for (const [i, one] of signed.entries()) {
+          if (i > 0 && now() - signedAt > CALLS_GOOD_FOR_S - 30) break;
+          onAnswer(next, await this.exchange<T>(one.call.id, one, openWith(replySecret), true));
+          next += 1;
+        }
+      } finally {
+        replySecret.fill(0);
+      }
     }
   }
 

@@ -259,6 +259,19 @@ confirmed by typing at the terminal. Imported passkeys are copies of your own,
 so revoking the agent's copy means revoking yours, and the agent's signature
 counter can diverge from your own device's (see the guide).
 
+### An import received on the phone
+
+With Credential Exchange there is no file. iOS passes the logins from one app
+to the other after you choose both, and the phone encrypts what you pick
+before anything leaves it. What remains exposed:
+
+- The whole export is in the app's memory until you leave the import screen,
+  including logins you do not pick. It is never written down or logged.
+- The computer learns the sites and account names you pick, never the secrets.
+- Any app can offer an export, so the names and addresses in it are only as
+  true as that app. Nothing is ticked for you, and the address each login will
+  be used at is shown before you confirm.
+
 ### A linked sync peer
 
 Sync moves only ciphertext, over Tailscale, between computers you linked with

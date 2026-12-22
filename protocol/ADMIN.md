@@ -28,7 +28,7 @@ AdminResult      { v: 1, kind: "admin_result", call_id, broker_id, issued_at, bo
   canonical JSON, sealed to `reply_key` with info
   `{"purpose":"agent-auth/admin-result/v1","call_id":id}`. Check the broker's
   signature and that `call_id` is yours before opening it.
-- Secrets carried in (vault.put, vault.import) are sealed separately to the
+- Secrets carried in (vault.put, vault.import; `vault.import_sealed` carries none the broker can read) are sealed separately to the
   transport key with info `{"purpose":"agent-auth/admin-secret/v1","call_id":id,"field":name}`.
 - `kind` is required and every model forbids extra fields, so an admin call
   never parses as a decision or the other way round, although one key signs both.
@@ -94,6 +94,8 @@ paired later, is an approver; it is not a second administrator.
 | `policy.get` | read | `custom_only` | defaults, `sites[]`, `blocked`, `settable`. With `custom_only`, only sites that have rules of their own |
 | `policy.site` | read | `origin` | `written`, `effective`, `custom`, `accounts[]` for one site, whether or not it has rules |
 | `chrome.status` | read | | `available`, and when set up: `native_host`, `browsers`, `extensions_allowed` |
+| `vault.import_targets` | read | `origins` (1 to 500) | who an import would be encrypted to: `approvers[]` (each with its keys and the endorsement that vouches for it) and `sites`, by origin: `approvers`, `blocked`, `stored[]` (labels and kinds already there) |
+| `vault.import_sealed` | write | `items` (1 to 500, by item id, as in `vault.json`), `replace`, `source` | `counts`: `password`, `totp`, `passkey`, `skipped`. The phone has already encrypted the items, so the broker never sees a secret. All or nothing per call; sending the same items again changes nothing. Errors: `no_approver`, `approvers_changed` |
 | other vault.*, policy.*, devices.pair_start, devices.grant_keys | | | see `mac_ops.py` |
 
 A caller behind a relay should page: a full `vault.list` or `policy.get` for a

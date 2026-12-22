@@ -211,6 +211,46 @@ hands the window to you.
 
 ## Import from a password manager
 
+There are two ways in. **From the iPhone app**, Apple Passwords, 1Password or
+Bitwarden hands your logins straight to agent-auth: no file, and passkeys come
+too. **On the computer**, `agent-auth vault import` and the Mac app read an
+export file.
+
+### On the iPhone, app to app
+
+This uses Credential Exchange, the iOS 26 feature by which one password
+manager passes logins to another. It carries passwords, authenticator seeds
+and passkeys with their private keys, and needs an iPhone on iOS 26 or later.
+Start in the app that has the logins:
+
+| From | Steps |
+|---|---|
+| Apple Passwords | … button, Export Data to Another App, choose what to send, agent-auth |
+| 1Password | your account (top left), Settings, Advanced, Start Export, agent-auth |
+| Bitwarden | Settings, Vault, Export vault, Export vault to another app, agent-auth |
+
+(The menus belong to those apps and can move. The same steps are in the app:
+a computer's Accounts, *Import from a password manager…*.)
+
+1. **Pick the logins.** None are ticked to start with, because importing one
+   lets the agent ask to use it. The rest are forgotten when you leave.
+2. **Check the addresses.** agent-auth offers a login only at the exact address
+   it is saved for. Your password manager is looser and may hold `amazon.com`
+   for a page at `www.amazon.com`, and that login would never be offered. Tap
+   an address to change it. It is never changed for you, and a passkey can
+   only move within the site it was made for.
+3. **Import with Face ID.** The phone encrypts each item to the approvers that
+   site accepts, then sends it. The computer never holds the plain text.
+
+Existing passwords and codes are kept unless you turn on *Replace*. An approver
+that this phone has never scanned, directly or through one it has, is left out
+and named: its key would be only the computer's word. Give it the logins
+afterwards with `agent-auth devices --grant <device>`.
+
+The Android app cannot receive these; use a file on the computer.
+
+### On the computer, from an export file
+
 Bring logins over from an export instead of typing them one by one:
 
 ```bash
@@ -232,9 +272,8 @@ What it reads (detected from the content, not the file name):
 | Bitwarden | Export vault, `.csv` | yes | yes | no |
 | Any tool writing a FIDO Credential Exchange Format (CXF) JSON document | | yes | yes | **yes** |
 
-So the only file route for passkeys today is Bitwarden's JSON or ZIP export.
-Apple passkeys can get there by moving them into Bitwarden with Credential
-Exchange on iOS/macOS 26, then exporting from Bitwarden. Only P-256 (ES256)
+The only file route for passkeys is Bitwarden's JSON or ZIP export. For passkeys
+in Apple Passwords or 1Password, use the iPhone route above. Only P-256 (ES256)
 passkeys are accepted, because that is what Chrome's virtual authenticator
 can load; others are listed as not importable.
 

@@ -25,6 +25,7 @@
       }
     },
     "plugins": [
+      "./plugins/withCredentialExchange",
       "expo-router",
       "expo-secure-store",
       "expo-notifications",

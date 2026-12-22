@@ -232,6 +232,16 @@ without reading the vault, which the computer cannot do: by origin, account
 and kind for passwords and seeds, and by credential id (kept in clear item
 metadata) for passkeys. Parsers live in `src/agent_auth/vault/importers.py`.
 
+The iPhone app can also receive logins from another password manager directly
+(iOS Credential Exchange). There the phone does all of it: it reads the export
+in memory, builds the finished items and seals their keys itself, and the
+computer stores ciphertext (`vault.import_sealed`). The computer does tell the
+phone which approvers a site accepts, so the phone checks each one: it seals
+only to itself and to approvers whose signed endorsements lead back to its own
+key. A tampered computer can therefore leave an approver out, but cannot slip
+in a key of its own. Code: `apps/mobile/src/import/` and
+`src/agent_auth/admin_api/import_ops.py`.
+
 The file keeps items immutable and remembers deletions, so two copies merge
 without conflicts. Sync between machines is built on that.
 

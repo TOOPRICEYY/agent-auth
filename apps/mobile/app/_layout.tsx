@@ -4,6 +4,7 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
 import { AppState } from "react-native";
 
+import { ImportListener } from "@/import/ImportListener";
 import { requestIdFrom } from "@/notifications/push";
 import { refreshPushTargets } from "@/pairing/pair";
 import { useTheme } from "@/ui/theme";
@@ -45,6 +46,7 @@ export default function RootLayout() {
   return (
     <>
       <StatusBar style="auto" />
+      <ImportListener />
       <Stack
         screenOptions={{
           headerStyle: { backgroundColor: theme.bg },
@@ -59,6 +61,7 @@ export default function RootLayout() {
         <Stack.Screen name="handoff/[id]" options={{ title: "Sign in by hand" }} />
         <Stack.Screen name="fill/[id]" options={{ title: "Fill in Chrome" }} />
         <Stack.Screen name="session/[id]" options={{ title: "Sign in Chrome" }} />
+        <Stack.Screen name="import" options={{ title: "Import logins" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
         <Stack.Screen name="computer/[brokerId]/index" options={{ title: "Computer" }} />
         <Stack.Screen name="computer/[brokerId]/history" options={{ title: "History" }} />

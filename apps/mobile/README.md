@@ -32,6 +32,8 @@ storage with biometrics and push. Before push works, set an EAS project id
 | `src/transfer/` | Key transfer to a second phone, and the device card it scans |
 | `src/passkeys/` | Enclave-mode passkeys: the checks and byte formats (`ceremony.ts`, pure and tested) and the list of keys held here (`enclave.ts`) |
 | `modules/enclave-passkeys/` | Local Expo native module (iOS, Swift): makes passkey keys in the Secure Enclave and signs with them after Face ID. Autolinked from `modules/`; built into the app, so it needs a development or TestFlight build. Absent on Android, where enclave mode is not offered |
+| `app/import.tsx`, `src/import/` | Import from another password manager: read the export, pick, check addresses, encrypt here, send |
+| `modules/credential-exchange/` | Local Expo native module (iOS 26, Swift) that receives the export. `extension/` is a credential provider that does nothing: iOS lists an app as an export target only if it has one. `plugins/withCredentialExchange.js` adds it as a target at prebuild, with bundle id `<app>.credential-exchange`, so signing needs an App ID for it and the AutoFill Credential Provider capability on both |
 | `src/storage/` | Pairings (one per computer) and this phone's single identity |
 | `src/pairing/`, `src/relay/`, `src/notifications/`, `src/otp/` | As named |
 

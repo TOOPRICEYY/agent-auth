@@ -74,6 +74,8 @@ export interface CallInput {
   transportKey?: string;
   replyKey: string;
   nowS: number;
+  /** Seconds the call stays good for. The computer refuses one signed more than two minutes ago. */
+  lifetimeS?: number;
   random: Random;
   /**
    * Secrets to carry in, by argument name (vault.put's `login`, `totp`). Each is
@@ -93,7 +95,7 @@ export function buildCall(input: CallInput): AdminCall {
     broker_id: input.brokerId,
     device_id: input.deviceId,
     issued_at: input.nowS,
-    expires_at: input.nowS + CALL_LIFETIME_S,
+    expires_at: input.nowS + (input.lifetimeS ?? CALL_LIFETIME_S),
     reply_key: input.replyKey,
   };
   if (input.session) call.session = input.session;

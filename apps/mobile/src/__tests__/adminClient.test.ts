@@ -104,9 +104,41 @@ describe("Face ID prompts for changes", () => {
   });
 });
 
+describe("one change sent in several parts", () => {
+  beforeEach(() => {
+    prompts = posts = polls = unknownFor = 0;
+    answersAtOnce = true;
+    dropPost = null;
+  });
+  const parts = (n: number) => Array.from({ length: n }, (_, i) => ({ part: i }));
+
+  it("asks once for up to twelve parts, and once more for the next twelve", async () => {
+    const client = new AdminClient(pairing("brk_p"));
+    await client.read("status.get", {}, true);
+    prompts = posts = 0;
+    const seen: number[] = [];
+    await client.writeAll("Import", "vault.import_sealed", parts(14), (i) => seen.push(i));
+    expect(seen).toEqual([...parts(14).keys()]);
+    expect([prompts, posts]).toEqual([2, 14]);
+  });
+
+  it("stops at a part that never arrived, having reported the ones before it", async () => {
+    const client = new AdminClient(pairing("brk_q"));
+    await client.read("status.get", {}, true);
+    const seen: number[] = [];
+    const sending = client.writeAll("Import", "vault.import_sealed", parts(4), (i) => {
+      seen.push(i);
+      if (i === 1) dropPost = false;
+    });
+    await expect(sending).rejects.toBeInstanceOf(AdminUnavailable);
+    expect(seen).toEqual([0, 1]);
+  });
+});
+
 describe("Face ID prompts for reads", () => {
   beforeEach(() => {
     prompts = 0;
+    answersAtOnce = false;
   });
 
   it("asks once when a screen makes several reads at the same time", async () => {

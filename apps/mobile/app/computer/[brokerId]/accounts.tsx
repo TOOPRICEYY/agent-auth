@@ -175,6 +175,11 @@ export default function Accounts() {
           <Banner text={accounts.error ?? write.error} />
           <Banner text={write.done} tone="ok" />
           <Button label="Add or replace an account…" onPress={() => setAdding(true)} disabled={write.busy} />
+          <Button
+            label="Import from a password manager…"
+            onPress={() => router.push({ pathname: "/import", params: { brokerId } })}
+            disabled={write.busy}
+          />
           <Field value={typed} onChangeText={setTyped} placeholder="Search sites and account names" clearButtonMode="while-editing" returnKeyType="search" />
           <Heading>
             {accounts.data ? (query ? `${total} matching “${query}”` : `${total} saved account${total === 1 ? "" : "s"}`) : "Saved accounts"}
@@ -222,8 +227,7 @@ export default function Accounts() {
           {rows.length < total ? <Button label={`Show more (${total - rows.length} left)`} busy={loadingMore} onPress={showMore} /> : null}
           <Text style={{ color: theme.muted }}>
             Names only. Passwords, codes and keys never leave the computer&apos;s vault, and only an approver can unlock
-            them. To change a password, add the account again under the same name. Importing from a password manager
-            is done in the Mac app or with “agent-auth vault import” on the computer.
+            them. To change a password, add the account again under the same name.
           </Text>
         </View>
       }

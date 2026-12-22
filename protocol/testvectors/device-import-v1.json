@@ -1,0 +1,99 @@
+{
+  "note": "Written by apps/mobile import.test.ts with GEN_VECTORS=1; checked by tests/test_phone_import.py. Fixed, public test keys.",
+  "devices": {
+    "dev_phone": {
+      "sign": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "enc": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+    },
+    "dev_mac": {
+      "sign": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+      "enc": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A"
+    }
+  },
+  "site_public_key": "BOy2ovhseCXucdAiwpufiqNZcVIOw_lzmFVjV2Xq0b0Ura0Ci_umKO11ty48vrHvGS5g9Ss-ICFJffOvswBlUN8",
+  "mac_record": {
+    "device_id": "dev_mac",
+    "name": "Mac mini",
+    "public_key": "BCYe-9NVDPBo7wE-1zZroy9db-VXtLKrzoreWMuhaKVeF4igsppWpqvsQITAyWvT3LymtQfzXb6p6YVwhHnYvck",
+    "enc_public_key": "BL1XFLnCBABBHx5R2_9jZH8F0dcLVfwgDGytEML0YU3B5QSFYvcx9UVzwEIk2XOpFqWfUmqCaAdvwc-pKl8UPxk",
+    "kind": "mac",
+    "machine_id": "machine-1",
+    "endorser_id": "dev_phone",
+    "endorsed_at": 1800000000,
+    "label": "Desk",
+    "endorsement_sig": "SJcklyNeEMcrdq0We3Nxr9B7Gw6MOaG2LcwjPtqtslJ4Y-kqD-zPvUyYzTa9WtM7sW0onbG0qrQr3G_Sfrav5A"
+  },
+  "origins": {
+    "https://GitHub.com/login?x=1#y": "https://github.com",
+    "github.com": "https://github.com",
+    "github.com/login": "https://github.com",
+    "https://a.example:443/": "https://a.example",
+    "https://a.example:8443": "https://a.example:8443",
+    "https://user:pw@a.example/": "https://a.example",
+    "https://a.example.": "https://a.example",
+    "http://a.example": "http://a.example",
+    "https://xn--bcher-kva.example": "https://xn--bcher-kva.example",
+    "https://a_b.example": "https://a_b.example",
+    "https://A.EXAMPLE": "https://a.example"
+  },
+  "items": {
+    "itm_veJfaKPUgHvJ9VPi": {
+      "origin": "https://github.com",
+      "label": "gábe “work”",
+      "kind": "password",
+      "created": 1800000000,
+      "meta": {},
+      "ct": "lRO-0pDaDr9v_ukygiKV8THIFPSZZBDuCKaGSab8IBPYxE4XXA622MRR0kDz-aLO0IGvRW8Ptyzdc0yQTBImzLOE3xH-siV914EO_Ox4pq5o9VUAAA",
+      "keys": {
+        "dev_phone": {
+          "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
+          "ct": "SNnP_PMH4j37PezVjmkk9gHSJBUA5demzBxz6_RuutMlNaTHYShjsFqOAiCpMQSOR0wz-QITBNKdfmrZ"
+        },
+        "dev_mac": {
+          "epk": "BCfTnyVWPWDcZoEQ_IuCTZXRBSvlL2PVIl6oRbSrwpm57Xg0ElzfXMQ7I-QrVXztDvmnjYI4660h7L-VJpRIDFg",
+          "ct": "pY9fLwYCIsMWXX3-e7qMD19u6D99yWMO5bnyvl9iSUF9z_SO1qxwM-OVVEbe5Rx8PcEZv8LcwGJQbiJB"
+        }
+      }
+    },
+    "itm_MI2BaIkOrTxxLr-_": {
+      "origin": "https://github.com",
+      "label": "gábe “work”",
+      "kind": "totp",
+      "created": 1800000000,
+      "meta": {},
+      "ct": "Af0-bu8_IvEjVAiKdmODvU_-61qC1-qT0k_hSuvevAz4PApOGhj5ilsPLRReu0xLuQji-MMBPnHmCSoCt1E2rdMjH_PtbrVi9V2027JPsaWCaNjnoswC_Ee4KKn0rGKnHovszHlBeOw13FlS2j2Vs_PwHg",
+      "keys": {
+        "dev_phone": {
+          "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
+          "ct": "Lq7sbw_edASDvkplS66YMoDotUkp5AjS8QI6zLda6UtFLAp2gBXCtWiilWwMdfShPrGoKyBRJUi47rTS"
+        },
+        "dev_mac": {
+          "epk": "BCfTnyVWPWDcZoEQ_IuCTZXRBSvlL2PVIl6oRbSrwpm57Xg0ElzfXMQ7I-QrVXztDvmnjYI4660h7L-VJpRIDFg",
+          "ct": "kdz5nxsCMvCVz7G7MRN9qqzWYnUvDy0BhPz6oQ6Cw9e-Lp02NOUzTNkU5oXMlyawiNl3AUiJhVr7AsPH"
+        }
+      }
+    },
+    "itm_KKg5DeiOXt7TkAFo": {
+      "origin": "https://github.com",
+      "label": "gábe “work”",
+      "kind": "passkey",
+      "created": 1800000000,
+      "meta": {
+        "rp_id": "github.com",
+        "credential_id": "Y3JlZC0x",
+        "sign_count": 0
+      },
+      "ct": "VhhPcjqxEdb5tQibUdFZOgvBvAjHX0UU0Ay023j8sFVIVEa1puwkpmbYT4Di1o9XHn8Bl75U9fNQlZ4HZ52G9wTUhQ1xSBA0gcRkjriQ8Jb9SM2inb5niSIvYElHIkzfR1qYiluXev0zqB2si66qv8snrdFGRdtLWk1mg1zxO_bP6ZthJGU76jz7yCXSjiHA345TEXGXxFz-XZB1UO4QwIDdgoAEDtvEhiYzi_U29CP592b_2nIMX2S2kbSkJyeymwog6KdwTYl9vOtJiz8QhnSrQ2zFDERIp-aQLyOYO7YA07ROESQf3GRPRFzc8au7lhk6tVOV6caRzon3jDXOctGjrmSX9G-oeQYAiuLsTjyjz5WesX5rF2d4o4Wg7B1iyrkGyQ90nqaJWnRlN1gK__bKn6ep9AjsVMw8i9bV0w",
+      "keys": {
+        "dev_phone": {
+          "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
+          "ct": "3SzJW1omzl0Damd9BAOQq9KfVhTYb0tE-HePNmiTf-AeZDE8WlkdC30oNIO7_PUeUc_sWvQjQAzN1nTD"
+        },
+        "dev_mac": {
+          "epk": "BCfTnyVWPWDcZoEQ_IuCTZXRBSvlL2PVIl6oRbSrwpm57Xg0ElzfXMQ7I-QrVXztDvmnjYI4660h7L-VJpRIDFg",
+          "ct": "1lC0E495mTE8cOjeb0rg9RiAvzkXgUNnMEph44TQDpJGKNQMQIRGk15jc1X1_eiWunlzGShKMw46-KdS"
+        }
+      }
+    }
+  }
+}
