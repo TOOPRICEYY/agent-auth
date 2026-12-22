@@ -1,11 +1,12 @@
 name: mac
 
-# macOS runners are billed at a higher rate, so this runs only when the Mac app
-# or the shared protocol changes.
+# macOS runners are billed at a higher rate, so this runs only when the Mac app,
+# the iPhone app's Swift or the shared protocol changes.
 on:
   pull_request:
     paths:
       - "apps/mac/**"
+      - "apps/mobile/modules/**"
       - "protocol/**"
       - ".github/workflows/mac.yml"
 
@@ -21,3 +22,7 @@ jobs:
       - run: swift --version
       - run: swift build
       - run: swift test
+      # The iPhone module's one file without Expo in it. The rest needs the pods, so an app build.
+      - run: >-
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios16.4
+          ../mobile/modules/enclave-passkeys/ios/OnePrompt.swift

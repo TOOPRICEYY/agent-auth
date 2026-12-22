@@ -26,9 +26,11 @@ storage with biometrics and push. Before push works, set an EAS project id
 | `app/approval/[id].tsx` | The request, and Approve / Deny |
 | `app/transfer/[id].tsx` | Add another phone as an approver: scan it, then share the vault keys |
 | `app/settings.tsx` | Paired computers, this phone's code, agent passkeys held here, erase keys |
+| `app/+native-intent.tsx`, `src/linking.ts` | What an `agentauth://` link may open: a screen, never an action |
 | `src/protocol/` | Wire types and canonical JSON (twin of the Python side) |
 | `src/crypto/` | P-256 signing and sealed boxes (twin of `agent_auth/sealed.py`); `DeviceKey` is the seam for hardware-backed keys |
 | `src/approvals/` | Verify requests, release vault keys, build and sign decisions |
+| `src/approvals/outbox.ts` | Every answer between Face ID and the relay taking it, so one that does not arrive is said on the request, on the list and in a local notification |
 | `src/transfer/` | Key transfer to a second phone, and the device card it scans |
 | `src/passkeys/` | Enclave-mode passkeys: the checks and byte formats (`ceremony.ts`, pure and tested) and the list of keys held here (`enclave.ts`) |
 | `modules/enclave-passkeys/` | Local Expo native module (iOS, Swift): makes passkey keys in the Secure Enclave and signs with them after Face ID. Autolinked from `modules/`; built into the app, so it needs a development or TestFlight build. Absent on Android, where enclave mode is not offered |
@@ -38,3 +40,5 @@ storage with biometrics and push. Before push works, set an EAS project id
 Rules the screens follow: a request is verified against the paired computer's
 key before any of it is shown; the agent's free-text reason is labelled as
 unverified; there is no approve action on the notification itself.
+A screen says "Approved" only once the relay has taken the answer. If the
+connection dropped before that was confirmed, it says so instead.
