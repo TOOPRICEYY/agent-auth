@@ -5,7 +5,7 @@ import { ActivityIndicator, AppState, FlatList, Linking, Pressable, RefreshContr
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { clearAnsweredNotifications } from "@/notifications/push";
-import { type Found, type Inbox, emptyInbox, fetchInbox } from "@/approvals/inbox";
+import { type Found, type Inbox, emptyInbox, fetchInbox, forgetRequest, knownInbox } from "@/approvals/inbox";
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { routeFor } from "@/approvals/useRequest";
@@ -73,6 +73,14 @@ export default function InboxScreen() {
       const current = await loadPairings();
       if (mine !== latest.current) return;
       setPairings(current);
+      // A request opened from a notification is known before this list ever saw it. Show it while asking.
+      const known = knownInbox(current);
+      if (all(known).length > 0) {
+        setInbox((now) => {
+          const { unreachable, unreachableComputers, dropped, withdrawn } = now ?? known;
+          return { ...known, unreachable, unreachableComputers, dropped, withdrawn };
+        });
+      }
       const asked = Date.now();
       const next = await fetchInbox(current);
       if (mine !== latest.current) return;
@@ -191,9 +199,24 @@ export default function InboxScreen() {
               </Pressable>
             ),
           )}
+          {(inbox?.withdrawn ?? [])
+            .filter((f) => f.signed.request.expires_at > now)
+            .map((f) => (
+              <Pressable
+                key={f.signed.request.id}
+                accessibilityRole="button"
+                accessibilityHint="Dismisses this message"
+                onPress={() => {
+                  forgetRequest(f.signed.request.id);
+                  setInbox((now) => now && { ...now, withdrawn: now.withdrawn.filter((w) => w !== f) });
+                }}
+              >
+                <Banner text={`${computerLabel(f.pairing)} no longer needs an answer for ${describe(f).title}: the agent stopped waiting, or another device answered. Tap to dismiss.`} />
+              </Pressable>
+            ))}
           {inbox && inbox.unreachableComputers.length > 0 ? (
             <Banner
-              text={`Can't reach ${inbox.unreachableComputers.map(computerLabel).join(" or ")}. Requests from there will not show. Check this phone's connection, and that Tailscale is on if you use it.`}
+              text={`Can't reach ${inbox.unreachableComputers.map(computerLabel).join(" or ")}. New requests from there will not show. Check this phone's connection, and that Tailscale is on if you use it.`}
             />
           ) : null}
           {inbox && inbox.dropped > 0 ? (

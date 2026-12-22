@@ -23,8 +23,10 @@ export interface Inbox {
   dropped: number;
   /** How many paired computers' relays could not be reached. */
   unreachable: number;
-  /** Which ones. */
+  /** Which ones. Requests already seen from them stay listed. */
   unreachableComputers: Pairing[];
+  /** Requests seen before that their computer no longer lists, though their time is not up and they were not answered here. */
+  withdrawn: Found[];
 }
 
 export const emptyInbox = (): Inbox => ({
@@ -36,6 +38,7 @@ export const emptyInbox = (): Inbox => ({
   dropped: 0,
   unreachable: 0,
   unreachableComputers: [],
+  withdrawn: [],
 });
 
 /** Any verified request, tagged with which screen shows it. */
@@ -63,9 +66,22 @@ function remember(found: Found): void {
   verified.set(found.signed.request.id, found);
 }
 
-/** Forget a request that has been answered or is gone. */
+// Requests that left their computer's list before their time, by id: the agent
+// stopped waiting, or another device answered. Kept so the list can say so.
+const withdrawn = new Map<string, Found>();
+
+// Answered from this phone: the relay hides these at once, which is not a withdrawal.
+const answeredHere = new Set<string>();
+
+/** Note that this phone is sending an answer to a request. */
+export function answering(id: string): void {
+  answeredHere.add(id);
+}
+
+/** Forget a request that was answered here, or whose end the person has been told. */
 export function forgetRequest(id: string): void {
   verified.delete(id);
+  withdrawn.delete(id);
 }
 
 /** What one computer's relay holds for this phone, verified. Throws if the relay cannot be reached. */
@@ -81,7 +97,15 @@ async function fetchOne(pairing: Pairing): Promise<{ found: Found[]; dropped: nu
     else if (result.kind !== "ignore") found.push({ ...result, pairing } as Found);
   }
   // This computer's part of the cache is replaced by what it holds now.
-  for (const [id, entry] of verified) if (entry.pairing.brokerId === pairing.brokerId) verified.delete(id);
+  const listed = new Set(found.map((f) => f.signed.request.id));
+  for (const [id, entry] of verified) {
+    if (entry.pairing.brokerId !== pairing.brokerId) continue;
+    verified.delete(id);
+    if (!listed.has(id) && !answeredHere.has(id) && entry.signed.request.expires_at > now) withdrawn.set(id, entry);
+  }
+  // A relay that has just restarted lists nothing until the computer puts its requests back.
+  for (const id of listed) withdrawn.delete(id);
+  for (const [id, entry] of withdrawn) if (entry.signed.request.expires_at <= now) withdrawn.delete(id);
   found.forEach(remember);
   return { found, dropped };
 }
@@ -92,6 +116,19 @@ function add(inbox: Inbox, found: Found): void {
   else if (found.kind === "fill") inbox.fills.push(found);
   else if (found.kind === "session") inbox.sessions.push(found);
   else inbox.handoffs.push(found);
+}
+
+/** Requests from these computers that were verified before and still have time left. */
+function known(pairings: Pairing[]): Found[] {
+  const now = nowS();
+  return [...verified.values()].filter((f) => f.signed.request.expires_at > now && pairings.some((p) => p.brokerId === f.pairing.brokerId));
+}
+
+/** The list as last known, to show while the computers are asked again. */
+export function knownInbox(pairings: Pairing[]): Inbox {
+  const inbox = emptyInbox();
+  known(pairings).forEach((f) => add(inbox, f));
+  return inbox;
 }
 
 /**
@@ -111,9 +148,12 @@ export async function fetchInbox(pairings: Pairing[]): Promise<Inbox> {
       } catch {
         inbox.unreachable += 1;
         inbox.unreachableComputers.push(pairing);
+        // Not hearing from it does not mean it stopped asking.
+        for (const entry of known([pairing])) add(inbox, entry);
       }
     }),
   );
+  inbox.withdrawn = [...withdrawn.values()].filter((f) => pairings.some((p) => p.brokerId === f.pairing.brokerId));
   return inbox;
 }
 
