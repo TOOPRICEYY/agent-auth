@@ -14,7 +14,9 @@ import {
   browserCardUri,
   browserMatches,
   buildFillDecision,
+  buildTextInstead,
   checkFill,
+  continuesTexting,
   fillWhat,
   linkChoices,
   macInput,
@@ -625,5 +627,46 @@ describe("waiting for the computer to open the stream", () => {
     const opening = new StreamOpening(1_000, 20_000);
     expect(opening.read(true, 20_999)).toBe("not_yet");
     expect(opening.read(true, 21_000)).toBe("never_opened");
+  });
+});
+
+describe("a site that can text the code", () => {
+  const code: FillRequest = { ...fill.request, methods: ["otp"], wants_otp: true, keys: [], asked_by: "agent" };
+  const check = (change: Partial<FillRequest>) => {
+    const request = { ...code, ...change };
+    return checkFill({ request, sig: signObject(REPLY_SK, request) }, { ...brokerKey, publicKey: publicKeyOf(REPLY_SK) }, LIVE);
+  };
+  const offer = { button: "Text me", says: "We'll text your phone ending in 89." };
+
+  it("only offers it for a code alone that the agent asked for", () => {
+    expect(check({ can_text: true })).toBeNull();
+    expect(check({ can_text: true, text_offer: offer })).toBeNull();
+    expect(check({ texted: true })).toBeNull();
+    expect(check({ can_text: true, asked_by: "person" })).toBe("malformed");
+    expect(check({ can_text: true, methods: ["password", "otp"] })).toBe("malformed");
+    expect(check({ can_text: true, texted: true })).toBe("malformed");
+    expect(check({ text_offer: offer })).toBe("malformed");
+    expect(check({ can_text: true, text_offer: { ...offer, button: " " } })).toBe("malformed");
+    expect(check({ can_text: true, text_offer: { ...offer, says: "x".repeat(501) } })).toBe("malformed");
+    expect(check({ can_text: true, text_offer: null as unknown as typeof offer })).toBe("malformed");
+  });
+
+  it("answers with a deny that shares nothing, and never fills an offer", () => {
+    const asked: FillRequest = { ...code, can_text: true, login_origin: "https://www.ebay.example", link: "ask" };
+    const decision = buildTextInstead(asked, "dev_test", LIVE);
+    expect(decision).toMatchObject({ verdict: "deny", instead: "text", keys: [], otp: null, browser_mac: "" });
+    expect("never_for_agent" in decision || "login_origin" in decision || "link" in decision).toBe(false);
+    expect(() => buildTextInstead(code, "dev_test", LIVE)).toThrow();
+    expect(() => buildFillDecision({ ...asked, text_offer: offer }, "dev_test", "approve", LIVE, chrome, releaser(), "123456")).toThrow();
+  });
+
+  it("follows on only with the next step for the same site and account", () => {
+    const asked: FillRequest = { ...code, can_text: true };
+    const next: FillRequest = { ...asked, id: "next", text_offer: offer };
+    expect(continuesTexting(asked, next)).toBe(true);
+    expect(continuesTexting(next, { ...code, id: "last", texted: true })).toBe(true);
+    expect(continuesTexting(next, { ...next, id: "again" })).toBe(false);
+    expect(continuesTexting(asked, asked)).toBe(false);
+    expect(continuesTexting(asked, { ...next, origin: "https://other.example" })).toBe(false);
   });
 });

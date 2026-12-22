@@ -2,7 +2,6 @@ import * as Notifications from "expo-notifications";
 import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 
-import type { Verdict } from "@/protocol/types";
 import type { RelayClient } from "@/relay/client";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
@@ -43,7 +42,7 @@ export function deliverAnswer(
   pairing: Pairing,
   request: { id: string; expires_at: number },
   subject: string,
-  verdict: Verdict,
+  verdict: Answer["verdict"],
   signed: Parameters<RelayClient["decide"]>[1],
 ): Promise<void> {
   answering(request.id);

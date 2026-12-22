@@ -1,17 +1,18 @@
 import * as Crypto from "expo-crypto";
-import { useEffect, useState } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 
 import { lacksKeys } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
-import { relayFor } from "@/approvals/inbox";
+import { fetchInbox, relayFor } from "@/approvals/inbox";
 import { useRequest } from "@/approvals/useRequest";
-import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
+import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildTextInstead, continuesTexting, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
 import { buildSessionDecision, sessionWith } from "@/session/session";
 import { findBrowser, pinBrowser } from "@/storage/browserStore";
 import { loadIdentity } from "@/storage/identity";
-import { computerLabel } from "@/storage/pairingStore";
+import { type Pairing, computerLabel } from "@/storage/pairingStore";
 import {
   ActionButton,
   Card,
@@ -33,6 +34,52 @@ import {
 } from "@/ui/request";
 import { Chip } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
+
+// How long the site gets to offer or send its text before this screen stops waiting.
+const TEXT_WAIT_MS = 30_000;
+const TEXT_POLL_MS = 2_000;
+
+/** After "text me instead": Chrome works the site's page, and its next request opens here by itself. */
+function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) {
+  const theme = useTheme();
+  const [over, setOver] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      const look = async () => {
+        const next = (await fetchInbox([pairing])).fills.find((f) => continuesTexting(asked, f.signed.request));
+        if (alive && next) router.replace({ pathname: "/fill/[id]", params: { id: next.signed.request.id } });
+      };
+      const poll = setInterval(() => void look().catch(() => undefined), TEXT_POLL_MS);
+      const end = setTimeout(() => {
+        clearInterval(poll);
+        setOver(true);
+      }, TEXT_WAIT_MS);
+      return () => {
+        alive = false;
+        clearInterval(poll);
+        clearTimeout(end);
+      };
+    }, [pairing, asked]),
+  );
+  if (over) {
+    return (
+      <SentView
+        title="Nothing from the site yet"
+        body="Chrome may not have been able to use the site's text option. The agent has been told, and can ask again. A new request shows up in the list."
+      />
+    );
+  }
+  return (
+    <View style={rs.scroll}>
+      <Loading />
+      <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
+        {asked.text_offer ? `Asking ${asked.origin} to text you the code…` : `Opening the text option on ${asked.origin}…`}
+      </Text>
+      <Text style={[rs.small, { color: theme.muted, textAlign: "center" }]}>The next step opens here by itself.</Text>
+    </View>
+  );
+}
 
 /**
  * The two requests that end in the person's own Chrome: filling a login into
@@ -58,7 +105,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const [mismatch, setMismatch] = useState(false);
   const [otp, setOtp] = useState("");
   const [linkAs, setLinkAs] = useState<LinkScope | null>(null);
-  const [sent, setSent] = useState<{ verdict: Verdict; never: boolean } | null>(null);
+  const [sent, setSent] = useState<{ verdict: Verdict | "text"; never: boolean } | null>(null);
 
   const ready = state.kind === "ready" ? state : null;
   const fill = mode === "fill" && ready ? (ready.request as FillRequest) : null;
@@ -84,7 +131,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
     setPinned(await pinBrowser(card));
   });
 
-  async function answer(verdict: Verdict, never = false) {
+  async function answer(verdict: Verdict | "text", never = false) {
     if (!ready) return;
     const { request, pairing } = ready;
     const ok = await send(async () => {
@@ -92,18 +139,22 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       if (!identity) throw new Error("This phone is no longer paired.");
       const where = `${request.origin} on ${computerLabel(pairing)}`;
       const prompt =
-        verdict === "deny"
-          ? `Deny Chrome sign-in to ${where}`
-          : mode === "fill"
-            ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in Chrome on ${computerLabel(pairing)}`
-            : `Sign Chrome in to ${where}`;
+        verdict === "text"
+          ? `Use the text option of ${where}`
+          : verdict === "deny"
+            ? `Deny Chrome sign-in to ${where}`
+            : mode === "fill"
+              ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in Chrome on ${computerLabel(pairing)}`
+              : `Sign Chrome in to ${where}`;
       const now = Math.floor(Date.now() / 1000);
       const signed = await identity.key.unlock(prompt, (k) => {
         const releaser = { open: k.open, random: Crypto.getRandomBytes };
         const decision =
-          mode === "fill"
-            ? buildFillDecision(request as FillRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, otp, never, scope)
-            : buildSessionDecision(request as SessionRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, never);
+          verdict === "text"
+            ? buildTextInstead(request as FillRequest, pairing.deviceId, now)
+            : mode === "fill"
+              ? buildFillDecision(request as FillRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, otp, never, scope)
+              : buildSessionDecision(request as SessionRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, never);
         return { decision, sig: k.sign(decision) } as Parameters<ReturnType<typeof relayFor>["decide"]>[1];
       });
       await deliverAnswer(pairing, request, request.origin, verdict, signed);
@@ -112,6 +163,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   }
 
   if (sent) {
+    if (sent.verdict === "text" && ready && fill) return <TextWait pairing={ready.pairing} asked={fill} />;
     if (sent.verdict === "approve") {
       return mode === "fill" ? (
         <SentView title="Sent to Chrome" autoClose />
@@ -142,7 +194,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   // With several Chromes linked, which one. From this phone's own record of the
   // code it scanned, never from the request.
   const chrome = pinned?.name.trim() ? `“${pinned.name}”` : null;
-  const wantsCode = mode === "fill" && (request as FillRequest).wants_otp;
+  // The site's text option is open in Chrome and nothing is texted yet: a yes or no, with nothing to fill in.
+  const offer = fill?.text_offer;
+  const wantsCode = mode === "fill" && (request as FillRequest).wants_otp && !offer;
   const needsCode = wantsCode && !isCode(otp);
   // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
   const keyless = lacksKeys(request, state.pairing.deviceId);
@@ -171,11 +225,13 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           ) : null}
         </Card>
       ) : null}
-      {fill?.follows ? (
+      {fill?.texted ? (
+        <Text style={[rs.body, rs.left, { color: theme.text }]}>The site was asked to text you a code. Type it below when it arrives.</Text>
+      ) : fill?.follows ? (
         <Text style={[rs.small, { color: theme.muted }]}>The next step of the sign-in you just approved.</Text>
       ) : null}
       <Text style={[rs.label, { color: theme.muted }]}>
-        {mode === "session" ? `Sign in ${chrome ?? "your Chrome"} to` : agent ? `The agent asked ${chrome ?? "Chrome"} to fill` : `Started from the extension menu in ${chrome ?? "Chrome"}`}
+        {mode === "session" ? `Sign in ${chrome ?? "your Chrome"} to` : offer ? "Text a code from" : agent ? `The agent asked ${chrome ?? "Chrome"} to fill` : `Started from the extension menu in ${chrome ?? "Chrome"}`}
       </Text>
       <Text style={[rs.origin, { color: theme.text }]} selectable>
         {request.origin}
@@ -203,30 +259,45 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </Text>
       </Card>
 
-      <Card>
-        {mode === "fill" ? (
-          <>
-            <Text style={[rs.body, rs.left, { color: theme.text }]}>
-              Chrome will get {fillWhat(request as FillRequest)} for this site, and fill it into that page{(request as FillRequest).code_origins?.length ? "" : " only"}
-              {agent ? ", then submit the form at once." : "."}
+      {offer ? (
+        <Card>
+          <Text style={[rs.label, { color: theme.muted }]}>The site says (unverified)</Text>
+          {offer.says.trim() ? (
+            <Text style={[rs.body, rs.left, { color: theme.text }]} selectable>
+              “{offer.says.trim()}”
             </Text>
-            <Text style={[rs.small, { color: theme.muted }]}>
-              It is sealed to {pinned ? pinned.name : "the extension"} on its way, so the computer passing it on cannot
-              read it.
-            </Text>
-          </>
-        ) : (
-          <>
-            <Text style={[rs.body, rs.left, { color: theme.text }]}>
-              The computer signs in with {sessionWith(request as SessionRequest)} inside agent-auth&apos;s own browser,
-              then passes the signed-in session to Chrome. No password goes to Chrome.
-            </Text>
-            <Text style={[rs.small, { color: theme.muted }]}>
-              The session is sealed to {pinned ? pinned.name : "the extension"} on its way, and covers this site only.
-            </Text>
-          </>
-        )}
-      </Card>
+          ) : null}
+          <Text style={[rs.body, rs.left, { color: theme.text }]}>Its button: “{offer.button.trim()}”</Text>
+          <Text style={[rs.small, { color: theme.muted }]}>
+            agent-auth presses that button for you. You then type the code that arrives.
+          </Text>
+        </Card>
+      ) : (
+        <Card>
+          {mode === "fill" ? (
+            <>
+              <Text style={[rs.body, rs.left, { color: theme.text }]}>
+                Chrome will get {fillWhat(request as FillRequest)} for this site, and fill it into that page{(request as FillRequest).code_origins?.length ? "" : " only"}
+                {agent ? ", then submit the form at once." : "."}
+              </Text>
+              <Text style={[rs.small, { color: theme.muted }]}>
+                It is sealed to {pinned ? pinned.name : "the extension"} on its way, so the computer passing it on cannot
+                read it.
+              </Text>
+            </>
+          ) : (
+            <>
+              <Text style={[rs.body, rs.left, { color: theme.text }]}>
+                The computer signs in with {sessionWith(request as SessionRequest)} inside agent-auth&apos;s own browser,
+                then passes the signed-in session to Chrome. No password goes to Chrome.
+              </Text>
+              <Text style={[rs.small, { color: theme.muted }]}>
+                The session is sealed to {pinned ? pinned.name : "the extension"} on its way, and covers this site only.
+              </Text>
+            </>
+          )}
+        </Card>
+      )}
 
       {fill?.code_origins?.length ? (
         <Card>
@@ -239,7 +310,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </Card>
       ) : null}
 
-      {fill && scopes.length > 0 ? (
+      {fill && !offer && scopes.length > 0 ? (
         <Card tone="warn">
           <Text style={[rs.body, rs.left, rs.bold, { color: theme.warnText }]}>{scopes.length === 1 ? "These two addresses do not share the password yet." : "These two addresses are not linked yet."}</Text>
           <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
@@ -266,7 +337,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
             this request.
           </Text>
         </Card>
-      ) : !pinned ? (
+      ) : !pinned && !offer ? (
         <>
           <Text style={[rs.body, rs.left, { color: theme.text }]}>
             This Chrome is not linked to this phone yet. Its code is on the extension&apos;s options page, on that
@@ -283,7 +354,8 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       <SendingLabel id={id} />
       <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
 
-      {pinned && !mismatch && !keyless ? (
+      {offer && !mismatch ? <ActionButton color={theme.approve} label="Text me" busy={busy} disabled={busy} onPress={() => void answer("text")} /> : null}
+      {pinned && !offer && !mismatch && !keyless ? (
         <ActionButton
           color={theme.approve}
           label={`${scopes.length > 0 ? "Link and fill in" : mode === "fill" ? "Fill in" : "Sign in"} ${pinned?.name.trim() || "Chrome"}`}
@@ -291,6 +363,14 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           disabled={busy || needsCode}
           onPress={() => void answer("approve")}
         />
+      ) : null}
+      {fill?.can_text && !offer && !mismatch ? (
+        <>
+          <ActionButton color={theme.accent} outline label="Text me instead" disabled={busy} onPress={() => void answer("text")} />
+          <Text style={[rs.small, { color: theme.muted, textAlign: "center" }]}>
+            No code at hand? agent-auth opens the site&apos;s text option and shows it to you first.
+          </Text>
+        </>
       ) : null}
       <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer("deny")} />
       {agent ? (
