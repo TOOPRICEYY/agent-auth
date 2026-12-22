@@ -122,6 +122,33 @@ def test_a_hand_over_types_the_code_on_a_linked_address_only(rig):
             assert answer["status"] == "failed" and rig.codes.origin in answer["detail"], answer
 
 
+@pytest.mark.parametrize("rule", ["agent_fill = false", "fill_in_browser = false", "blocked = true", 'methods = ["password"]'])
+def test_a_linked_address_the_owner_closed_since_gets_no_code(rig, rule):
+    from agent_auth.approvals.links import Links
+    from agent_auth.audit.log import AuditLog
+
+    Links(rig.home / "links.json", AuditLog(rig.home / "audit.jsonl")).add(rig.site.origin, rig.codes.origin, "code", "test")
+    policy = rig.home / "policy.toml"
+    before = policy.read_text()
+    policy.write_text(f'{before}\n[site."{rig.codes.origin}"]\n{rule}\n')
+    try:
+        rig.page.goto(f"{rig.site.origin}/far")
+        answer = rig.agent_asks(fill="login")
+        assert rig.phone_answers().request.code_origins is None
+        until(lambda: answer, 40, "the agent's answer")
+        assert rig.codes.attempts() == [] and rig.pending_ids() == [], answer
+        if "fill" in rule:
+            return  # these two are about the person's Chrome
+        rig.context.clear_cookies()
+        rig.page.goto(f"{rig.site.origin}/far")
+        answer = rig.agent_signs_in(url=f"{rig.site.origin}/far")
+        rig.phone_answers_session()
+        until(lambda: answer, 60, "the agent's answer")
+        assert answer["status"] != "signed_in" and rig.codes.attempts() == [], answer
+    finally:
+        policy.write_text(before)
+
+
 # These two last: a no makes agent-auth hold off that address for a while.
 def test_a_no_to_the_link_leaves_it_unlinked_and_the_code_unsent(rig):
     from agent_auth.approvals.models import Verdict
