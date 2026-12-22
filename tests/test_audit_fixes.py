@@ -65,6 +65,7 @@ def test_an_unanswered_prompt_makes_that_site_wait(tmp_path):
     budget.unanswered("https://a.example")
     assert "nobody answered" in budget.spend("https://a.example")
     assert budget.spend("https://b.example") is None
+    assert budget_mod.UNANSWERED_QUIET_S == 30  # the owner's choice: they may only have missed it
     clock.now += budget_mod.UNANSWERED_QUIET_S + 1
     assert budget.spend("https://a.example") is None
 

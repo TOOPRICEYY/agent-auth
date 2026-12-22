@@ -369,3 +369,24 @@ async def test_a_second_hand_off_cannot_start_while_the_first_is_still_opening_i
     monkeypatch.setattr(daemon, "_ctx_for", broken_ctx)
     assert (await daemon._start_handoff("three", daemon.SignInIn(url="https://nowhere.example/")))["ok"] is False
     assert not daemon._handoff_starting
+
+
+@pytest.mark.parametrize("outcome, wait", [("timeout", 30), ("denied", 600), ("rejected", 600)])
+async def test_how_long_a_site_waits_after_a_hand_off(devices, audit, monkeypatch, outcome, wait):
+    from types import SimpleNamespace
+
+    from agent_auth import daemon
+    from agent_auth.policy.engine import PolicyEngine
+
+    async def run(**kw):
+        return outcome
+
+    broker = SimpleNamespace(broker_id="brk_test", key=BROKER_KEY, devices=devices, policy=PolicyEngine(), audit=audit)
+    monkeypatch.setattr(daemon, "_broker", lambda: broker)
+    monkeypatch.setattr(handoff, "run", run)
+    monkeypatch.setattr(daemon, "handoffs", {})
+    monkeypatch.setattr(daemon, "_handoff_quiet", {})
+    body = daemon.SignInIn(url="https://example.com/login")
+    assert daemon._run_handoff("one", body, "https://example.com", None, object())["ok"]
+    await daemon.handoffs["one"]
+    assert daemon._handoff_quiet["https://example.com"] - time.time() == pytest.approx(wait, abs=2)

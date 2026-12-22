@@ -10,8 +10,9 @@ This is one budget for all of them:
 
   * at most MAX_SHORT prompts in any ten minutes and MAX_LONG in any hour,
     whatever they are for;
-  * a prompt nobody answered makes that site wait, as a Deny does. Silence is
-    not consent to be asked again at once.
+  * a prompt nobody answered makes that site wait a moment. It is short,
+    because the person may only have missed it; what limits an agent that
+    keeps asking is the count above.
 
 It lives in a file so the CLI, the daemon and a restarted daemon share it. In
 same-user mode the agent can delete that file, like every other file there.
@@ -28,7 +29,7 @@ from agent_auth.files import locked, write_private
 
 SHORT_S, MAX_SHORT = 600, 8
 LONG_S, MAX_LONG = 3600, 30
-UNANSWERED_QUIET_S = 300
+UNANSWERED_QUIET_S = 30
 
 
 class PromptBudget:
