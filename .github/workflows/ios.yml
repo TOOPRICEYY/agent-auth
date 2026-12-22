@@ -52,3 +52,7 @@ jobs:
           plutil -p "$app/Info.plist" | grep '"ASCredentialExchangeActivity"'
           plutil -p "$app/Info.plist" | grep '"ASCredentialExchangeActivityType"'
           plutil -p "$app"/PlugIns/CredentialExchangeExtension.appex/Info.plist | grep -A3 SupportsCredentialExchange
+          # App Store Connect wants the same version and build number in both.
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            test "$(plutil -extract $key raw "$app/Info.plist")" = "$(plutil -extract $key raw "$app/PlugIns/CredentialExchangeExtension.appex/Info.plist")"
+          done

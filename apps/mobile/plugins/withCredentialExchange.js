@@ -91,9 +91,6 @@ function withExtensionTarget(config) {
         SWIFT_VERSION: "5.0",
         APPLICATION_EXTENSION_API_ONLY: "YES",
         SKIP_INSTALL: "YES",
-        // The App Store wants the same version in the app and its extensions.
-        MARKETING_VERSION: c.version ?? "1.0.0",
-        CURRENT_PROJECT_VERSION: `"${c.ios.buildNumber ?? "1"}"`,
         ...(c.ios.appleTeamId ? { DEVELOPMENT_TEAM: c.ios.appleTeamId } : {}),
       });
     }
@@ -101,4 +98,22 @@ function withExtensionTarget(config) {
   });
 }
 
-module.exports = (config) => withExtensionTarget(withExtensionFiles(withAppSettings(config)));
+/**
+ * The App Store wants the same version and build number in the app and its
+ * extensions. Expo writes app.json's into the app's Info.plist but leaves the
+ * template's 1.0 in the project's settings, so both targets are set here, on
+ * every prebuild.
+ */
+function withSameVersions(config) {
+  return withXcodeProject(config, (c) => {
+    for (const { buildSettings } of Object.values(c.modResults.pbxXCBuildConfigurationSection())) {
+      if (!buildSettings?.PRODUCT_BUNDLE_IDENTIFIER) continue; // the project's own defaults, or a comment
+      buildSettings.MARKETING_VERSION = `"${c.version ?? "1.0.0"}"`;
+      buildSettings.CURRENT_PROJECT_VERSION = `"${c.ios.buildNumber ?? "1"}"`;
+    }
+    return c;
+  });
+}
+
+// Mods run last to first, so the versions are set once the target is there.
+module.exports = (config) => withExtensionTarget(withSameVersions(withExtensionFiles(withAppSettings(config))));
