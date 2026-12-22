@@ -200,12 +200,12 @@ def test_an_agents_fill_on_a_username_first_page_sends_that_form_on(browser):
 
 def test_a_code_split_over_boxes_is_spread_and_not_sent_twice(browser):
     boxes = "".join(f'<input name="d{i}" maxlength="1" inputmode="numeric">' for i in range(6))
-    _, answer, sent, values = agent_fill(browser, f"<form>{boxes}<button>Verify</button></form>", {"code": "482913"}, 3200)
+    _, answer, sent, values = agent_fill(browser, f"<form>{boxes}<button>Verify</button></form>", {"code": "482913"}, 4700)
     assert answer["filled"] == ["code"] and "".join(values[f"d{i}"] for i in range(6)) == "482913" and len(sent) == 1
     # A page that sends the code itself on the last digit is not made to send it again.
     auto = f"""<form>{boxes}<button>Verify</button></form><script>
       document.querySelector("[name=d5]").addEventListener("input", (e) => e.target.form.requestSubmit());</script>"""
-    assert len(agent_fill(browser, auto, {"code": "482913"}, 3200)[2]) == 1
+    assert len(agent_fill(browser, auto, {"code": "482913"}, 4700)[2]) == 1
 
 
 def test_an_agents_fill_stays_out_of_sign_up_and_picks_the_sign_in_form(browser):

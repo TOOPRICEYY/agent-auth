@@ -296,7 +296,7 @@ stored login into the browser you use yourself, for sites where you set
   for this site", or withholding the extension's site access turns it off.
 - **Session hand-over (`sign_in_my_browser`): a session, never a secret.**
   The broker signs in inside its own browser after the phone approves and
-  passes that site's cookies to the extension, sealed to its key from a
+  passes that site's cookies and localStorage to the extension, sealed to its key from a
   one-time sender key that is inside the approved request (so the extension
   can tell the session came from the request the phone saw, and nothing else
   on the computer can substitute a session for an account of its own). The
@@ -318,7 +318,11 @@ stored login into the browser you use yourself, for sites where you set
   This is the one place an approval can put a secret where the agent can read
   it. The agent can read the page it is on, so a password filled at its
   request is readable to it until the form is sent, which the extension does
-  in the same step. This was chosen knowingly, for machines where nobody is
+  in the same step. A password the page does not take is wiped after six
+  seconds. One approval covers the steps of one sign-in: where the name is
+  asked for first, the password waits in the extension for up to 20 seconds,
+  and is dropped if the tab leaves the site. With `fill="login"` the same
+  goes for an authenticator code, so there the agent could read both. This was chosen knowingly, for machines where nobody is
   at the keyboard. Where it is not acceptable, set `agent_fill = false`.
 - **For a web page: nothing new to ask with.** Pages cannot message the
   extension. A secret is filled only into frames of the origin Chrome itself

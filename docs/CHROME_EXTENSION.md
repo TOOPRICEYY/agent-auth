@@ -67,8 +67,10 @@ toolbar button. Approving is all you do. Then:
    the request you approved.
 3. The extension checks your phone's MAC and that the session came from that
    request, sets the cookies and stored values in Chrome, and sends the tab to
-   where the sign-in ended up. Older cookies of the same names on that site are
-   removed first: a signed-out one left behind can win over the new one.
+   where the sign-in ended up. Older cookies of the same names that the site
+   would also be sent are removed first, since a signed-out one left behind can
+   win over the new one. One that the site shares with its other subdomains is
+   gone there too.
 4. If the page still asks to sign in, the site did not take the session.
    Some sites tie a session to the browser that made it. The agent is told
    so, and is told to use `fill_in_my_browser` instead.
@@ -115,15 +117,18 @@ What happens when it asks:
    step**, by pressing the page's own sign-in button or, where there is none,
    submitting the form. A sign-in that asks for the name first and the
    password next gets both from the one approval, if the second step shows
-   within 20 seconds on the same site. A password the page did not take is
-   wiped from the field after six seconds. Each value is sent once.
+   within 20 seconds on the same site; if the tab leaves the site meanwhile,
+   even for a moment, what is waiting is dropped. A password the page did not
+   take is wiped from the field after six seconds, and at once if the page
+   stopped it being sent. Each value goes into a page once.
 5. The agent is told how it ended, in words, and what the page did next: it
    moved on, it asks for a code, or it still asks (`not_accepted`). Never a
    value.
 
 With `fill="login"` one approval covers the whole sign-in: the password and,
 if one is stored and the site asks for it straight after, the authenticator
-code. The phone names both. With `fill="password"` a code on the next page is
+code. The phone names both. The code goes only where the page asks for one,
+and only once the password field is gone. With `fill="password"` a code on the next page is
 a new request and a new approval.
 
 Ways to say no:
@@ -142,7 +147,10 @@ and for a code asked for on a later page.
 driving that browser. It can read the page it is on, so it can read a password
 that was just put into that page, in the moment before the form is sent, and
 it is signed in afterwards either way. Submitting at once makes that moment
-short; it does not remove it. A fill you start yourself has the same property
+short; it does not remove it. With `fill="login"` that goes for the
+authenticator code too: an agent set on it could read both, and use the code
+elsewhere within its half minute. Where that matters, approve password and
+code separately, or use the hand-over, which puts neither in the page. A fill you start yourself has the same property
 for any agent that is watching the tab. If the agent must never be able to
 read a site's password, do not allow agent fills there: let agent-auth sign in
 inside its own browser instead, where the agent never sees the page while the
@@ -160,7 +168,7 @@ Chrome in with a passkey stored for the agent (`agent-auth passkey add`).
    only while loading, before anything could listen (passkeys offered in the
    name field's autofill). So if there is no button, the tab is loaded once
    more with the wrapper in place from the page's first moment. The wrapper is
-   registered for that load only and does nothing in other tabs. While it is
+   registered for that load only and does nothing in other tabs or windows. While it is
    there the page is told a passkey can be used, also on a computer without
    Touch ID: the passkey is the broker's, and your phone does the asking.
 3. The page's question (its challenge, its relying-party id and the passkeys it

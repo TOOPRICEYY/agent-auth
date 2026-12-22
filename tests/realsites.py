@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import secrets
 import threading
+import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -127,7 +128,8 @@ CONDITIONAL = COMMON + PASSKEY.split("</button>", 2)[2].replace("async function 
 
 CODE_FORM = """<h1>Verify it's you</h1><p>Open your authenticator app and enter the code.</p><a href="#">Send me an SMS instead</a>
 <form method="post" action="/r/code"><input name="answer" type="tel" autocomplete="off" aria-label="Security code"><button>Verify</button></form>"""
-HOME = "<h1>Welcome back</h1><p>Your invoices</p>"
+# Signed in, with a box where whatever is typed is published: a code must never end up there.
+HOME = """<h1>Welcome back</h1><p>Your invoices</p><form method="post" action="/message"><input name="body" placeholder="Write a message"><button>Post</button></form>"""
 
 
 class RealSite:
@@ -170,6 +172,12 @@ class RealSite:
 
             def do_GET(self):
                 path = urlsplit(self.path).path
+                if path == "/stall":  # an embedded script that never arrives
+                    return time.sleep(30)
+                if path == "/stalled":
+                    return self._page(FRAMED_FORM + f'<iframe src="http://127.0.0.1:{site.port}/stalling"></iframe>')
+                if path == "/stalling":
+                    return self._page('<script src="/stall"></script>')
                 pages = {
                     "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
                     "/r/name": R_NAME, "/r/code": CODE_FORM,

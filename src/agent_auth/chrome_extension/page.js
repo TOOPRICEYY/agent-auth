@@ -37,7 +37,7 @@ export function onPage(origin, step, what = {}, how = {}) {
   const LEFTOVER_MS = 6000;
   const BUTTON_MS = 1500; // how long a greyed-out button gets to notice the fields are full
   const SETTLE_MS = 350; // how long a page gets to send a finished code by itself
-  const ROW_MS = 2500; // the same for a row of one-digit boxes, which nearly always does
+  const AUTO_MS = 4000; // the same for the kinds of code field that nearly always do
 
   // -- finding things
 
@@ -57,44 +57,63 @@ export function onPage(origin, step, what = {}, how = {}) {
     const box = el.getBoundingClientRect();
     const style = getComputedStyle(el);
     // Off the page's top or left edge is where trap fields live.
-    return box.width > 0 && box.height > 0 && box.right + scrollX > 0 && box.bottom + scrollY > 0 && style.visibility !== "hidden" && style.display !== "none";
+    if (!(box.width > 0 && box.height > 0 && box.right + scrollX > 0 && box.bottom + scrollY > 0) || style.visibility === "hidden" || style.display === "none") return false;
+    // Folded away or see-through: a later step's field that is already in the page.
+    for (let p = up(el); p; p = up(p)) {
+      const s = getComputedStyle(p);
+      if (s.opacity === "0" || (s.overflow !== "visible" && p.getBoundingClientRect().height === 0 && s.display !== "contents")) return false;
+    }
+    return true;
   };
   const everything = below(document);
   const inputs = everything.filter((el) => el instanceof HTMLInputElement && !el.disabled && !el.readOnly && el.getAttribute("aria-hidden") !== "true" && shown(el));
-  const texty = (el) => ["text", "email", "tel", ""].includes(el.getAttribute("type")?.toLowerCase() ?? "");
+  const texty = (el) => ["text", "email", "tel"].includes(el.type);
   const numeric = (el) => texty(el) || el.type === "number";
   const hint = (el) =>
     [el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute("aria-label"), ...[...(el.labels ?? [])].map((l) => l.textContent)].join(" ").toLowerCase();
-  const OTHER = /search|query|newsletter|subscri|coupon|promo|gift|referral|invite|postal|post.?code|\bzip\b|country|area.?code/;
+  const OTHER = /search|query|newsletter|subscri|coupon|promo|discount|voucher|tracking|gift|referral|invite|postal|post.?code|\bzip\b|country|area.?code/;
+  const named = (el) => (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ").trim();
   const says = (el) =>
-    (el.innerText?.trim() || el.value || el.getAttribute("aria-label") || el.title || el.getRootNode().host?.innerText || "").replace(/\s+/g, " ").trim();
+    (el.innerText?.trim() || el.value || el.getAttribute("aria-label") || named(el) || el.title || el.getRootNode().host?.innerText || "").replace(/\s+/g, " ").trim();
 
   // -- the button that sends a sign-in on
 
   const SIGN_IN = /\b(sign|log)[\s-]?(me\s)?(in|on)\b|anmelden|einloggen|connexion|se connecter|iniciar sesi|acceder|entrar|accedi|inloggen/i;
   const ONWARD = /^(continue|next|submit|verify|confirm|go|enter|proceed|unlock|authenticate|weiter|suivant|continuer|siguiente|continuar|avanti|volgende)\b/i;
   const NOT_THIS =
-    /show|hide|forg[eo]t|reset|trouble|sign[\s-]?up|regist|create|join|subscri|search|google|apple|facebook|microsoft|github|twitter|linkedin|amazon|\bsso\b|single sign|passkey|security key|qr|cancel|back|resend|send|help|another|different|other|\bsms\b|text me|e-?mail me|menu|close/i;
+    /show|hide|toggle|reveal|visib|clear|forg[eo]t|reset|trouble|sign[\s-]?up|regist|create|join|subscri|search|\b(with|using|via|mit|avec|con)\b.*(google|apple|facebook|microsoft|github|twitter|linkedin|amazon|okta)|^(google|apple|facebook|microsoft|github|twitter|x|linkedin|amazon)$|\bsso\b|single sign|passkey|security key|\bqr\b|cancel|\bback\b|resend|send|help|another|different|other|\bsms\b|text me|e-?mail me|menu|close|save|update/i;
+  const SIGN_UP = /sign[\s-]?up|regist|create|join|subscri/i;
   const isButton = (el) => el.matches("button, input[type=submit], input[type=button], input[type=image], [role=button]") && shown(el);
   const worth = (el) => {
     const text = says(el);
     if (NOT_THIS.test(text)) return 0;
     return (SIGN_IN.test(text) ? 4 : ONWARD.test(text) ? 3 : 0) + (el.type === "submit" || el.type === "image" ? 1 : 0);
   };
-  const best = (buttons) => buttons.reduce((a, b) => (worth(b) > (a ? worth(a) : 0) ? b : a), null);
+  const best = (buttons, least = 1) => buttons.reduce((a, b) => (worth(b) >= least && worth(b) > (a ? worth(a) : 0) ? b : a), null);
+  const isLink = (el) => el.matches("a, [role=link]") && shown(el) && SIGN_IN.test(says(el)) && !NOT_THIS.test(says(el));
   /**
    * The part of the page a field belongs to, and the button that sends it on:
    * its form; or, with no form, the smallest part around it with a button
    * that reads like one. { root, form, button } with button possibly null.
    */
   const around = (field) => {
-    if (field.form) return { root: field.form, form: field.form, button: best([...below(field.form), ...field.form.elements].filter(isButton)) };
-    for (let root = up(field); root && root !== document.documentElement; root = up(root)) {
-      const shadow = inside(root);
-      const button = best([...(shadow ? below(shadow) : []), ...below(root)].filter(isButton));
-      if (button) return { root, form: null, button };
+    const form = field.form;
+    if (form) {
+      const own = [...below(form), ...form.elements].filter(isButton);
+      const button = best(own);
+      // Some forms have their button outside them, as dialogs do. Not where the form has one of its own that says otherwise.
+      if (button || own.some((b) => b.type === "submit")) return { root: form, form, button, others: own };
     }
-    return { root: document.body, form: null, button: null };
+    // Outside a form a button has to say what it does: an unlabelled one is as likely the eye that shows the password.
+    for (const pick of [(els) => best(els.filter(isButton), 3), (els) => els.find(isLink) ?? null]) {
+      for (let root = up(form ?? field); root && root !== document.documentElement; root = up(root)) {
+        const shadow = inside(root);
+        const all = [...(shadow ? below(shadow) : []), ...below(root)];
+        const button = pick(all);
+        if (button) return { root: form ?? root, form, button, others: all.filter(isButton) };
+      }
+    }
+    return { root: form ?? document.body, form, button: null, others: [] };
   };
   const within = (root) => {
     const shadow = root instanceof HTMLElement ? inside(root) : null;
@@ -105,7 +124,7 @@ export function onPage(origin, step, what = {}, how = {}) {
   // -- which field is which
 
   const oneTime = (el) => /one-time-code/.test(el.autocomplete);
-  const isPassword = (el) => el.type === "password" && !oneTime(el) && el.maxLength !== 1;
+  const isPassword = (el) => el.type === "password" && !oneTime(el) && el.maxLength !== 1 && !/otp|one.?time|totp|2fa|mfa/.test(hint(el));
   /** The sign-in password field: of several, not a sign-up or change-password form's. */
   const passwords = inputs.filter(isPassword).map((el) => {
     const place = around(el);
@@ -116,35 +135,58 @@ export function onPage(origin, step, what = {}, how = {}) {
   const chosen = passwords.reduce((a, b) => (a && a.points >= b.points ? a : b), null);
   const password = chosen?.el;
   // Two empty password boxes together and neither says it wants the current one: that is not signing in.
-  const signUp = Boolean(chosen && chosen.many && !/current-password/.test(password.autocomplete));
+  // Nor is one whose only way on is "Create account".
+  const signUp = Boolean(
+    chosen &&
+      !/current-password/.test(password.autocomplete) &&
+      (chosen.many || (!(chosen.place.button && worth(chosen.place.button) >= 3) && chosen.place.others.some((b) => SIGN_UP.test(says(b))))),
+  );
+  const CODE = /otp|one.?time|totp|2fa|mfa|verif|passcode|\botc\b|(security|auth\w*|login|sign.?in|access|\d.?digit|six.?digit) ?.?code/;
+  const codeLike = (el) => oneTime(el) || (!/user|e-?mail|account/.test(hint(el)) && (CODE.test(hint(el)) || [el.placeholder, el.getAttribute("aria-label")].some((t) => /^(enter )?(the |your )?code$/i.test(t?.trim() ?? ""))));
 
+  const ID = /user|email|login|account|ident/;
   const name = (() => {
-    const near = password ? within(chosen.place.root) : inputs;
-    const candidates = near.filter((el) => texty(el) && !oneTime(el) && el.maxLength !== 1 && !OTHER.test(hint(el)));
-    const before = password ? candidates.filter((el) => inputs.indexOf(el) < inputs.indexOf(password)) : candidates;
-    const el =
-      candidates.find((c) => /\b(username|email)\b/.test(c.autocomplete)) ??
-      before.findLast((c) => /user|email|login|account|ident/.test(hint(c))) ??
-      before.at(-1);
-    if (!el) return null;
-    const place = around(el);
-    const label = place.button ? says(place.button) : "";
+    const able = (el) => texty(el) && !codeLike(el) && el.maxLength !== 1 && !OTHER.test(hint(el));
+    if (password) {
+      // In the password's own form, or, with no form, the nearest part of the page around it that has one.
+      const pick = (root) => {
+        const candidates = within(root).filter(able);
+        const before = candidates.filter((el) => inputs.indexOf(el) < inputs.indexOf(password));
+        return candidates.find((c) => /\b(username|email)\b/.test(c.autocomplete)) ?? before.findLast((c) => ID.test(hint(c))) ?? before.at(-1);
+      };
+      let el = pick(chosen.place.root);
+      if (!chosen.place.form) for (let root = up(chosen.place.root); !el && root && root !== document.documentElement; root = up(root)) el = pick(root);
+      return el ? { el, place: chosen.place, sure: true } : null;
+    }
+    // No password box: is one of these a sign-in's first step, and not just any box on any page? Its button
+    // has to say so, and the more plainly the less the field says about itself.
     const heading = everything.find((e) => /^H[12]$/.test(e.tagName) && shown(e))?.innerText ?? "";
-    const signing = /\busername\b/.test(el.autocomplete) || SIGN_IN.test(`${label} ${heading} ${document.title}`) || /\/(log|sign)[-_]?(in|on)\b/i.test(location.pathname);
-    // Is this a sign-in's first step, and not just any box on any page?
-    const sure = Boolean(place.button || (place.form && !best([...below(place.form)].filter(isButton)))) && (signing || (/user|email|login|account|ident/.test(hint(el)) && ONWARD.test(label)));
-    return { el, place, sure, signing: sure && signing };
+    const about = SIGN_IN.test(`${heading} ${document.title}`) || /\/(log|sign)[-_]?(in|on)\b/i.test(location.pathname);
+    const rated = inputs.filter(able).map((el) => {
+      const place = around(el);
+      const label = place.button && worth(place.button) >= 3 ? says(place.button) : "";
+      const silent = !place.button && place.form && !place.others.length;
+      const own = /\busername\b/.test(el.autocomplete) ? 3 : ID.test(hint(el)) ? 2 : 0;
+      const way = SIGN_IN.test(label) ? 3 : /^(submit|go|enter|confirm|verify)\b/i.test(label) || silent ? (about ? 1 : 0) : label ? 1 + (about ? 1 : 0) : 0;
+      return { el, place, points: way && own ? own + way : 0 };
+    });
+    const top = rated.reduce((x, y) => (y.points > (x?.points ?? 0) ? y : x), null);
+    if (top) return { ...top, sure: top.points >= 3 };
+    const loose = inputs.filter(able);
+    const el = loose.find((c) => /\b(username|email)\b/.test(c.autocomplete)) ?? loose.findLast((c) => ID.test(hint(c))) ?? loose.at(-1);
+    return el ? { el, place: around(el), sure: false } : null;
   })();
 
   /** Where a one-time code goes: one field, or a row of one-character boxes. */
   const codeAt = (length) => {
-    const namely = (el) => /user|email|login|account|ident/.test(hint(el)) || OTHER.test(hint(el));
+    const namely = (el) => (ID.test(hint(el)) && !codeLike(el)) || OTHER.test(hint(el));
     // The first box of a row may be longer, so that a phone's keyboard can paste the whole code into it.
     const boxes = inputs.filter((el) => numeric(el) || el.type === "password");
     for (let i = 0; i < boxes.length; i += 1) {
+      const tiny = (el) => el && (el.maxLength === 1 || (el.maxLength < 0 && el.getBoundingClientRect().width <= 64));
       let n = 1;
-      while (boxes[i + n]?.maxLength === 1) n += 1;
-      if (n >= 4 && n <= 10 && (boxes[i].maxLength === 1 || oneTime(boxes[i])) && (length === undefined || n === length)) return boxes.slice(i, i + n);
+      while (tiny(boxes[i + n])) n += 1;
+      if (n >= 4 && n <= 10 && (tiny(boxes[i]) || oneTime(boxes[i])) && (length === undefined || n === length)) return boxes.slice(i, i + n);
     }
     // A field that says it wants a one-time code. Failing that, and only on a
     // page with no password field (so not the sign-in form itself): the box
@@ -153,7 +195,8 @@ export function onPage(origin, step, what = {}, how = {}) {
     // and sent to the site as something else.
     const marked =
       inputs.find(oneTime) ??
-      inputs.find((el) => (numeric(el) || el.type === "password") && !namely(el) && /otp|one.?time|totp|2fa|mfa|verif|token|passcode|auth.*code|code/.test(hint(el)));
+      inputs.find((el) => (numeric(el) || (el.type === "password" && el !== password)) && !namely(el) && codeLike(el)) ??
+      inputs.find((el) => numeric(el) && !namely(el) && /token|code/.test(hint(el)));
     const loose = inputs.filter((el) => numeric(el) && !namely(el) && el.maxLength !== 1);
     let active = document.activeElement;
     while (active && active instanceof HTMLElement && inside(active)?.activeElement) active = inside(active).activeElement;
@@ -161,6 +204,11 @@ export function onPage(origin, step, what = {}, how = {}) {
     const field = marked ?? guessed;
     return field ? [field] : null;
   };
+  /** Does this really ask for a code, by its own label or else by what the page says around it? */
+  const asksForCode = (at) =>
+    at.length > 1 ||
+    codeLike(at[0]) ||
+    /authenticator|verification code|security code|two.?(factor|step)|2.?step|2fa|one.?time (code|pass)|\d.?digit code|enter (the|your) code/i.test(document.body?.innerText ?? "");
 
   // What an earlier fill in this same document left to report. Kept in the
   // extension's own world, which the page cannot see.
@@ -174,10 +222,9 @@ export function onPage(origin, step, what = {}, how = {}) {
       password: Boolean(password) && !signUp,
       signUp,
       canSend: Boolean(password && (chosen.place.form || chosen.place.button)),
-      name: Boolean(name?.sure),
-      signIn: (Boolean(password) && !signUp) || Boolean(name?.signing),
-      code: Boolean(code),
-      codeSure: Boolean(code && (code.length > 1 || oneTime(code[0]) || /otp|one.?time|totp|2fa|mfa|verif|passcode|code/.test(hint(code[0])))),
+      name: Boolean(name?.sure) && !signUp,
+      signIn: !signUp && (Boolean(password) || Boolean(name?.sure)),
+      code: Boolean(code && asksForCode(code)),
       text: document.body?.innerText.trim().length ?? 0,
       sent: sent ? { ...sent } : null,
     };
@@ -200,12 +247,17 @@ export function onPage(origin, step, what = {}, how = {}) {
   let left = false; // the page has already sent it on by itself
   const leaving = () => (left = true);
 
+  /** Does the page already say who is signing in, in its text or in a field that is locked? */
+  const knows = (user) => {
+    const u = user.toLowerCase();
+    return document.body.innerText.toLowerCase().includes(u) || everything.some((el) => el instanceof HTMLInputElement && el.value.toLowerCase() === u);
+  };
   if (what.password !== undefined && password) {
     if (how.submit && signUp) return { filled: [], refused: "sign_up" };
     if (how.submit && !chosen.place.form && !chosen.place.button) return { filled: [], refused: "no_way_on" };
     // The name is still to be given and there is no field for it: unless the page already says who is
     // signing in, that field was missed, and the password alone would count as a failed login.
-    if (how.submit && what.username && !name && !document.body.innerText.toLowerCase().includes(what.username.toLowerCase())) return { filled: [], refused: "no_name" };
+    if (how.submit && what.username && !name && !knows(what.username)) return { filled: [], refused: "no_name" };
   }
   // On a page with no password box, the agent's request puts the name only where a sign-in plainly starts.
   if (what.username && name && (password ? what.password !== undefined : !how.submit || name.sure)) {
@@ -220,7 +272,8 @@ export function onPage(origin, step, what = {}, how = {}) {
   }
   if (what.code !== undefined) {
     const at = codeAt(what.code.length) ?? codeAt();
-    if (at) {
+    // Sent on at once, a code in the wrong box could end up where others read it.
+    if (at && (!how.submit || asksForCode(at))) {
       if (how.submit) {
         // Before typing: such pages send the code on in the very event of its last digit.
         at[0].form?.addEventListener("submit", leaving, { once: true });
@@ -229,35 +282,55 @@ export function onPage(origin, step, what = {}, how = {}) {
       if (at.length > 1 && at.length === what.code.length) at.forEach((el, i) => put(el, what.code[i]));
       else put(at[0], what.code);
       filled.push("code");
-      send ??= { field: at.at(-1), place: around(at.at(-1)), code: true, row: at.length > 1 };
+      send ??= { field: at.at(-1), place: around(at.at(-1)), code: true, auto: at.length > 1 || (oneTime(at[0]) && at[0].maxLength === what.code.length) };
     }
   }
   if (!how.submit || !send) return { filled, submitted: false };
 
   // -- sending it on, after this function has returned, so its answer gets back before the page starts to leave
 
-  const { field, place, code, row } = send;
+  const { field, place, code, auto } = send;
   if (!place.form && !place.button) return { filled, submitted: false };
   const report = (globalThis[MINE] = { how: "waiting", wiped: false });
+  const wipe = () => {
+    if (!filled.includes("password") || !password.isConnected || password.value === "") return;
+    put(password, "");
+    report.wiped = true;
+  };
+  const block = (why) => {
+    report.how = "blocked";
+    report.why = why;
+    wipe();
+  };
+  // A form that says GET puts what is in it into the address, for history and
+  // logs to keep. Most such forms never send themselves, their script does;
+  // one that would is stopped.
+  // (By attribute: a field named "method" hides the form's own property.)
+  if (place.form && (place.form.getAttribute("method") ?? "get").toLowerCase() === "get" && filled.includes("password")) {
+    addEventListener(
+      "submit",
+      (e) => {
+        if (e.defaultPrevented || e.target !== place.form) return;
+        e.preventDefault();
+        block("address");
+      },
+      { once: true },
+    );
+  }
   const began = Date.now();
   const go = () => {
     if (left || !field.isConnected || (code && (!field.value || !shown(field)))) return void (report.how = "by itself");
     const { button, form } = place;
     const asleep = button && (button.disabled || button.getAttribute("aria-disabled") === "true");
     if (asleep && Date.now() - began < BUTTON_MS) return void setTimeout(go, 50);
+    if (!asleep && form && !form.hasAttribute("novalidate") && !HTMLFormElement.prototype.checkValidity.call(form)) return void block("incomplete");
+    report.how = "sent"; // first: what the press sets off may say otherwise
     if (button && !asleep) button.click();
-    else if (form && !asleep) form.requestSubmit(); // as pressing Enter in the field would: the page's own checks run
-    else return void (report.how = "blocked");
-    report.how = "sent";
+    else if (form && !asleep) HTMLFormElement.prototype.requestSubmit.call(form); // as pressing Enter in the field would: the page's own checks run
+    else block("asleep");
   };
-  setTimeout(go, row ? ROW_MS : code ? SETTLE_MS : 0);
-  if (filled.includes("password")) {
-    setTimeout(() => {
-      if (!password.isConnected || password.value === "") return;
-      put(password, "");
-      report.wiped = true;
-    }, LEFTOVER_MS);
-  }
+  setTimeout(go, auto ? AUTO_MS : code ? SETTLE_MS : 0);
+  setTimeout(wipe, LEFTOVER_MS);
   return { filled, submitted: true };
 }
 
@@ -321,7 +394,7 @@ export function settlePasskey(answer) {
   if (!state) return false;
   state.restore();
   delete window[K];
-  if (!state.settle) return false;
+  if (!state.settle) return false; // the page took its question back
   if (!answer) {
     state.settle.refuse();
     return true;

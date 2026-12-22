@@ -1440,7 +1440,8 @@ async def browser_session(body: SessionIn):
         # Some sites keep the session in localStorage instead. Read only while the page is the approved site's.
         storage = []
         if origin_of(page.url) == origin:
-            storage = handover.pick_storage(await page.evaluate("() => Object.entries(localStorage)"))
+            # Asked inside the page too: it may have moved on since the line above.
+            storage = handover.pick_storage(await page.evaluate("(o) => location.origin === o ? Object.entries(localStorage) : []", origin))
         if not cookies and not storage:
             return ended("failed", "the sign-in left no session to hand over; this site needs the fill instead")
         try:

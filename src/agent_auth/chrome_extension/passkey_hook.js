@@ -13,6 +13,8 @@
   let armed = window[ARMED] === true;
   try {
     armed ||= sessionStorage.getItem("agent-auth.passkey") === "1";
+    // Good for one document: a window this page opens starts with a copy of its storage.
+    if (armed) sessionStorage.removeItem("agent-auth.passkey");
   } catch {
     // a document without storage (sandboxed) was never marked that way
   }
@@ -67,8 +69,11 @@
       };
       options.signal?.addEventListener("abort", () => {
         reject(options.signal.reason ?? new DOMException("Aborted", "AbortError"));
-        // Pages drop the standing-by question before asking outright: make room for that one.
-        if (state.ask === ask && !ask.taken) state.ask = state.settle = null;
+        // Pages drop the standing-by question before asking outright: make room for that one. One already
+        // on its way to the phone keeps its place, but there is nobody left to give the answer to.
+        if (state.ask !== ask) return;
+        state.settle = null;
+        if (!ask.taken) state.ask = null;
       });
     });
   };

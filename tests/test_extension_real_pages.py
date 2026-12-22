@@ -14,6 +14,8 @@ from fakesite import PASSWORD, USERNAME  # noqa: E402
 from realsites import RealSite  # noqa: E402
 from test_extension_e2e import _SKIP, Rig, until  # noqa: E402
 
+from agent_auth import native_host  # noqa: E402
+
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 
 
@@ -228,3 +230,45 @@ def test_a_form_in_another_sites_frame_is_left_alone_and_pointed_at(rig):
     until(lambda: answer, 20, "the agent's answer")
     assert answer["status"] == "nothing_filled" and rig.other_origin in answer["detail"], answer
     assert rig.pending() == [] and rig.page.frame_locator("iframe").locator("[name=password]").input_value() == ""
+
+
+def test_a_remembered_computer_is_not_asked_for_the_code_and_it_goes_nowhere(rig):
+    answer = ask(rig, "/sauce", fill="login")
+    assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=5000)
+    # The signed-in page has one text box, whose contents are published. The unused code was not put there.
+    assert [path for path, _ in rig.site.posts] == ["/plain"] and rig.page.input_value("[name=body]") == ""
+    # Nor when the agent asks for one outright.
+    answer = rig.agent_asks(fill="code")
+    until(lambda: answer, 20, "the agent's answer")
+    assert answer["status"] == "nothing_filled" and rig.pending() == [], answer
+
+
+def test_a_page_that_never_finishes_loading_is_still_filled(rig):
+    rig.page.goto(f"{rig.site.origin}/stalled", wait_until="commit")
+    rig.page.locator("[name=password]").wait_for()
+    answer = ask(rig, "")
+    assert answer["status"] == "filled", answer
+    assert rig.site.attempts() == ["/plain"]
+
+
+def test_a_page_stuck_on_a_message_box_ends_the_request_and_the_next_one_works(rig):
+    rig.page.goto(f"{rig.site.origin}/sauce")
+    opened = []
+    rig.page.once("dialog", lambda box: opened.append(box))  # left open, as with nobody at the computer
+    rig.page.evaluate("() => { setTimeout(() => alert('Session expired'), 50); }")
+    until(lambda: rig.page.wait_for_timeout(100) or opened, 5, "the box")
+    answer = rig.agent_asks()
+    until(lambda: rig.ext_page.wait_for_timeout(100) or answer, 40, "the agent's answer")
+    assert answer["status"] in ("nothing_filled", "failed") and rig.pending() == [], answer
+    opened[0].dismiss()
+    answer = ask(rig, "/sauce")
+    assert answer["status"] == "filled", answer
+
+
+def test_the_passkey_mark_does_not_follow_into_a_window_the_page_opens(rig):
+    rig.page.goto(f"{rig.site.origin}/conditional")
+    rig.page.evaluate("() => sessionStorage.setItem('agent-auth.passkey', '1')")
+    rig.page.evaluate((native_host.extension_dir() / "passkey_hook.js").read_text())
+    assert "native code" not in rig.page.evaluate("navigator.credentials.get.toString()")
+    assert rig.page.evaluate("sessionStorage.length") == 0  # read once, then gone: nothing for a new window to copy

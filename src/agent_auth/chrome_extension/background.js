@@ -6,7 +6,7 @@
 //
 //   1. Which site? Chrome's own record of the tab (tab.url), read here. No
 //      web page is ever asked what site it is, and no page can send this
-//      script a message: there is no content script and nothing is
+//      script a message: there is no standing content script and nothing is
 //      externally connectable.
 //   2. Whose answer? Only one the paired phone MACed for the exact question
 //      asked (lib.js, openAnswer). The broker, the native host and anything
@@ -91,6 +91,26 @@ async function originOf(tabId) {
   return url.protocol === "https:" || local ? { origin: url.origin, url: url.origin + "/" } : null;
 }
 
+const PAGE_MS = 5_000;
+
+/**
+ * chrome.scripting.executeScript, for pages that misbehave: it does not wait
+ * for a document to finish loading (one embedded advertisement can keep a
+ * page "loading" for ever), and it gives up on a page that does not answer
+ * (one showing an alert box answers nothing until someone closes it).
+ */
+async function inPage(injection) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("the page is not answering; it may be showing a message box")), PAGE_MS);
+  });
+  try {
+    return await Promise.race([chrome.scripting.executeScript({ injectImmediately: true, ...injection }), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The documents in this tab that are the approved origin's own. Throws if the tab itself has left it. */
 async function framesOf(tabId, origin) {
   const now = await originOf(tabId);
@@ -98,14 +118,14 @@ async function framesOf(tabId, origin) {
   // Ask every reachable frame which origin it is, and send values only to
   // the documents that match. A frame from anywhere else never receives them,
   // not even into this extension's isolated script there.
-  const frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: frameOrigin });
+  const frames = await inPage({ target: { tabId, allFrames: true }, func: frameOrigin });
   return frames.filter((f) => f.result === origin && f.documentId).map((f) => f.documentId);
 }
 
 async function fillTab(tabId, origin, what) {
   const documentIds = await framesOf(tabId, origin);
   if (documentIds.length === 0) return [];
-  const results = await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: onPage, args: [origin, "fill", what] });
+  const results = await inPage({ target: { tabId, documentIds }, func: onPage, args: [origin, "fill", what] });
   return [...new Set(results.flatMap((r) => r.result?.filled ?? []))];
 }
 
@@ -347,6 +367,13 @@ async function tabFor(origin) {
   return on[0] ?? null;
 }
 
+/** Chrome puts background tabs to sleep and drops their page; nothing can be read from one until it is loaded again. */
+async function awake(tab) {
+  if (!tab.discarded) return;
+  await chrome.tabs.reload(tab.id);
+  await settled(tab.id);
+}
+
 /** Whether the tab is still on that site: looked at again just before anything is put into it. */
 async function stillOn(tabId, origin) {
   return (await originOf(tabId))?.origin === origin;
@@ -387,7 +414,7 @@ function validWish(wish) {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const DRAW_MS = 5_000; // how long a page gets to draw its sign-in form before "there is none" is believed
 const STEP_MS = 20_000; // how long an approved value waits for the step of the sign-in that asks for it
-const RESULT_MS = 9_000; // how long a site gets to take a login before the agent is told it did not
+const RESULT_MS = 12_000; // how long a site gets to take a login before the agent is told it did not
 
 /**
  * What each of the tab's documents on this site shows (see "look" in page.js), the page itself before
@@ -397,7 +424,7 @@ async function look(tabId, origin) {
   try {
     const documentIds = await framesOf(tabId, origin);
     if (!documentIds.length) return [];
-    const seen = await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: onPage, args: [origin, "look"] });
+    const seen = await inPage({ target: { tabId, documentIds }, func: onPage, args: [origin, "look"] });
     return seen
       .filter((s) => s.result && s.documentId)
       .sort((a, b) => a.frameId - b.frameId)
@@ -420,7 +447,7 @@ async function watch(tabId, origin, ms, enough) {
 /** A sign-in form this extension must not fill, but can point at: in a frame from another site. */
 async function formElsewhere(tabId, origin) {
   try {
-    const frames = await chrome.scripting.executeScript({
+    const frames = await inPage({
       target: { tabId, allFrames: true },
       func: () => (document.querySelector("input[type=password]") ? location.origin : null),
     });
@@ -440,7 +467,8 @@ function nextStep(documents, values) {
       if (first) return [first, { username: values.username }];
     }
   } else if (codeNow(values) !== undefined) {
-    const doc = documents.find((d) => d.codeSure) ?? documents.find((d) => d.code);
+    // After a password, only once its field is gone: the code belongs to the next step.
+    const doc = documents.some((d) => d.password) ? null : documents.find((d) => d.code);
     if (doc) return [doc, { code: codeNow(values) }];
   }
   return null;
@@ -465,14 +493,23 @@ async function howItWent(tabId, origin, sentPassword) {
       calm = 0;
       continue;
     }
-    const asking = last.some((d) => d.signIn) || (!sentPassword && last.some((d) => d.codeSure));
+    const blocked = last.find((d) => d.sent?.how === "blocked")?.sent;
+    if (blocked) {
+      return ["not_accepted", {
+        incomplete: "But the page's own check stopped it: something else on the form is missing or wrong (a box to tick, a field to fill). Nothing was sent, and the password was taken out again. Look at the page, complete it, then ask again.",
+        asleep: "But the page kept its sign-in button switched off, so nothing was sent, and the password was taken out again. It may want something first, such as a captcha. Look at the page and tell the user.",
+        address: "But that form would have put the password into the page's address, so it was stopped and taken out again. Tell the user.",
+      }[blocked.why]];
+    }
+    const code = sentPassword && last.some((d) => d.code) && !last.some((d) => d.password);
+    const asking = !code && (last.some((d) => d.signIn) || (!sentPassword && last.some((d) => d.code)));
     calm = asking ? 0 : calm + 1;
-    if (sentPassword && calm >= 2 && last.some((d) => d.codeSure)) {
+    if (code && calm >= 2) {
       return ["filled", "The page now asks for a code: for an authenticator code, ask again with fill=code; for one sent to the user, fill=phone_code."];
     }
     if (calm >= 3) return ["filled", "The page no longer asks for it."];
   }
-  if (last.some((d) => d.signIn || (!sentPassword && d.codeSure))) {
+  if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
     return ["not_accepted", "The page still asks for it, so the site most likely turned it down, or wants something else first (a captcha, a box to tick). Do not send it again: repeated wrong logins lock accounts. Look at the page and tell the user."];
   }
   return ["filled", "The page had not finished loading when this was written: look at it."];
@@ -486,6 +523,7 @@ async function agentFill(wish) {
   if (!found) return done("wrong_tab", NO_TAB);
   const { tab, site } = found;
   const tabId = tab.id;
+  await awake(tab);
   const wantsPassword = wish.methods.includes("password");
   // Look before ringing the phone. A page may still be drawing itself, so "nothing here" has to last.
   const usable = (documents) =>
@@ -543,19 +581,28 @@ async function agentFill(wish) {
     const filled = [];
     let refused = null;
     const until = Date.now() + STEP_MS;
+    let idle = 0;
     while ((values.password !== undefined || codeNow(values) !== undefined) && Date.now() < until) {
+      // What still waits belongs to this visit to this site: elsewhere, even for a moment, ends it.
+      if (!(await stillOn(tabId, site.origin))) break;
       // framesOf, inside look, sends nothing to a tab or frame that is anywhere but on the approved site.
-      const step = nextStep(await look(tabId, site.origin), values);
+      const shows = await look(tabId, site.origin);
+      const step = nextStep(shows, values);
       if (!step) {
+        // Signed in without being asked for the code, as on a computer the site remembers: do not sit it out.
+        const done = filled.includes("password") && (await chrome.tabs.get(tabId)).status === "complete" && shows.length > 0 && !shows.some((d) => d.signIn);
+        idle = done ? idle + 1 : 0;
+        if (idle >= 14) break;
         await pause(250);
         continue;
       }
       const [doc, what] = step;
       let result = null;
       try {
-        [{ result }] = await chrome.scripting.executeScript({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [site.origin, "fill", what, { submit: true }] });
-      } catch {
-        // the document went away between the look and the fill: look again
+        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [site.origin, "fill", what, { submit: true }] });
+      } catch (e) {
+        // Gone between the look and the fill: look again. Not answering: it may have been filled, so never again.
+        if (/not answering/.test(String(e?.message))) throw e;
       }
       if (result?.refused) {
         refused = result.refused;
@@ -581,7 +628,7 @@ async function agentFill(wish) {
         ? "Nothing was filled: the page has a password field, but no field for the username was found."
         : "Approved, but there was no field for it on the page any more. Nothing was filled.";
     } else {
-      said = `Filled the ${[...new Set(filled)].join(" and ")} and sent it on.`;
+      said = `Filled the ${[...new Set(filled)].join(" and ")} and pressed on.`;
       if (values.password !== undefined) {
         status = "not_accepted";
         said = "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. The password was not used and is no longer held.";
@@ -595,8 +642,8 @@ async function agentFill(wish) {
     await done(status, said);
   } catch (e) {
     const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);
-    Object.assign(mine, { status: "failed", detail: `The agent asked to fill this page. Nothing was filled: ${why}.` });
-    await done("failed", `Nothing was filled: ${why}.`);
+    Object.assign(mine, { status: "failed", detail: `The agent asked to fill this page. It did not finish: ${why}.` });
+    await done("failed", `The fill did not finish: ${why}.`);
   } finally {
     values = {};
     badge(tabId, "");
@@ -621,7 +668,9 @@ const LOAD_MS = 20_000;
  */
 async function dropShadows(cookies, origin) {
   for (const { name } of cookies) {
-    for (const old of await chrome.cookies.getAll({ url: `${origin}/`, name })) {
+    // What the site's front page would be sent, and what only its deeper pages would (those win there).
+    const deeper = (await chrome.cookies.getAll({ domain: new URL(origin).hostname, name })).filter((c) => c.domain.replace(/^\./, "") === new URL(origin).hostname);
+    for (const old of [...(await chrome.cookies.getAll({ url: `${origin}/`, name })), ...deeper]) {
       const same = (c) => c.name === old.name && c.path === old.path && (c.domain ? `.${c.domain}` === old.domain : old.hostOnly);
       if (cookies.some(same)) continue; // about to be replaced
       const host = old.domain.replace(/^\./, "");
@@ -659,11 +708,13 @@ async function agentSession(wish) {
   if (!found) return done("wrong_tab", NO_TAB);
   const { tab, site } = found;
   const tabId = tab.id;
+  await awake(tab);
   const keys = await ensureKeys();
   const ask = newAsk();
   const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true };
   job = mine;
   badge(tabId, ask.code);
+  let applied = false;
   try {
     const answer = await callHost({
       type: "session",
@@ -683,6 +734,7 @@ async function agentSession(wish) {
     const opened = await openSession(answer, { origin: site.origin, nonce: ask.nonce, code: ask.code }, keys, Math.floor(Date.now() / 1000));
     if ((await originOf(tabId))?.origin !== site.origin) throw new Error("the tab moved to another site meanwhile");
     let set = 0;
+    applied = true;
     const theirs = opened.cookies.map((c) => cookieToSet(c, site.origin)).filter(Boolean);
     await dropShadows(theirs, site.origin);
     for (const details of theirs) {
@@ -694,7 +746,7 @@ async function agentSession(wish) {
     }
     if (opened.storage.length) {
       const documentIds = await framesOf(tabId, site.origin);
-      const put = await chrome.scripting.executeScript({ target: { tabId, documentIds: documentIds.slice(0, 1) }, func: putStorage, args: [site.origin, opened.storage] });
+      const put = await inPage({ target: { tabId, documentIds: documentIds.slice(0, 1) }, func: putStorage, args: [site.origin, opened.storage] });
       set += put[0]?.result ?? 0;
     }
     if (set === 0) throw new Error("Chrome accepted none of the session's cookies");
@@ -714,11 +766,17 @@ async function agentSession(wish) {
       await done("failed", said);
       return;
     }
+    if (!(await stillOn(tabId, site.origin))) {
+      const said = "The session was set, and the site then sent the tab on to another address, so whether it is signed in there is not known. Look at the page before asking again.";
+      Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
+      await done("failed", said);
+      return;
+    }
     // Did the site take it? A page that asks to sign in, be it for the name only, did not. One that draws itself
     // with JavaScript shows nothing at first, so "it does not ask" has to hold for a second, on a page with something on it.
     let calm = 0;
     const stillAsking = !(await watch(tabId, site.origin, RESULT_MS, (documents) => {
-      calm = documents.some((d) => d.text > 0) && !documents.some((d) => d.signIn || d.codeSure) ? calm + 1 : 0;
+      calm = documents.some((d) => d.text > 0) && !documents.some((d) => d.signIn || d.code) ? calm + 1 : 0;
       return calm >= 5;
     }));
     if (stillAsking) {
@@ -731,8 +789,8 @@ async function agentSession(wish) {
     }
   } catch (e) {
     const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);
-    Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. Nothing was changed: ${why}.` });
-    await done("failed", `Nothing was changed: ${why}.`);
+    Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${applied ? "The session was set, but" : "Nothing was changed:"} ${why}.` });
+    await done("failed", `${applied ? "The session was set, but" : "Nothing was changed:"} ${why}.`);
   } finally {
     badge(tabId, "");
   }
@@ -764,7 +822,7 @@ async function reloadHooked(tabId, origin) {
     { id: HOOK, matches: [`${u.protocol}//${u.hostname}/*`], js: ["passkey_hook.js"], runAt: "document_start", world: "MAIN", allFrames: true, persistAcrossSessions: false },
   ]);
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, func: armPasskey, args: [origin, true] });
+    await inPage({ target: { tabId }, func: armPasskey, args: [origin, true] });
     // Going to the address again, not reloading: a reload of a page that came
     // from a form would ask whether to send the form again. (An address with a
     // fragment would only scroll, so that one is reloaded.)
@@ -773,7 +831,7 @@ async function reloadHooked(tabId, origin) {
     await settled(tabId);
   } finally {
     await chrome.scripting.unregisterContentScripts({ ids: [HOOK] }).catch(() => {});
-    await chrome.scripting.executeScript({ target: { tabId }, func: disarmPasskey }).catch(() => {});
+    await inPage({ target: { tabId }, func: disarmPasskey }).catch(() => {});
   }
   return framesOf(tabId, origin);
 }
@@ -788,12 +846,13 @@ async function agentPasskey(wish) {
   if (!found) return done("wrong_tab", NO_TAB);
   const { tab, site } = found;
   const tabId = tab.id;
+  await awake(tab);
   let documentIds = [];
   // Answer the page's waiting request. True only if a document that asked took the answer.
   const settle = async (answer) => {
     if (!documentIds.length) return false;
     try {
-      const results = await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: settlePasskey, args: [answer] });
+      const results = await inPage({ target: { tabId, documentIds }, world: "MAIN", func: settlePasskey, args: [answer] });
       return results.some((r) => r.result === true);
     } catch {
       return false; // the document that asked is gone
@@ -804,11 +863,11 @@ async function agentPasskey(wish) {
   try {
     documentIds = await framesOf(tabId, site.origin);
     if (documentIds.length === 0) throw new Error("the page has nothing of that site's to work with");
-    await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: armPasskey, args: [site.origin, false] });
-    await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", files: ["passkey_hook.js"] });
+    await inPage({ target: { tabId, documentIds }, world: "MAIN", func: armPasskey, args: [site.origin, false] });
+    await inPage({ target: { tabId, documentIds }, world: "MAIN", files: ["passkey_hook.js"] });
     const pending = async () => {
       try {
-        const found = await chrome.scripting.executeScript({ target: { tabId, documentIds }, world: "MAIN", func: takePasskeyAsk });
+        const found = await inPage({ target: { tabId, documentIds }, world: "MAIN", func: takePasskeyAsk });
         return found.map((f) => f.result).find(Boolean) ?? null;
       } catch {
         return null; // between pages
@@ -817,7 +876,7 @@ async function agentPasskey(wish) {
     const press = async () => {
       const recipe = typeof wish.button === "string" ? wish.button.slice(0, 80) : "";
       try {
-        const pressed = await chrome.scripting.executeScript({ target: { tabId, documentIds }, func: pressPasskeyButton, args: [site.origin, recipe] });
+        const pressed = await inPage({ target: { tabId, documentIds }, func: pressPasskeyButton, args: [site.origin, recipe] });
         return pressed.some((p) => p.result);
       } catch {
         return false;
@@ -855,6 +914,7 @@ async function agentPasskey(wish) {
       tab_title: String(tab.title ?? "").slice(0, 120),
     });
     if (answer.status !== "approved") {
+      if (answer.status === "error") await done("failed", `agent-auth could not be asked: ${answer.detail ?? "the daemon did not answer"}. The phone was not asked.`);
       await settle(null);
       Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to use its passkey here. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
       return; // the broker has told the agent
