@@ -1,7 +1,7 @@
-import { Stack, router } from "expo-router";
+import { Stack, router, usePathname } from "expo-router";
 import * as Notifications from "expo-notifications";
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { AppState } from "react-native";
 
 import { requestIdFrom } from "@/notifications/push";
@@ -10,6 +10,8 @@ import { useTheme } from "@/ui/theme";
 
 export default function RootLayout() {
   const theme = useTheme();
+  const path = useRef("");
+  path.current = usePathname();
 
   useEffect(() => {
     const refresh = () => void refreshPushTargets().catch(() => undefined);
@@ -27,8 +29,13 @@ export default function RootLayout() {
     const open = (response: Notifications.NotificationResponse | null) => {
       if (!response || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
       const id = requestIdFrom(response);
-      if (!id || opened.has(id)) return;
-      opened.add(id);
+      // By notification, not by request: one request can ring twice, the
+      // second time because its answer did not arrive.
+      const { identifier, content } = response.notification.request;
+      const once = `${identifier} ${content.data?.unsent ? response.notification.date : ""}`;
+      if (!id || opened.has(once)) return;
+      opened.add(once);
+      if (path.current.endsWith(`/${id}`)) return; // already in front
       router.push({ pathname: "/approval/[id]", params: { id } });
     };
     // The tap that started the app arrives before this listener exists; it is kept as the "last response".

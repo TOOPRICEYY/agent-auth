@@ -3,7 +3,7 @@ import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { ScrollView, Text } from "react-native";
 
-import { relayFor } from "@/approvals/inbox";
+import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { useRequest } from "@/approvals/useRequest";
 import type { Verdict } from "@/protocol/types";
 import { loadIdentity } from "@/storage/identity";
@@ -17,6 +17,7 @@ import {
   FromComputer,
   GoneView,
   Loading,
+  SendingLabel,
   ScanButton,
   ScannerView,
   SentView,
@@ -72,7 +73,7 @@ export default function TransferScreen() {
           signedEndorsement: built.endorsement ? { endorsement: built.endorsement, sig: k.sign(built.endorsement) } : undefined,
         };
       });
-      await relayFor(pairing).decide(request.id, {
+      await deliverAnswer(pairing, request, request.new_device.name, verdict, {
         decision: out.decision,
         sig: out.sig,
         ...(out.signedEndorsement ? { endorsement: out.signedEndorsement } : {}),
@@ -99,7 +100,7 @@ export default function TransferScreen() {
   }
   if (state.kind === "loading") return <Loading />;
   if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
-  if (state.kind === "gone") return <GoneView why={state.why} />;
+  if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
 
   const { request } = state;
   const summary = transferSummary(request);
@@ -151,6 +152,7 @@ export default function TransferScreen() {
       )}
 
       <ErrorText text={error} />
+      <SendingLabel id={id} />
       <ExpiryLabel secondsLeft={secondsLeft} />
       {card && !mismatch ? (
         <ActionButton color={theme.approve} label="Make it an approver" busy={busy} disabled={busy} onPress={() => void answer("approve")} />

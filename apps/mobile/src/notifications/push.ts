@@ -17,12 +17,12 @@ import { RelayUnreachable } from "@/relay/client";
  */
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
+  // Only asked while the app is in front, where the app itself says that an
+  // answer did not arrive. iOS shows it without asking when it is not.
+  handleNotification: async (notification) => {
+    const show = notification.request.content.data?.unsent !== true;
+    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+  },
 });
 
 /** Where the relay should ring this phone. Tried in order; the first the relay accepts is kept. */

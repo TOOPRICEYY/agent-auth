@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 
+import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { relayFor } from "@/approvals/inbox";
 import { useRequest } from "@/approvals/useRequest";
 import {
@@ -38,6 +39,7 @@ import {
   FromComputer,
   GoneView,
   Loading,
+  SendingLabel,
   SentView,
   UnreachableView,
   rs,
@@ -125,7 +127,7 @@ export default function HandoffScreen() {
       const where = `${request.origin} for ${computerLabel(pairing)}`;
       const prompt = verdict === "approve" ? `Sign in to ${where} on this phone` : `Decline signing in to ${where}`;
       const sig = await identity.key.unlock(prompt, (k) => k.sign(decision));
-      await relayFor(pairing).decide(request.id, { decision, sig });
+      await deliverAnswer(pairing, request, request.origin, verdict, { decision, sig });
       if (!mine) return;
       const keys = streamKeys(mine.secret, request.stream_key, sha256B64u(canonicalBytes(request)));
       mine.secret.fill(0);
@@ -168,7 +170,7 @@ export default function HandoffScreen() {
   if (!live) {
     if (state.kind === "loading") return <Loading />;
     if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
-    if (state.kind === "gone") return <GoneView why={state.why} />;
+    if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
     const { request } = state;
     return (
       <ScrollView contentContainerStyle={rs.scroll}>
@@ -184,6 +186,7 @@ export default function HandoffScreen() {
           before you type a password. Stay on this screen until you are signed in: leaving it ends the page.
         </Text>
         <ErrorText text={error} />
+        <SendingLabel id={id} />
         <ExpiryLabel secondsLeft={secondsLeft} />
         <ActionButton color={theme.approve} label="Open the page here" busy={busy} disabled={busy} onPress={() => void decide("approve")} />
         <ActionButton color={theme.deny} outline label="Decline" disabled={busy} onPress={() => void decide("deny")} />

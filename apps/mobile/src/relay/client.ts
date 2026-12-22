@@ -19,6 +19,17 @@ export class RelayUnreachable extends Error {
   }
 }
 
+/**
+ * An answer was sent, its reply was lost, and by the next try the request was
+ * gone. The computer may have used the answer, or the request may have ended
+ * without it. This phone cannot tell, so it must not say "Approved".
+ */
+export class RelayUnsure extends Error {
+  constructor() {
+    super("The connection dropped before the answer was confirmed.");
+  }
+}
+
 // A request that is not a long poll should be quick. Without a limit, a relay
 // that is down holds the screen until the system gives up, about a minute.
 const TIMEOUT_MS = 10_000;
@@ -101,11 +112,10 @@ export class RelayClient {
         await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
         return;
       } catch (e) {
-        // An earlier copy whose reply was lost got there, was used, and the request is closed.
-        if (attempt > 0 && maybeSent && e instanceof RelayRefused && e.status === 404) return;
+        if (maybeSent && e instanceof RelayRefused && e.status === 404) throw new RelayUnsure();
         if (!(e instanceof RelayUnreachable) && !(e instanceof RelayRefused && e.status >= 500)) throw e;
         maybeSent ||= e instanceof RelayRefused || e.mayHaveArrived;
-        if (attempt === 2) throw e;
+        if (attempt === 2) throw e instanceof RelayUnreachable ? new RelayUnreachable(e.host, maybeSent) : e;
         await new Promise((r) => setTimeout(r, 700));
       }
     }

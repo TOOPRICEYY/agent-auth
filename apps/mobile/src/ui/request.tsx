@@ -1,7 +1,10 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
+import { useOutbox } from "@/approvals/deliverAnswer";
+import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
@@ -55,10 +58,29 @@ const GONE_TEXT: Record<Gone, { title: string; body: string }> = {
   expired: { title: "Too late", body: "This request ran out of time. If the agent still needs it, it will ask again." },
   answered: { title: "Already answered", body: "This request was answered on another device, or the computer withdrew it." },
   missing: { title: "Nothing to answer", body: "This request has expired or was withdrawn." },
+  unsure: { title: "Not confirmed", body: "The request closed before this phone heard back. Check on the computer whether it went through." },
 };
 
-export function GoneView({ why }: { why: Gone }) {
+export function GoneView({ id, why }: { id: string; why: Gone }) {
   const theme = useTheme();
+  // Answered here, and the answer did not make it: that is the news, not that time ran out since.
+  const lost = useOutbox().find((a) => a.id === id && a.state !== "sending");
+  if (lost) {
+    return (
+      <Centered>
+        <Text style={[rs.title, { color: theme.deny }]}>{lost.state === "unsure" ? "Not confirmed" : "Your answer did not arrive"}</Text>
+        <Text style={[rs.body, { color: theme.text }]}>{outcomeText({ ...lost, expiresAt: 0 }, 1)}</Text>
+        <ActionButton
+          color={theme.accent}
+          label="Back to requests"
+          onPress={() => {
+            dismissAnswer(id);
+            goHome();
+          }}
+        />
+      </Centered>
+    );
+  }
   return (
     <Centered>
       <Text style={[rs.title, { color: theme.text }]}>{GONE_TEXT[why].title}</Text>
@@ -86,11 +108,15 @@ export function UnreachableView({ computers, onRetry }: { computers: string[]; o
 /** The screen after an answer went out. Good news closes itself; anything to read waits for Done. */
 export function SentView({ title, body, autoClose }: { title: string; body?: string; autoClose?: boolean }) {
   const theme = useTheme();
-  useEffect(() => {
-    if (!autoClose) return;
-    const timer = setTimeout(goHome, 1500);
-    return () => clearTimeout(timer);
-  }, [autoClose]);
+  // Only while it is the screen in front: closing goes back to the list, and
+  // would take a request that has just been opened on top of this one with it.
+  useFocusEffect(
+    useCallback(() => {
+      if (!autoClose) return;
+      const timer = setTimeout(goHome, 1500);
+      return () => clearTimeout(timer);
+    }, [autoClose]),
+  );
   return (
     <Centered>
       <Text style={[rs.title, { color: theme.text }]}>{title}</Text>
@@ -124,7 +150,22 @@ export function FromComputer({ pairing, agent }: { pairing: Pairing; agent?: { c
 
 export function ErrorText({ text }: { text: string | null }) {
   const theme = useTheme();
-  return text ? <Text style={[rs.body, { color: theme.deny }]}>{text}</Text> : null;
+  return text ? (
+    <Text accessibilityRole="alert" style={[rs.body, { color: theme.deny }]}>
+      {text}
+    </Text>
+  ) : null;
+}
+
+/** After Face ID, until the relay has the answer. Without it the spinner reads as "done, closing". */
+export function SendingLabel({ id }: { id: string }) {
+  const theme = useTheme();
+  const answer = useOutbox().find((a) => a.id === id && a.state === "sending");
+  return answer ? (
+    <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
+      Sending to {answer.computer}. Not {answer.verdict === "approve" ? "approved" : "denied"} yet, keep this open.
+    </Text>
+  ) : null;
 }
 
 export function Card({ children, tone }: { children: ReactNode; tone?: "plain" | "accent" | "warn" | "ok" }) {
