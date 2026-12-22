@@ -49,7 +49,7 @@ export function deliverAnswer(
   answering(request.id);
   return deliver(
     { id: request.id, subject, computer: computerLabel(pairing), verdict, expiresAt: request.expires_at },
-    () => relayFor(pairing).decide(request.id, signed),
+    () => relayFor(pairing).decide(request.id, signed, request.expires_at),
     alarm,
     () => AppState.currentState === "active",
   );
