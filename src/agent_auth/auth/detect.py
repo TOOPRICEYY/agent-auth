@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from agent_auth.auth import settle
 from agent_auth.auth.base import Challenge
 
 PASSWORD = 'input[type="password"]:visible'
@@ -75,6 +76,7 @@ async def detect(page: Any) -> Challenge:
 # How long a page gets to finish drawing itself before "nothing here asks for a
 # login" is believed, and how many identical looks in a row count as finished.
 SETTLE_MS = 6000
+STILL_LOADING_MS = 15000  # the same, for a page that is still waiting for its server
 LOOK_MS = 300
 QUIET_LOOKS = 3
 
@@ -98,29 +100,31 @@ async def detect_settled(page: Any) -> Challenge:
     Every other answer rests on something seen on the page. NONE rests on
     seeing nothing, and a page that draws itself with JavaScript shows nothing
     for its first moments. Found live on webauthn.io: a look taken right after
-    the HTML arrived reported "already signed in" on a logged-out page. So NONE
+    the HTML arrived reported "already signed in" on a logged-out page. UNKNOWN
+    can rest on as little: a sign-in address with a spinner on it. So either
     is returned only once the page has stopped changing and is not blank. A
     page that never settles, or stays blank, is UNKNOWN, which goes to the
-    human instead of telling the agent it is signed in.
+    human instead of telling the agent it is signed in. A page still waiting
+    for its server has not settled, however still it looks: a spinner is not
+    an answer.
     """
-    try:
-        await page.wait_for_load_state("networkidle", timeout=2000)
-    except Exception:  # pages that poll never go idle; the loop below still applies
-        pass
+    waiting = settle.watch(page)
+    await settle.quiet(page)
     last: tuple | None = None
     quiet = 0
     waited = 0
     while True:
+        settle.check_open(page)
         challenge = await detect(page)
-        if challenge is not Challenge.NONE:
+        if challenge not in (Challenge.NONE, Challenge.UNKNOWN):
             return challenge
         shot = await _snapshot(page)
         blank = shot is None or (shot[1] == 0 and shot[2] == 0)
-        quiet = 0 if blank else quiet + 1 if shot == last else 1
+        quiet = 0 if blank or waiting.busy() else quiet + 1 if shot == last else 1
         last = shot
         if quiet >= QUIET_LOOKS:
-            return Challenge.NONE
-        if waited >= SETTLE_MS:
+            return challenge
+        if waited >= (max(SETTLE_MS, STILL_LOADING_MS) if waiting.busy() else SETTLE_MS):
             return Challenge.UNKNOWN
         await page.wait_for_timeout(LOOK_MS)
         waited += LOOK_MS

@@ -279,6 +279,56 @@ def test_check_reports_a_running_relay_and_a_missing_https_address(home, running
     assert any("not HTTPS" in p for p in problems)
 
 
+def test_check_reports_push_that_was_set_up_and_is_off(tmp_path, monkeypatch):
+    """The relay starts without its APNs key, and every phone stays silent. Someone has to say so."""
+    import http.server
+
+    said = {}
+
+    class Healthz(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(said).encode())
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Healthz)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(relay_service.separate, "CONFIG_DIR", tmp_path / "etc")
+    (tmp_path / "etc").mkdir()
+    _install(tmp_path, server.server_port)
+    config = relay_service.load(tmp_path)
+    try:
+        said.update(ok=True, push=["none"], push_failed=["apns"])
+        assert "no phone rings" in relay_service.push_trouble(config)
+        assert relay_service.push_trouble(config) in relay_service.check(config)[1]
+        said.update(push_failed=[])
+        assert relay_service.push_trouble(config) is None  # off because nobody asked for it
+        del said["push_failed"]  # an older relay: only the installer's record tells
+        (tmp_path / "etc" / "relay-apns").write_text("KEYID TEAM")
+        assert "APNs key" in relay_service.push_trouble(config)
+        said.update(push=["apns"])
+        assert relay_service.push_trouble(config) is None
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("key", [None, "", "not a key"])
+def test_a_relay_that_cannot_load_its_apns_key_says_so(tmp_path, monkeypatch, key):
+    from fastapi.testclient import TestClient
+
+    path = tmp_path / "AuthKey_ABC.p8"
+    if key is not None:
+        path.write_text(key)
+    monkeypatch.setenv("RELAY_PUSH", "apns")
+    for name, value in dict(KEY_FILE=str(path), KEY_ID="ABC", TEAM_ID="TEAM", TOPIC="x.y").items():
+        monkeypatch.setenv(f"APNS_{name}", value)
+    with TestClient(relay_app.create_app(Store(tmp_path / "m.json"))) as client:
+        assert client.get("/healthz").json() == {"ok": True, "push": ["none"], "push_failed": ["apns"]}
+
+
 def test_check_reports_a_relay_that_is_down_and_funnel(home, tmp_path, monkeypatch):
     _fake_tailscale(tmp_path, monkeypatch, funnel=True)
     with socket.socket() as s:

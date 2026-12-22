@@ -20,7 +20,7 @@ cannot read.
 from __future__ import annotations
 
 from agent_auth.approvals.models import Method
-from agent_auth.auth import detect
+from agent_auth.auth import detect, settle
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 
 
@@ -41,6 +41,5 @@ class OtpMethod:
 
         box = ctx.page.locator(detect.ONE_TIME_CODE).first
         await box.fill(code)
-        await box.press("Enter")
-        await ctx.page.wait_for_timeout(1500)
+        await settle.submit(ctx.page, box, detect.ONE_TIME_CODE)
         return StepResult(StepStatus.ADVANCED, "entered relayed one-time code")

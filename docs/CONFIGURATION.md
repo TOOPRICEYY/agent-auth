@@ -148,4 +148,5 @@ That keeps out other OS users. It does not keep out programs running as you.
 | `audit.jsonl` | Hash-chained event log, no secrets | Reveals activity |
 | `sync.json`, `sync_key.pem`, `peers.json`, `sync_invite.json` | This machine's sync identity and key, linked computers, a pending invite | Yes: integrity of the synced vault |
 | `chrome.json`, `chrome-native-host` | Which extension ID may connect, and the launcher Chrome starts for it (written by `agent-auth chrome install`) | Integrity matters: see [CHROME_EXTENSION.md](CHROME_EXTENSION.md#what-it-does-not-protect-against) |
-| `daemon.log`, `sync.log` | Logs | Low |
+| `admin_sessions.json` | Open read sessions of approver apps (public keys), so a restart does not cost a Face ID | Integrity: writing it lets someone read what the apps show |
+| `daemon.log`, `daemon.log.1`, `sync.log` | Logs | Low |

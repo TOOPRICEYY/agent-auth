@@ -43,21 +43,28 @@ def daemon_token() -> str:
     send requests to localhost. The token lives in a 0600 file, so only
     processes running as you can read it. Created on first use.
     """
-    path = ensure_home() / "daemon.token"
-    if not path.exists():
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_urlsafe(32))
-    return path.read_text().strip()
+    return _token_file("daemon.token")
 
 
 def _token_file(name: str) -> str:
     path = ensure_home() / name
-    if not path.exists():
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_urlsafe(32))
-    return path.read_text().strip()
+    try:
+        token = path.read_text().strip()
+    except FileNotFoundError:
+        token = ""
+    if token:
+        return token
+    # The daemon and every agent's tools can be first here at the same moment.
+    # The file appears complete or not at all, and only one of them makes it:
+    # a reader that caught it empty would be locked out for as long as it ran.
+    from agent_auth.files import locked, write_private
+
+    with locked(path):
+        token = path.read_text().strip() if path.exists() else ""
+        if not token:
+            token = secrets.token_urlsafe(32)
+            write_private(path, token)
+        return token
 
 
 def admin_token() -> str:

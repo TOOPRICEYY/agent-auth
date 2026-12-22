@@ -175,7 +175,8 @@ def bind_host() -> str:
 
 def create_app(store: Store | None = None, providers: dict[str, push.PushProvider] | None = None) -> FastAPI:
     store = store or Store(state_path())
-    providers = providers if providers is not None else push.from_env()
+    push_failed: set[str] = set()  # asked for in the settings, and not working
+    providers = providers if providers is not None else push.from_env(push_failed)
     admin_token = load_admin_token()
     # No interactive documentation or schema: nothing here is for browsing,
     # and the page would be served to anyone who can reach the port.
@@ -226,7 +227,9 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
     async def healthz():
         # Which push services are switched on (names only), so the admin apps can
         # say whether a request will wake a phone or wait for the app to be opened.
-        return {"ok": True, "push": sorted(providers)}
+        # `push_failed` is what the settings ask for and could not be switched
+        # on: without it a relay with a lost key looks like one that is well.
+        return {"ok": True, "push": sorted(providers), "push_failed": sorted(push_failed)}
 
     @app.post("/v1/mailboxes", status_code=201)
     async def create_mailbox(authorization: str | None = Header(default=None)):

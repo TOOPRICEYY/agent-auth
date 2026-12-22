@@ -33,6 +33,55 @@ def _hand_over_export(given: list[str], path: str) -> list[str]:
     return given
 
 
+STANDBY_CHECK_S = 2.0
+
+
+def _serve(app, port: int, *, wait: bool = False) -> int:
+    """Run the daemon, once per computer.
+
+    The port is taken before anything else starts. Two agents starting up
+    together each start a daemon; without this the second one would launch a
+    browser driver and answer the phone's calls for a moment before finding
+    the port in use.
+
+    `wait` is for the boot service. An agent's tools may have started a daemon
+    before it, and launchd starts its own again each time it exits, for ever.
+    So that one stands by, and takes over when the other goes.
+    """
+    import errno
+    import socket
+    import time
+
+    import uvicorn
+
+    from agent_auth.ensure import ALREADY_RUNNING
+
+    said = False
+    while True:
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+            sock.listen(128)  # now, not when the app is ready: on Linux only a listening socket keeps a second one off
+            break
+        except OSError as e:
+            sock.close()
+            if e.errno != errno.EADDRINUSE:
+                raise
+        if not said:
+            print(f"Port {port} is in use: another agent-auth daemon is running or starting.", file=sys.stderr, flush=True)
+            said = True
+        if not wait:
+            return ALREADY_RUNNING
+        time.sleep(STANDBY_CHECK_S)
+    # A stop must not wait for long polls and for logins waiting on a phone,
+    # which can be minutes; launchd kills what takes over twenty seconds, and
+    # a killed daemon cannot close its browsers.
+    config = uvicorn.Config(app, log_level="info", timeout_graceful_shutdown=3)
+    uvicorn.Server(config).run(sockets=[sock])
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["native-host"]:
@@ -47,7 +96,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("mcp", help="stdio MCP server (default; starts the daemon if needed)")
-    sub.add_parser("serve", help="run the daemon in the foreground")
+    serve = sub.add_parser("serve", help="run the daemon in the foreground")
+    serve.add_argument("--wait", action="store_true", help="if another daemon is running, stand by and take over when it stops")
     sub.add_parser("status", help="start the daemon if needed, then show its health")
     pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
     pair.add_argument("--relay", default=None, help="URL of a relay elsewhere (default: the relay installed on this computer)")
@@ -252,7 +302,6 @@ def main(argv: list[str] | None = None) -> None:
             os.execvp("sudo", command)
 
     if cmd == "serve":
-        import uvicorn
         from agent_auth import PORT, separate
         from agent_auth.daemon import app
 
@@ -267,8 +316,7 @@ def main(argv: list[str] | None = None) -> None:
             os.dup2(fd, 2)
             os.close(fd)
 
-        uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="info")
-        return
+        sys.exit(_serve(app, PORT, wait=args.wait))
 
     if cmd == "status":
         from agent_auth import BASE, auth_headers

@@ -108,12 +108,16 @@ On macOS the installer also runs the broker at boot, as a LaunchDaemon
 stops. Without it the broker starts only when an agent first calls it, and
 until then a paired phone finds nobody at this computer: no approvals, no
 status. Its log is `/var/db/agent-auth/.agent-auth/daemon.log`, which the
-broker opens itself. Re-running the installer stops it, replaces the code, and
+broker opens itself. If an agent's tools have already started a broker, the
+boot service stands by (`serve --wait`) and takes over when that one stops;
+and tools that find no broker give the boot service 20 seconds to start one
+before they do it themselves. Re-running the installer stops it, replaces the code, and
 starts it again; `--uninstall` removes it.
 
 On Linux the broker is still started on demand through the sudoers rule,
 because the hand-off window needs your display, which a boot service does not
-have.
+have. Re-running the installer stops it, so that the next call from an agent
+starts the new code; an agent that is running need not be restarted.
 
 ### The relay
 
@@ -231,4 +235,5 @@ mode.
 
 The daemon writes its log to `daemon.log` in the service account's
 `~/.agent-auth`, not yours, so an agent cannot read or rewrite it. Read it
-with `sudo -u <service user> cat <that path>`.
+with `sudo -u <service user> cat <that path>`. At 10 MB it is moved to
+`daemon.log.1` and started afresh.

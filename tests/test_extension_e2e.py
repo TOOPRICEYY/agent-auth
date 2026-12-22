@@ -131,6 +131,7 @@ class Rig:
             **os.environ,
             "AGENT_AUTH_HOME": str(self.home),
             "AGENT_AUTH_PORT": str(port),
+            "AGENT_AUTH_SYSTEM_CONFIG": str(tmp / "no-system-config"),  # not an install on this machine
             # The broker's own browser, for a session hand-over: Playwright's Chromium.
             "AGENT_AUTH_CHANNEL": "chromium",
             **playwright_browsers_for(tmp),

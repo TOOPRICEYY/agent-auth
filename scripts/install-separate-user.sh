@@ -107,14 +107,16 @@ stop_relay() {  # stop the relay service and remove its definition, if there is 
   fi
 }
 
-stop_broker() {  # macOS: stop the broker's boot service and any broker started by hand
-  [ "$(uname -s)" = "Darwin" ] || return 0
-  launchctl bootout "system/$BROKER_LABEL" 2>/dev/null || true
-  for _ in $(seq 1 40); do launchctl print "system/$BROKER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
-  rm -f "$BROKER_PLIST"
+stop_broker() {  # stop the broker: its boot service (macOS) and any broker started by hand
+  id "$SERVICE_USER" >/dev/null 2>&1 || return 0
+  if [ "$(uname -s)" = "Darwin" ]; then
+    launchctl bootout "system/$BROKER_LABEL" 2>/dev/null || true
+    for _ in $(seq 1 40); do launchctl print "system/$BROKER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+    rm -f "$BROKER_PLIST"
+  fi
   # One started through the sudoers rule (by an agent's tools or by hand) holds the port.
-  pkill -TERM -U "$SERVICE_USER" -f "$PREFIX/.* serve\$" 2>/dev/null || true
-  for _ in $(seq 1 40); do pgrep -U "$SERVICE_USER" -f "$PREFIX/.* serve\$" >/dev/null 2>&1 || break; sleep 0.25; done
+  pkill -TERM -U "$SERVICE_USER" -f "$PREFIX/.* serve( --wait)?\$" 2>/dev/null || true
+  for _ in $(seq 1 40); do pgrep -U "$SERVICE_USER" -f "$PREFIX/.* serve( --wait)?\$" >/dev/null 2>&1 || break; sleep 0.25; done
 }
 
 if [ "$UNINSTALL" = "1" ]; then
@@ -487,6 +489,7 @@ rm -f "$TMP"
 
 VENV_PYTHON="$PREFIX/venv/bin/python"
 RELAY_NOTE=""
+PUSH_NOTE=""
 if [ "$RELAY" = "1" ]; then
   echo "==> 5/5 relay service, as $RELAY_USER"
   # The relay is the one piece that answers the network, so it gets an
@@ -544,7 +547,15 @@ if [ "$RELAY" = "1" ]; then
     RELAY_APNS_TEAM="${RELAY_APNS_TEAM:-$SAVED_TEAM}"; RELAY_APNS_TOPIC="${RELAY_APNS_TOPIC:-$SAVED_TOPIC}"
     case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) RELAY_APNS_KEY_ID="" ;; esac
     if [ -n "$RELAY_APNS_KEY_ID" ]; then
-      echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID)."
+      # Loaded, not assumed: a relay whose key is missing or empty starts all
+      # the same and rings no phone.
+      if as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
+          --key "$RELAY_HOME/AuthKey_$RELAY_APNS_KEY_ID.p8" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
+        echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID, checked)."
+      else
+        PUSH_NOTE="The APNs key installed earlier ($RELAY_APNS_KEY_ID) is missing or does not load, so no phone will ring.
+Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you downloaded from Apple."
+      fi
       # A new --relay-apns-team or --relay-apns-topic on its own is remembered too.
       umask 022
       printf '%s %s %s\n' "$RELAY_APNS_KEY_ID" "$RELAY_APNS_TEAM" "$RELAY_APNS_TOPIC" > "$APNS_SAVED"
@@ -660,6 +671,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
   <array>
     <string>$BINARY</string>
     <string>serve</string>
+    <string>--wait</string>
   </array>
   <key>UserName</key><string>$SERVICE_USER</string>
   <key>EnvironmentVariables</key>
@@ -708,6 +720,9 @@ Type the full path. An "agent-auth" on your PATH could have been put there by th
 DONE
 if [ -n "$RELAY_NOTE" ]; then
   printf '\nNOT FINISHED, the relay:\n%s\n' "$RELAY_NOTE"
+fi
+if [ -n "$PUSH_NOTE" ]; then
+  printf '\nNOT FINISHED, push:\n%s\n' "$PUSH_NOTE"
 fi
 if [ -n "$BROKER_NOTE" ]; then
   printf '\nNOT FINISHED, the broker:\n%s\n' "$BROKER_NOTE"

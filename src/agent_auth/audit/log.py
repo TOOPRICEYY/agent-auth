@@ -45,6 +45,16 @@ class AuditLog:
             end = start
         return GENESIS
 
+    @staticmethod
+    def _end_torn_line(f) -> None:
+        """A crash or a full disk can leave half a line at the end. Close it, so the next entry is not lost in it."""
+        if f.seek(0, os.SEEK_END) > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.seek(0, os.SEEK_END)
+                f.write(b"\n")
+                f.flush()
+
     def append(self, event: str, **fields) -> dict:
         """Append one entry, chained to whatever is last in the file right now.
 
@@ -57,6 +67,7 @@ class AuditLog:
         with os.fdopen(fd, "r+b") as f:
             if fcntl is not None:
                 fcntl.flock(f, fcntl.LOCK_EX)  # released when the file closes
+            self._end_torn_line(f)
             row = {"ts": int(time.time()), "event": event, **fields, "prev": self._tail_hash(f)}
             line = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
             f.seek(0, os.SEEK_END)
@@ -87,5 +98,10 @@ class AuditLog:
     def tail(self, n: int = 50) -> list[dict]:
         if not self._path.exists():
             return []
-        lines = self._path.read_text().splitlines()[-n:]
-        return [json.loads(line) for line in lines if line.strip()]
+        rows = []
+        for line in self._path.read_text(errors="replace").splitlines()[-n:]:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:  # half a line from a crash; verify() is what reports it
+                continue
+        return rows

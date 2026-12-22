@@ -62,7 +62,17 @@ def _private(path: Path, data: bytes) -> None:
 
 
 def load_identity(home: Path) -> tuple[str, ec.EllipticCurvePrivateKey]:
+    from agent_auth.files import locked
+
     id_path, key_path = home / "broker.json", home / "broker_key.pem"
+    # Under a lock: the daemon and `agent-auth pair` can both be first. Each
+    # would make an identity, and a phone paired with one of them would refuse
+    # everything the other signs.
+    with locked(id_path):
+        return _identity(id_path, key_path)
+
+
+def _identity(id_path: Path, key_path: Path) -> tuple[str, ec.EllipticCurvePrivateKey]:
     if id_path.exists() and key_path.exists():
         return json.loads(id_path.read_text())["broker_id"], signing.private_key_from_pem(key_path.read_bytes())
     broker_id = "brk_" + secrets.token_urlsafe(9)
@@ -78,12 +88,15 @@ def load_transport_key(home: Path) -> ec.EllipticCurvePrivateKey:
     Separate from the signing key in broker_key.pem, for the same reason the
     phone has two keys: one key, one job.
     """
+    from agent_auth.files import locked
+
     path = home / "broker_transport_key.pem"
-    if path.exists():
-        return signing.private_key_from_pem(path.read_bytes())
-    key = signing.generate_private_key()
-    _private(path, signing.private_key_to_pem(key))
-    return key
+    with locked(path):
+        if path.exists():
+            return signing.private_key_from_pem(path.read_bytes())
+        key = signing.generate_private_key()
+        _private(path, signing.private_key_to_pem(key))
+        return key
 
 
 def load_relay_config(home: Path) -> dict | None:
