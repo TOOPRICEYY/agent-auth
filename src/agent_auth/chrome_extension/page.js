@@ -234,31 +234,37 @@ export function onPage(origin, step, what = {}, how = {}) {
 
   // -- having the site text a code
 
+  const TEXT = /^(text|sms)( message)?$|\b(text|sms)\b.*(\b(me|messages?|codes?|send|get|phone|mobile|number|verif\w+)\b|[*•·xX.…-]{2,}\W*\d{2,4}\b)|\b(send|get|receive|use|via|by)\b.*\b(text|sms)\b/i;
+  const WAYS = /\b(other|another|different|more|alternat\w+)\b.*\b(ways?|options?|methods?)\b|\b(can.?t|cannot|don.?t|do not)\b.*\b(use|access|have)\b.*\b(app|authenticator|device|code)\b/i;
+  const SEND = /^(send|continue|next|get|request|agree|text)\b/i;
+  const NEVER = /\bsize\b|resend|again|didn.?t|not receive|\b(terms|policy|privacy|rates|learn|help|cancel|back|whatsapp|unsubscribe|opt.?out|stop|remove|delete|add|change|edit|update|trust)\b|e-?mail|\bcall\b|voice/i;
+  const MASKED = /[*•·xX…]{2,}[^\da-z]*(\d{2,4})\b/i;
+  const tidy = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+  const isRadio = (el) => el.matches("input[type=radio], [role=radio]");
+  const picked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
+  const words = (el) => tidy((isRadio(el) && ([...(el.labels ?? [])].map((l) => l.textContent).join(" ") || el.getAttribute("aria-label") || named(el))) || says(el));
+  const beside = (el) =>
+    tidy((el.getAttribute("aria-describedby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ") || el.getAttribute("aria-description"));
+  const can = (el) =>
+    el.matches("button, a, summary, input[type=submit], input[type=button], input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]") &&
+    // A radio is often drawn by something else, and is itself too small to be seen.
+    (isRadio(el) || shown(el)) && !el.disabled && el.getAttribute("aria-disabled") !== "true" &&
+    // Only what stays on this site.
+    !(el instanceof HTMLAnchorElement && /^https?:/.test(el.href) && new URL(el.href).origin !== origin);
+  const choicesHere = () => everything
+    .filter(can)
+    .map((el) => ({ el, text: words(el) }))
+    .filter(({ text }) => text && text.length <= 160 && !NEVER.test(text));
+  /** Is this the page that asks how to send a code, with a text among the ways? Strict, since a signed-in page may offer texts of its own. */
+  const offersText = () =>
+    /verif|security code|one.?time|two.?(step|factor)|2.?step|(confirm|prove|make sure) it.?s (really )?you|authenticat/i.test(document.body?.innerText ?? "") &&
+    choicesHere().some(({ el, text }) => TEXT.test(text) && (isRadio(el) || MASKED.test(`${text} ${beside(el)}`) || /\b(code|verif\w*)\b/i.test(text)));
+
   if (step === "text") {
     // At most one press per call. `what.pressed`: what was pressed before. `what.agreed`: the owner has seen what
     // the site says about it, so the press that has it sent may be made. Until then that one is only reported.
     const pressed = new Set(what.pressed);
-    const TEXT = /^(text|sms)( message)?$|\b(text|sms)\b.*(\b(me|messages?|codes?|send|get|phone|mobile|number|verif\w+)\b|[*•·xX.…-]{2,}\W*\d{2,4}\b)|\b(send|get|receive|use|via|by)\b.*\b(text|sms)\b/i;
-    const WAYS = /\b(other|another|different|more|alternat\w+)\b.*\b(ways?|options?|methods?)\b|\b(can.?t|cannot|don.?t|do not)\b.*\b(use|access|have)\b.*\b(app|authenticator|device|code)\b/i;
-    const SEND = /^(send|continue|next|get|request|agree|text)\b/i;
-    const NEVER = /\bsize\b|resend|again|didn.?t|not receive|\b(terms|policy|privacy|rates|learn|help|cancel|back|whatsapp|unsubscribe|opt.?out|stop|remove|delete|add|change|edit|update|trust)\b|e-?mail|\bcall\b|voice/i;
-    const MASKED = /[*•·xX…]{2,}[^\da-z]*(\d{2,4})\b/i;
-    const tidy = (text) => (text ?? "").replace(/\s+/g, " ").trim();
-    const isRadio = (el) => el.matches("input[type=radio], [role=radio]");
-    const picked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
-    const words = (el) => tidy((isRadio(el) && ([...(el.labels ?? [])].map((l) => l.textContent).join(" ") || el.getAttribute("aria-label") || named(el))) || says(el));
-    const beside = (el) =>
-      tidy((el.getAttribute("aria-describedby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ") || el.getAttribute("aria-description"));
-    const can = (el) =>
-      el.matches("button, a, summary, input[type=submit], input[type=button], input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]") &&
-      // A radio is often drawn by something else, and is itself too small to be seen.
-      (isRadio(el) || shown(el)) && !el.disabled && el.getAttribute("aria-disabled") !== "true" &&
-      // Only what stays on this site.
-      !(el instanceof HTMLAnchorElement && /^https?:/.test(el.href) && new URL(el.href).origin !== origin);
-    const choices = everything
-      .filter(can)
-      .map((el) => ({ el, text: words(el) }))
-      .filter(({ text }) => text && text.length <= 160 && !NEVER.test(text));
+    const choices = choicesHere();
     const code = codeAt();
     const state = { code: Boolean(code && asksForCode(code)), did: null };
     const press = (el, key) => {
@@ -269,16 +275,19 @@ export function onPage(origin, step, what = {}, how = {}) {
     const send = (el, text, option) => {
       if (what.agreed) return { ...press(el, text), sends: true };
       const short = everything.filter((e) => e instanceof HTMLElement && shown(e) && !e.matches("script, style"));
-      const inner = (test, most) => {
-        const found = short.filter((e) => { const t = tidy(e.innerText); return t.length <= most && test.test(t); });
+      const inner = (test, most, fits = () => true) => {
+        const found = short.filter((e) => { const t = tidy(e.innerText); return t.length <= most && test.test(t) && fits(e, t); });
         return found.filter((e) => !found.some((o) => o !== e && e.contains(o))).map((e) => tidy(e.innerText));
       };
       const said = [
         ...(option ? [words(option), beside(option)] : []), beside(el),
-        ...inner(MASKED, 200), ...inner(/\b(consent|agree|rates may apply|by (requesting|continuing|clicking|selecting|tapping))\b/i, 600),
+        // Not what belongs to another way: its button or label, or words about a call or mail.
+        ...inner(MASKED, 200, (e, t) => !NEVER.test(t) && !e.closest("button, a, label, [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]")),
+        ...inner(/\b(consent|agree|rates may apply|by (requesting|continuing|clicking|selecting|tapping))\b/i, 3000),
       ].filter((t) => t && t !== text);
       const once = said.filter((t, i) => !said.some((o, k) => o.includes(t) && (o.length > t.length || k < i)));
-      return { ...state, offer: { button: text.slice(0, 80), says: once.join(" · ").slice(0, 500) } };
+      const whole = once.join(" · ");
+      return { ...state, offer: { button: text.slice(0, 80), says: whole.length > 500 ? `${whole.slice(0, 480)}… (cut short)` : whole } };
     };
 
     if (what.sent) {
@@ -322,6 +331,7 @@ export function onPage(origin, step, what = {}, how = {}) {
       name: Boolean(name?.sure) && !signUp,
       signIn: !signUp && (Boolean(password) || Boolean(name?.sure)),
       code: Boolean(code && asksForCode(code)),
+      texts: !code && !password && offersText(),
       text: document.body?.innerText.trim().length ?? 0,
       sent: sent ? { ...sent } : null,
     };
@@ -385,6 +395,17 @@ export function onPage(origin, step, what = {}, how = {}) {
         // Before typing: such pages send the code on in the very event of its last digit.
         at[0].form?.addEventListener("submit", leaving, { once: true });
         globalThis.navigation?.addEventListener("navigate", leaving, { once: true });
+        // "Trust this device", ticked by the site beforehand: agreeing would spare later sign-ins the code, which is
+        // for the owner to decide, and nobody has asked them. (auth/code_box.py does the same.)
+        const TRUST = /trust|remember|recogni[sz]e|don.?t ask|do not ask|keep me|this (device|browser|computer)/i;
+        const ticked = (el) => (el.matches("input[type=checkbox]") ? el.checked : el.matches("[role=checkbox], [role=switch]") && el.getAttribute("aria-checked") === "true");
+        for (const el of everything.filter(ticked)) {
+          const label = [...(el.labels ?? [])];
+          const near = (el.parentElement?.innerText ?? "").length <= 160 ? el.parentElement?.innerText : "";
+          if (!TRUST.test([el.name, el.id, el.getAttribute("aria-label"), named(el), ...label.map((l) => l.textContent), near].join(" "))) continue;
+          el.click();
+          if (ticked(el)) label[0]?.click();
+        }
       }
       if (at.length > 1 && at.length === what.code.length) at.forEach((el, i) => press(el, what.code[i]));
       else put(at[0], what.code);

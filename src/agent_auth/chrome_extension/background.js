@@ -480,15 +480,15 @@ function nextStep(documents, values, passwordSent) {
   return null;
 }
 
-/** The address the tab is on now, if it is asking for a code there and this extension may look; else null. */
-async function asksForCodeAt(tabId) {
+/** The address the tab is on now, if it is asking for a code there (or, with `ways`, how to send one) and this extension may look; else null. */
+async function asksForCodeAt(tabId, ways = false) {
   const now = await originOf(tabId);
   if (!now || !(await mayTouch(now.origin))) return null;
   const until = Date.now() + DRAW_MS;
   let seen = 0;
   while (Date.now() < until && (await stillOn(tabId, now.origin))) {
     const shows = await look(tabId, now.origin);
-    seen = shows.some((d) => d.code) && !shows.some((d) => d.password) ? seen + 1 : 0;
+    seen = shows.some((d) => d.code || (ways && d.texts)) && !shows.some((d) => d.password) ? seen + 1 : 0;
     if (seen >= 2) return now.origin; // twice: not a page on its way out
     await pause(300);
   }
@@ -540,6 +540,8 @@ async function haveItTexted(tabId, origin, way) {
   return null;
 }
 
+const WAYS_SAID = "The page now asks how to send the user a code. Ask the user which way they want, choose that on the page, then ask with fill=phone_code.";
+
 /**
  * Whether the site took what was sent: what the page shows once it has settled.
  * [status, words for the agent, the address that now asks for a code if one does].
@@ -557,7 +559,8 @@ async function howItWent(tabId, origin, sentPassword) {
       return ["filled", "The tab was closed after that."];
     }
     if (!(await stillOn(tabId, origin))) {
-      const asks = sentPassword ? await asksForCodeAt(tabId) : null;
+      const asks = sentPassword ? await asksForCodeAt(tabId, true) : null;
+      if (asks && !(await look(tabId, asks)).some((d) => d.code)) return ["filled", `${WAYS_SAID} It is on ${asks}.`, asks, true];
       if (asks) return ["filled", `The page now asks for a code, on ${asks}: for an authenticator code, ask again with that address and fill=code; for one sent to the user, fill=phone_code.`, asks];
       return ["filled", "The tab then moved on to another site, as single sign-on pages do: look there."];
     }
@@ -580,6 +583,7 @@ async function howItWent(tabId, origin, sentPassword) {
     if (code && calm >= 2) {
       return ["filled", "The page now asks for a code: for an authenticator code, ask again with fill=code; for one sent to the user, fill=phone_code.", origin];
     }
+    if (sentPassword && calm >= 3 && last.some((d) => d.texts)) return ["filled", WAYS_SAID, origin, true];
     if (calm >= 3) return ["filled", "The page no longer asks for it."];
   }
   if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
@@ -745,14 +749,17 @@ async function askAndFill(wish, tab, site, done, before = "") {
         status = "not_accepted";
         said = "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. The password was not used and is no longer held.";
       } else {
-        const [ended, words, asks] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
+        const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
         status = ended;
         if (asks && filled.includes("password")) {
           values = {};
-          const step = await callHost({ type: "agent_step", request: wish.id, url: `${asks}/` }).catch(() => null);
+          // Where the page asks how to send a code, the owner is shown what it says about a text before one is sent.
+          const way = ways ? { pressed: [], sent: false, agreed: false } : undefined;
+          const offer = ways ? (await haveItTexted(tabId, asks, way))?.offer : undefined;
+          const step = ways && !offer ? null : await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, offer }).catch(() => null);
           if (step?.status === "ok") {
             const now = await chrome.tabs.get(tabId);
-            return await askAndFill({ ...wish, origin: asks, methods: step.methods }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked for a code. `);
+            return await askAndFill({ ...wish, origin: asks, methods: step.methods, way }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
           }
         }
         said += ` ${words}`;

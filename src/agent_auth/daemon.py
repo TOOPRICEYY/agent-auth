@@ -1299,7 +1299,11 @@ async def _browser_fill(body: FillIn):
         ready = broker.links.covers(login_origin, origin, password=Method.PASSWORD in methods)
         link = broker.links.scope(login_origin, origin) if ready else "ask"
     if wish is not None and Method.PASSWORD in methods and Method.TOTP in methods:
-        code_origins = [o for o in broker.links.code_addresses(login_origin or origin) if o != origin][:5] if broker.links else None
+        # The code goes to these without another question, so what the owner's rules say of each now counts here.
+        code_origins = [
+            o for o in broker.links.code_addresses(login_origin or origin)
+            if o != origin and not _refused_for(o) and broker.policy.for_origin(o).allows(Method.TOTP)
+        ][:5] if broker.links else None
     try:
         signed, decision = await broker.fills.fill(
             origin=origin,
@@ -1932,9 +1936,9 @@ async def browser_agent_fill_step(body: AgentFillStep):
     if body.offer is not None:
         offer = {k: " ".join(str(body.offer.get(k) or "").split())[:most] for k, most in (("button", 80), ("says", 500))}
     home = broker.policy.for_origin(stored_for)
-    has_seed = not wish.to_text and login is not None and login.has_totp
+    has_seed = not wish.to_text and offer is None and login is not None and login.has_totp
     method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
-    if method is None and not wish.to_text and _phone_answers(site, login) and _phone_answers(home, login):
+    if method is None and not wish.to_text and offer is None and _phone_answers(site, login) and _phone_answers(home, login):
         method = Method.OTP  # texted codes are off here, but this one is the authenticator's
     if method is None or (origin != stored_for and broker.links is None):
         return {"status": "refused", "detail": f"policy does not allow codes on {origin}"}

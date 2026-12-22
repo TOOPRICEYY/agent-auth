@@ -23,7 +23,6 @@ import time
 
 from agent_auth.approvals.models import Method
 from agent_auth.auth import code_box, detect, settle
-from agent_auth.approvals.service import REQUEST_TTL_S
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 from agent_auth.vault.base import TotpSeed
 
@@ -133,7 +132,6 @@ class PhoneCodeMethod:
             reason=ctx.reason,
             wants_otp=True,
             codes=ctx.vault.phone_codes(ctx.origin, ctx.account.label),
-            timeout_s=REQUEST_TTL_S,
         )
         code = grant.otp or ""
         if not (code.isascii() and code.isdigit() and 4 <= len(code) <= 10):
