@@ -9,7 +9,7 @@ import { type Pairing, computerLabel } from "@/storage/pairingStore";
 import { relayFor } from "./inbox";
 import { type Alarm, type Answer, deliver, outbox, subscribe } from "./outbox";
 
-// Longer than a send that is merely slow, and well inside a request's two minutes.
+// Longer than a send that is merely slow, and well inside the time a request stays open.
 const ALARM_S = 15;
 
 const alarmId = (answer: Answer) => `unsent-${answer.id}`;

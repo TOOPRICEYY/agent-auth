@@ -100,6 +100,22 @@ export async function setPushTarget(
   return null;
 }
 
+/**
+ * Take down notifications for requests that are answered or gone, so an old
+ * one is not tapped minutes later. `askedAt` (ms) is when `open` was asked
+ * for: a notification newer than that may be for a request it does not name.
+ */
+export async function clearAnsweredNotifications(open: Set<string>, askedAt: number): Promise<void> {
+  for (const { date, request } of await Notifications.getPresentedNotificationsAsync()) {
+    const { request_id: id, unsent } = request.content.data ?? {};
+    // The one about an answer that did not arrive stays until that is settled.
+    if (typeof id !== "string" || unsent || open.has(id)) continue;
+    // iOS gives the time in seconds, Android in milliseconds.
+    if ((date < 1e12 ? date * 1000 : date) >= askedAt - 5000) continue;
+    await Notifications.dismissNotificationAsync(request.identifier);
+  }
+}
+
 /** Request id from a tapped notification, if it was one of ours. */
 export function requestIdFrom(response: Notifications.NotificationResponse): string | null {
   const id = response.notification.request.content.data?.request_id;

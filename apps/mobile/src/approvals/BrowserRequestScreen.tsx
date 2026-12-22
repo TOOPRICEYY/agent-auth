@@ -133,6 +133,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
 
   const { request } = state;
   const agent = mode === "fill" ? askedByAgent(request as FillRequest) : request.asked_by === "agent";
+  // With several Chromes linked, which one. From this phone's own record of the
+  // code it scanned, never from the request.
+  const chrome = pinned?.name.trim() ? `“${pinned.name}”` : null;
   const wantsCode = mode === "fill" && (request as FillRequest).wants_otp;
   const needsCode = wantsCode && !isCode(otp);
   // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
@@ -163,7 +166,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </Card>
       ) : null}
       <Text style={[rs.label, { color: theme.muted }]}>
-        {mode === "session" ? "Sign in your Chrome to" : agent ? "The agent asked Chrome to fill" : "Started from the extension menu in Chrome"}
+        {mode === "session" ? `Sign in ${chrome ?? "your Chrome"} to` : agent ? `The agent asked ${chrome ?? "Chrome"} to fill` : `Started from the extension menu in ${chrome ?? "Chrome"}`}
       </Text>
       <Text style={[rs.origin, { color: theme.text }]} selectable>
         {request.origin}
@@ -174,7 +177,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       <FromComputer pairing={state.pairing} />
 
       <Card tone="accent">
-        <Text style={[rs.label, { color: theme.muted }]}>Chrome should be showing</Text>
+        <Text style={[rs.label, { color: theme.muted }]}>{chrome ?? "Chrome"} should be showing</Text>
         <Text style={[rs.code, { color: theme.text }]}>{request.browser.code}</Text>
         <Text style={[rs.small, { color: theme.muted }]}>
           {agent || mode === "session"
@@ -232,12 +235,12 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
 
       <ErrorText text={error} />
       <SendingLabel id={id} />
-      <ExpiryLabel secondsLeft={secondsLeft} />
+      <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
 
       {pinned && !mismatch && !keyless ? (
         <ActionButton
           color={theme.approve}
-          label={mode === "fill" ? "Fill in Chrome" : "Sign in Chrome"}
+          label={`${mode === "fill" ? "Fill in" : "Sign in"} ${pinned?.name.trim() || "Chrome"}`}
           busy={busy}
           disabled={busy || needsCode}
           onPress={() => void answer("approve")}
