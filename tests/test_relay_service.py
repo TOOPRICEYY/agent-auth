@@ -316,6 +316,16 @@ def test_check_reports_push_that_was_set_up_and_is_off(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("key", [None, "", "not a key"])
+def test_the_installers_check_refuses_an_apns_key_that_does_not_load(tmp_path, capsys, key):
+    """Seen on a real Mac: `Unable to load PEM file ... MalformedFraming` in the relay's log, and no phone rang."""
+    path = tmp_path / "AuthKey_ABCDEFGHIJ.p8"
+    if key is not None:
+        path.write_text(key)
+    assert relay_service._main(["check-apns", "--key", str(path), "--team", "ABCDEFGHIJ"]) == 1
+    assert "not a usable APNs key" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("key", [None, "", "not a key"])
 def test_a_relay_that_cannot_load_its_apns_key_says_so(tmp_path, monkeypatch, key):
     from fastapi.testclient import TestClient
 

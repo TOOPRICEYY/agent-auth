@@ -387,3 +387,30 @@ async def test_a_browser_cleaned_out_of_the_cache_is_fetched_again(tmp_path, mon
     monkeypatch.setenv("AGENT_AUTH_CHANNEL", "chromium")
     assert await daemon._launch_isolated(tmp_path / "p", headless=True) == "a browser"
     assert calls == ["have", "launch", "fetch", "launch"]
+
+
+async def test_an_installed_broker_starts_its_browser_once_before_anyone_needs_it(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent_auth import daemon, separate
+
+    did = []
+
+    async def goto(url):
+        did.append(url)
+
+    async def close():
+        did.append("closed")
+
+    async def launch(path, *, headless):
+        path.mkdir()
+        did.append(path.name)
+        return SimpleNamespace(pages=[SimpleNamespace(goto=goto)], close=close)
+
+    monkeypatch.setattr(daemon, "ensure_home", lambda: tmp_path)
+    monkeypatch.setattr(daemon, "_launch_isolated", launch)
+    await daemon._warm_browser()
+    assert did == []  # not where the daemon is only one program among the user's own
+    monkeypatch.setattr(separate, "load", lambda: SimpleNamespace(is_service_process=lambda: True))
+    await daemon._warm_browser()
+    assert did == [".warm-up", "about:blank", "closed"] and not (tmp_path / ".warm-up").exists()
