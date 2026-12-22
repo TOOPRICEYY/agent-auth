@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-26 # Xcode 26.6; Expo SDK 58 needs 26.4 or later
     timeout-minutes: 45
     defaults:
       run:
