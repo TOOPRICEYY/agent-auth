@@ -91,6 +91,21 @@ export interface AccountRow {
   methods: string[];
   approvers: string[];
   blocked?: boolean;
+  /** The login used on this site when none is named. Absent from an older computer. */
+  default?: boolean;
+}
+
+/** vault.defaults: which login a site uses when none is named, and who last chose it. */
+export interface DefaultRow {
+  origin: string;
+  label: string;
+  by: "agent" | "app" | "computer";
+  device_id: string | null;
+  /** The approver's name, when one chose it. */
+  device: string | null;
+  at: number;
+  /** The default before this change, if there was one. */
+  before: string | null;
 }
 
 /** vault.list. `total` counts the matches before paging; an older computer sends everything and no total. */

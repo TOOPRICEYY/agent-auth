@@ -53,6 +53,8 @@ final class ControlModel: ObservableObject {
     @Published var status: JSON?
     @Published var health: JSON?
     @Published var accounts: [JSON] = []
+    /// Sites whose default login the agent chose (vault.defaults).
+    @Published var agentDefaults: [JSON] = []
     @Published var policy: JSON?
     /// Sites with something stored, whether or not they have rules of their own.
     @Published var storedSites: [String] = []
@@ -99,6 +101,7 @@ final class ControlModel: ObservableObject {
         status = nil
         health = nil
         accounts = []
+        agentDefaults = []
         policy = nil
         storedSites = []
         devices = []
@@ -212,6 +215,14 @@ final class ControlModel: ObservableObject {
                 let accounts = try await Paged.accounts { try await self.read("vault.list", $0) }
                 guard isCurrent(mine) else { return }
                 self.accounts = accounts
+                // Only a computer that can change a default says which login is one.
+                guard accounts.contains(where: { $0["default"] != nil }) else {
+                    agentDefaults = []
+                    break
+                }
+                let defaults = try await read("vault.defaults")["defaults"]?.arrayValue ?? []
+                guard isCurrent(mine) else { return }
+                agentDefaults = defaults.filter { $0["by"]?.stringValue == "agent" }
             case .sites:
                 // Only sites with rules of their own: all of them together do
                 // not fit through a relay once a few hundred logins are stored.
@@ -315,6 +326,17 @@ final class ControlModel: ObservableObject {
             stored()
             let kinds = (out["stored"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: " and ")
             message = "Stored \(kinds) for \(out["origin"]?.stringValue ?? origin). Only your approvers can unlock it."
+            refresh(keeping: true)
+        }
+    }
+
+    /// `label` nil: the site has no default again.
+    func setDefault(origin: String, label: String?) {
+        run("Default not changed") { [self] in
+            try await write(
+                "vault.set_default", ["origin": .string(origin), "label": label.map(JSON.string) ?? .null],
+                reason: label.map { "use \($0) by default on \(origin)" } ?? "use no login by default on \(origin)")
+            message = label.map { "\(origin) now uses \($0) by default." } ?? "\(origin) has no default login now."
             refresh(keeping: true)
         }
     }

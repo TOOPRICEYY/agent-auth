@@ -1,11 +1,12 @@
 import * as Crypto from "expo-crypto";
-import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 
 import { lacksKeys } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
-import { fetchInbox, relayFor } from "@/approvals/inbox";
+import { relayFor } from "@/approvals/inbox";
+import { NextRequest } from "@/approvals/NextRequest";
+import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
 import { useRequest } from "@/approvals/useRequest";
 import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildTextInstead, continuesTexting, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
@@ -37,45 +38,20 @@ import { useTheme } from "@/ui/theme";
 
 // How long the site gets to offer or send its text before this screen says that nothing came.
 const TEXT_WAIT_MS = 40_000;
-const TEXT_POLL_MS = 2_000;
 
 /** After "text me instead": Chrome works the site's page, and its next request opens here by itself. */
 function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) {
-  const theme = useTheme();
-  const [over, setOver] = useState(false);
-  useFocusEffect(
-    useCallback(() => {
-      let alive = true;
-      const look = async () => {
-        const next = (await fetchInbox([pairing])).fills.find((f) => continuesTexting(asked, f.signed.request));
-        if (alive && next) router.replace({ pathname: "/fill/[id]", params: { id: next.signed.request.id } });
-      };
-      const poll = setInterval(() => void look().catch(() => undefined), TEXT_POLL_MS);
-      // It keeps looking after that: a slow page's next step still opens here.
-      const end = setTimeout(() => setOver(true), TEXT_WAIT_MS);
-      return () => {
-        alive = false;
-        clearInterval(poll);
-        clearTimeout(end);
-      };
-    }, [pairing, asked]),
-  );
-  if (over) {
-    return (
-      <SentView
-        title="Nothing from the site yet"
-        body="Chrome may not have been able to use the site's text option. If it could not, the agent is told and can ask again. A new request opens here, or shows up in the list."
-      />
-    );
-  }
   return (
-    <View style={rs.scroll}>
-      <Loading />
-      <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
-        {asked.text_offer ? `Asking ${asked.origin} to text you the code…` : `Opening the text option on ${asked.origin}…`}
-      </Text>
-      <Text style={[rs.small, { color: theme.muted, textAlign: "center" }]}>The next step opens here by itself.</Text>
-    </View>
+    <NextRequest
+      pairing={pairing}
+      isNext={(f) => f.kind === "fill" && continuesTexting(asked, f.signed.request)}
+      words={asked.text_offer ? `Asking ${asked.origin} to text you the code…` : `Opening the text option on ${asked.origin}…`}
+      waitMs={TEXT_WAIT_MS}
+      nothing={{
+        title: "Nothing from the site yet",
+        body: "Chrome may not have been able to use the site's text option. If it could not, the agent is told and can ask again. A new request opens here, or shows up in the list.",
+      }}
+    />
   );
 }
 
@@ -98,7 +74,9 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
  */
 export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; id: string }) {
   const theme = useTheme();
-  const { state, secondsLeft, busy, error, send, retry } = useRequest(mode, id);
+  const { state, secondsLeft, busy: sending, error, send, retry, settle } = useRequest(mode, id);
+  const other = useOtherAccount(settle);
+  const busy = sending || other.busy;
   const [pinned, setPinned] = useState<BrowserCard | null | undefined>(undefined);
   const [mismatch, setMismatch] = useState(false);
   const [otp, setOtp] = useState("");
@@ -160,6 +138,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
     if (ok) setSent({ verdict, never });
   }
 
+  if (other.switched) return <AfterSwitch {...other.switched} />;
   if (sent) {
     if (sent.verdict === "text" && ready && fill) return <TextWait pairing={ready.pairing} asked={fill} />;
     if (sent.verdict === "approve") {
@@ -352,12 +331,12 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       <SendingLabel id={id} />
       <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
 
-      {offer && !mismatch ? <ActionButton color={theme.approve} label="Text me" busy={busy} disabled={busy} onPress={() => void answer("text")} /> : null}
+      {offer && !mismatch ? <ActionButton color={theme.approve} label="Text me" busy={sending} disabled={busy} onPress={() => void answer("text")} /> : null}
       {pinned && !offer && !mismatch && !keyless ? (
         <ActionButton
           color={theme.approve}
           label={`${scopes.length > 0 ? "Link and fill in" : mode === "fill" ? "Fill in" : "Sign in"} ${pinned?.name.trim() || "Chrome"}`}
-          busy={busy}
+          busy={sending}
           disabled={busy || needsCode}
           onPress={() => void answer("approve")}
         />
@@ -370,6 +349,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           </Text>
         </>
       ) : null}
+      <OtherAccount other={other} pairing={state.pairing} asked={request} disabled={busy} />
       <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer("deny")} />
       {agent ? (
         <ActionButton

@@ -5,6 +5,7 @@ import { ScrollView, Text } from "react-native";
 
 import { buildDecision, grantChoices, lacksKeys, type Choice } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
+import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
 import { useRequest } from "@/approvals/useRequest";
 import { RelayRefused } from "@/relay/client";
 import { type CeremonyPlan, type CeremonyProblem, PROBLEM_TEXT, planCeremony } from "@/passkeys/ceremony";
@@ -52,11 +53,18 @@ async function planFor(request: ApprovalRequest, deviceId: string): Promise<Cere
   return planCeremony(request, deviceId, await listPasskeys());
 }
 
-export default function ApprovalScreen() {
-  const theme = useTheme();
+export default function Screen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  // A request that replaces this one in place must start with an empty screen.
+  return <ApprovalScreen key={id} id={id} />;
+}
+
+function ApprovalScreen({ id }: { id: string }) {
+  const theme = useTheme();
   // A push carries only an id, so it lands here whatever kind of request it is, and this moves on to the right screen.
-  const { state, secondsLeft, busy, error, send, retry } = useRequest("approval", id, true);
+  const { state, secondsLeft, busy: sending, error, send, retry, settle } = useRequest("approval", id, true);
+  const other = useOtherAccount(settle);
+  const busy = sending || other.busy;
   const [ceremony, setCeremony] = useState<Ceremony | undefined>(undefined);
   const [otp, setOtp] = useState("");
   const [sent, setSent] = useState<"approve" | "deny" | null>(null);
@@ -106,7 +114,7 @@ export default function ApprovalScreen() {
           return { decision, sig: k.sign(decision) };
         };
         const signed = signIn ? await signInAndUnlock(key, signIn, prompt, sign) : await key.unlock(prompt, (k) => sign(k, webauthn));
-        const sending = undo;
+        const undoKey = undo;
         // From here a new key may already be on its way to the site. Delete it
         // only if the relay plainly refused the answer: a dropped connection
         // can come after the relay passed it on, and the site would then hold
@@ -115,7 +123,7 @@ export default function ApprovalScreen() {
         try {
           await deliverAnswer(pairing, request, request.origin, choice.verdict, signed);
         } catch (e) {
-          if (e instanceof RelayRefused && e.status >= 400 && e.status < 500) await sending().catch(() => {});
+          if (e instanceof RelayRefused && e.status >= 400 && e.status < 500) await undoKey().catch(() => {});
           throw e;
         }
       } catch (e) {
@@ -126,6 +134,7 @@ export default function ApprovalScreen() {
     if (ok) setSent(choice.verdict);
   }
 
+  if (other.switched) return <AfterSwitch {...other.switched} />;
   if (sent) {
     return sent === "approve" ? (
       <SentView title="Approved" autoClose />
@@ -209,7 +218,7 @@ export default function ApprovalScreen() {
       <ActionButton
         color={theme.approve}
         label="Approve once"
-        busy={busy}
+        busy={sending}
         disabled={busy || needsCode || blocked || planning || keyless}
         onPress={() => void answer({ verdict: "approve", scope: "once", otp })}
       />
@@ -226,6 +235,7 @@ export default function ApprovalScreen() {
               onPress={() => void answer({ verdict: "approve", scope: "timed", ttlS: c.ttlS })}
             />
           ))}
+      <OtherAccount other={other} pairing={state.pairing} asked={request} disabled={busy} />
       <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer({ verdict: "deny" })} />
     </ScrollView>
   );

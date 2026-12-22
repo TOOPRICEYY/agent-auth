@@ -672,6 +672,38 @@ final class AppModel: ObservableObject {
         if let created { Keychain.delete(EnclavePasskeys.keyAccount(created.credentialID)) }
     }
 
+    /// The other logins that could be used for a request, by name. Nil when the computer did not say; `notice` then has why.
+    func otherAccounts(for item: PendingRequest) async -> [String]? {
+        guard !busy else { return nil }
+        busy = true
+        defer { busy = false }
+        do {
+            let answer = try await client(for: item.pairing).read("requests.accounts", ["request_id": .string(item.request.id)])
+            return (answer["others"]?.arrayValue ?? []).compactMap { $0["label"]?.stringValue }
+        } catch {
+            notice = "The other accounts could not be listed: \(Wording.sentence(Self.describe(error)))"
+            return nil
+        }
+    }
+
+    /// Has the computer ask again for another account. Approves nothing: a new request arrives, to be answered like any other.
+    func switchAccount(_ item: PendingRequest, to label: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            _ = try await client(for: item.pairing).write(
+                "requests.switch_account", ["request_id": .string(item.request.id), "label": .string(label)],
+                secrets: [:], reason: "ask again for \(label) on \(item.request.origin)")
+            notice = "Asking again for \(label). Nothing is approved until you approve the new request."
+            refresh()
+        } catch is KeyUseCancelled {
+            notice = "Cancelled. The request is unchanged."
+        } catch {
+            notice = "The account was not changed: \(Wording.sentence(Self.describe(error)))"
+        }
+    }
+
     /// For a passkey request: what this Mac would do, or why it cannot.
     func ceremony(of item: PendingRequest) -> Result<CeremonyPlan, CeremonyProblem>? {
         guard item.request.webauthn != nil, let identity else { return nil }
