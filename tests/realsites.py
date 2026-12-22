@@ -239,6 +239,8 @@ class RealSite:
                     "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/outside": OUTSIDE, "/together": TOGETHER, "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
                     "/r/name": R_NAME, "/r/code": CODE_FORM,
                 }
+                if path == "/refused":
+                    return self._reply("<title>Error Page | Shop</title><h1>SORRY</h1><p>Something went wrong on our end</p>", 403)
                 if path.startswith("/digits/") and not self._signed_in():
                     return self._page(digits(path.rsplit("/", 1)[1]))
                 if path in ("/framed/form", "/token", "/conditional", "/blank"):

@@ -34,8 +34,10 @@ import sys
 import threading
 import time
 import weakref
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -405,8 +407,8 @@ def _web_url(url: str) -> str:
     return url.strip()
 
 
-async def _goto(page, url: str) -> None:
-    """Navigate, then make sure where the browser ended up is still a web page.
+async def _goto(page, url: str) -> int | None:
+    """Navigate, then make sure where the browser ended up is still a web page. Returns the HTTP status, if there was one.
 
     A connection that broke on the way is tried once more. A page that cannot
     be opened is PageUnavailable, in words the agent can pass on.
@@ -415,7 +417,7 @@ async def _goto(page, url: str) -> None:
     _seen(page)
     for last in (False, True):
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            answer = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
             break
         except PlaywrightTimeout:
             raise PageUnavailable(url, "it did not load within 45 seconds") from None
@@ -426,6 +428,7 @@ async def _goto(page, url: str) -> None:
                 continue
             raise PageUnavailable(url, why[1] if why else "agent-auth's browser closed or crashed") from None
     await _still_web(page)
+    return answer.status if answer is not None else None
 
 
 class PageUnavailable(HTTPException):
@@ -1495,9 +1498,7 @@ async def _browser_session(body: SessionIn):
     if not methods:
         return ended("refused", f"nothing agent-auth can sign in with is stored for {origin} [{wish.account}]")
     # Sign in inside a profile made for this and thrown away after, so the
-    # session ends up in one place: the Chrome it was approved for. The browser
-    # starts while the phone is being answered; it opens no page until the
-    # answer is yes.
+    # session ends up in one place: the Chrome it was approved for.
     name = "handover-" + _secrets.token_hex(6)
     starting = asyncio.create_task(_ctx_for(name, headless=True))
     try:
@@ -1510,6 +1511,22 @@ async def _browser_session(body: SessionIn):
 
 
 _tidying: set[asyncio.Task] = set()
+STALE_FORM_S = 120  # a sign-in page older than this is loaded again: its form's token may have run out
+REFUSALS = (401, 403, 429, 503)  # what sites answer a browser they do not want
+REFUSED = ("The site seems to turn agent-auth's own browser away, which it does not try to get around. Do not retry; use ")
+
+
+async def _what_it_saw(page, origin: str, status: int | None) -> str:
+    """The page agent-auth's own browser got, for an error message: its title and how the server answered."""
+    from agent_auth.policy.engine import origin_of
+
+    said = f"HTTP {status}" if status else ""
+    try:
+        title = " ".join("".join(c for c in await page.title() if c.isprintable()).split())[:80] if origin_of(page.url) == origin else ""
+    except Exception:  # closed, or on its way somewhere
+        title = ""
+    parts = [f"“{title}”" if title else "", said]
+    return f" (it was shown {', '.join(p for p in parts if p)})" if any(parts) else ""
 
 
 async def _throw_away(name: str, starting: asyncio.Task) -> None:
@@ -1521,6 +1538,62 @@ async def _throw_away(name: str, starting: asyncio.Task) -> None:
 
 
 async def _hand_over(body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, starting, ended) -> dict:
+    # Look first, ring second: an approval for a page that cannot be signed in on is wasted. But a browser that
+    # is slow to start (the first time after an install) starts while the person answers.
+    looking = asyncio.create_task(_look_at_sign_in(broker, origin, account, _sign_in_page(origin, wish.url), starting))
+    try:
+        await asyncio.wait({looking}, timeout=LOOK_FIRST_S)
+        if looking.done() and (trouble := looking.result().trouble):
+            return ended("failed", f"{trouble} The phone was not asked.")
+        return await _hand_over_after_look(body, broker, wish, origin, account, methods, browser, name, looking, ended)
+    finally:
+        looking.cancel()
+        await asyncio.gather(looking, return_exceptions=True)
+
+
+LOOK_FIRST_S = 15  # how long the phone waits for that look
+
+
+@dataclass
+class _Look:
+    """The sign-in page as agent-auth's own browser got it, or why it is no use."""
+
+    ctx: Any = None
+    page: Any = None
+    url: str = ""
+    status: int | None = None
+    trouble: str = ""
+    at: float = field(default_factory=time.monotonic)
+
+
+async def _look_at_sign_in(broker, origin: str, account, url: str, starting) -> _Look:
+    """Open the page where the sign-in would start, in the empty profile made for it, and see that it can.
+
+    Done before the phone has said yes, as `login` does. It gives an agent
+    nothing it could not have: one page of a site with a stored login, with
+    nobody signed in and nothing typed, which it can open itself.
+    """
+    try:
+        ctx = await asyncio.shield(starting)
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        status = await _goto(page, url)
+        obstacle = await broker.orchestrator.obstacle(page, account)
+        if obstacle is None:
+            return _Look(ctx, page, url, status)
+        saw = await _what_it_saw(page, origin, status)
+        broker.audit.append("handover.no_form", origin=origin, account=account.label, why=obstacle, http=status)
+        advice = REFUSED if status in REFUSALS else "Give the address of the sign-in page itself, or use "
+        return _Look(trouble=f"agent-auth cannot sign in at that address in its own browser: {obstacle}{saw}. {advice}"
+                     "fill_in_my_browser on the page that shows the form.")
+    except HTTPException as e:  # also: no browser to sign in with
+        return _Look(trouble=f"agent-auth could not open that page in its own browser: {str(e.detail).rstrip('.')}.")
+    except Exception as e:  # the browser, the network, the site
+        return _Look(trouble=f"agent-auth could not open that page in its own browser ({type(e).__name__}).")
+
+
+async def _hand_over_after_look(
+    body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, looking: asyncio.Task, ended
+) -> dict:
     from agent_auth.approvals import handover
     from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
     from agent_auth.approvals.models import AgentInfo
@@ -1549,9 +1622,12 @@ async def _hand_over(body: SessionIn, broker, wish, origin: str, account, method
         return {"status": "unavailable", "detail": "the browser that asked has closed"}
 
     try:
-        ctx = await asyncio.shield(starting)
-        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        await _goto(page, _sign_in_page(origin, wish.url))
+        look = await looking
+        if look.trouble:
+            return ended("failed", look.trouble)
+        ctx, page, status = look.ctx, look.page, look.status
+        if time.monotonic() - look.at > STALE_FORM_S:
+            status = await _goto(page, look.url)  # its form may no longer be accepted
         outcome = await broker.orchestrator.login(
             session=name,
             page=page,
@@ -1564,7 +1640,8 @@ async def _hand_over(body: SessionIn, broker, wish, origin: str, account, method
             # A profile made a moment ago is signed in nowhere. "Nothing asks for a login" means the
             # form was not found (in a frame, or at another address), and there is no session to give.
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="no_form")
-            return ended("failed", "agent-auth found no sign-in form at that address in its own browser. Give the "
+            saw = await _what_it_saw(page, origin, status)
+            return ended("failed", f"agent-auth found no sign-in form at that address in its own browser{saw}. Give the "
                          "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form")
         if outcome.status != "signed_in":
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)

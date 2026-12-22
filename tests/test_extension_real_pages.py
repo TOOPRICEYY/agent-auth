@@ -196,13 +196,26 @@ def test_hand_over(rig, path):
     assert len(rig.site.attempts()) == (2 if path in ("/spa", "/r/invoices") else 1), rig.site.posts
 
 
-def test_a_hand_over_that_found_no_form_is_not_called_signed_in(rig):
-    rig.page.goto(f"{rig.site.origin}/framed")  # the broker's own browser does not look inside frames
-    answer = rig.agent_signs_in(url=f"{rig.site.origin}/framed")
-    rig.phone_answers_session()
-    until(lambda: answer, 90, "the agent's answer")
-    assert answer["status"] == "failed" and "fill_in_my_browser" in answer["detail"], answer
-    assert rig.site.attempts() == []
+def test_a_hand_over_with_no_form_to_sign_in_on_never_rings_the_phone(rig):
+    shown = {
+        "/framed": "no sign-in form",  # the broker's own browser does not look inside frames
+        "/refused": "“Error Page | Shop”, HTTP 403",  # as eBay answers it
+        "/digits/ebay": None,  # asks for something it has: goes on to the phone
+    }
+    for path, words in shown.items():
+        rig.page.goto(f"{rig.site.origin}{path}")
+        answer = rig.agent_signs_in(url=f"{rig.site.origin}{path}")
+        until(lambda: answer or rig.pending_ids(), 30, "an answer or the phone")
+        if words is None:
+            assert not answer
+            rig.phone_answers_session()
+            until(lambda: answer, 90, "the agent's answer")
+            assert answer["status"] == "signed_in", answer
+            continue
+        assert answer["status"] == "failed" and words in answer["detail"], answer
+        assert "phone was not asked" in answer["detail"] and "fill_in_my_browser" in answer["detail"]
+        assert rig.pending_ids() == []
+        assert ("turn agent-auth's own browser away" in answer["detail"]) == (path == "/refused")
 
 
 def test_a_password_is_not_sent_without_its_username(rig):

@@ -151,6 +151,26 @@ class Orchestrator:
             keys=self.vault.key_requests(ctx.origin, ctx.account.label, methods),
         )
 
+    async def obstacle(self, page: Any, account: Account) -> str | None:
+        """Why a sign-in for this account cannot start on the page as it is, or None if it can. Types nothing."""
+        ctx = AuthContext(
+            session="", page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
+        )
+        try:
+            challenge = await detect_settled(page)
+        except PlaywrightError as e:
+            return _browser_trouble(e)
+        if origin_of(page.url) != account.origin:
+            return f"it was sent on to {origin_of(page.url)}, which is not this account's address"
+        if challenge is Challenge.NONE:
+            return "it found no sign-in form there"
+        if challenge is Challenge.CAPTCHA:
+            return "that page wants a captcha solved first"
+        method = self._method_for(challenge, ctx)
+        if method is None or method.method in (Method.HUMAN, Method.PUSH_2FA):
+            return "it found nothing there that it can fill in for this account"
+        return None
+
     async def login(
         self,
         *,
