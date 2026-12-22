@@ -457,8 +457,11 @@ async function formElsewhere(tabId, origin) {
   }
 }
 
-/** Where the approved values go next, if anywhere on what is showing: [document, the values for it]. */
-function nextStep(documents, values) {
+/**
+ * Where the approved values go next, if anywhere on what is showing: [document, the values for it].
+ * `passwordSent`: this request already put the password in.
+ */
+function nextStep(documents, values, passwordSent) {
   if (values.password !== undefined) {
     const doc = documents.find((d) => d.password);
     if (doc) return [doc, { username: values.username, password: values.password }];
@@ -467,8 +470,8 @@ function nextStep(documents, values) {
       if (first) return [first, { username: values.username }];
     }
   } else if (codeNow(values) !== undefined) {
-    // After a password, only once its field is gone: the code belongs to the next step.
-    const doc = documents.some((d) => d.password) ? null : documents.find((d) => d.code);
+    // After a password, only once its field is gone: the code belongs to the next step. A code asked for by itself goes in beside one.
+    const doc = passwordSent && documents.some((d) => d.password) ? null : documents.find((d) => d.code);
     if (doc) return [doc, { code: codeNow(values) }];
   }
   return null;
@@ -587,7 +590,7 @@ async function agentFill(wish) {
       if (!(await stillOn(tabId, site.origin))) break;
       // framesOf, inside look, sends nothing to a tab or frame that is anywhere but on the approved site.
       const shows = await look(tabId, site.origin);
-      const step = nextStep(shows, values);
+      const step = nextStep(shows, values, filled.includes("password"));
       if (step?.[1].code !== undefined && values.otp === undefined) {
         const ms = waitForNextCode(values.codes, Date.now());
         if (ms > 0) {

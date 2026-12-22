@@ -66,7 +66,7 @@ def ask(rig, path: str, **body) -> dict:
     return answer
 
 
-@pytest.mark.parametrize("path", ["/steps", "/r/invoices", "/framed", "/busy", "/sauce", "/shadow", "/shadow-closed", "/token"])
+@pytest.mark.parametrize("path", ["/steps", "/r/invoices", "/framed", "/busy", "/sauce", "/outside", "/shadow", "/shadow-closed", "/token"])
 def test_one_approval_signs_in(rig, path):
     answer = ask(rig, path)
     assert answer["status"] == "filled", answer
@@ -77,6 +77,16 @@ def test_one_approval_signs_in(rig, path):
     rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
     assert len(rig.site.attempts()) == (2 if path == "/r/invoices" else 1), rig.site.posts
     assert PASSWORD not in str(answer) and USERNAME not in str(answer)
+
+
+def test_a_code_alone_is_filled_beside_a_password_already_typed(rig):
+    rig.page.goto(f"{rig.site.origin}/together")
+    rig.page.fill("[name=username]", USERNAME)
+    rig.page.fill("[name=password]", PASSWORD)
+    answer = ask(rig, "", fill="code")
+    assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
+    assert rig.site.attempts() == ["/together"]
 
 
 def test_a_single_page_app_with_no_form_and_six_code_boxes(rig):
@@ -162,7 +172,7 @@ def test_a_passkey_the_page_asks_for_while_loading_is_answered(rig):
 # -- the same shapes by session hand-over: the broker signs in in its own browser, Chrome gets the session
 
 
-@pytest.mark.parametrize("path", ["/steps", "/r/invoices", "/busy", "/sauce", "/shadow", "/token", "/spa"])
+@pytest.mark.parametrize("path", ["/steps", "/r/invoices", "/busy", "/sauce", "/outside", "/shadow", "/token", "/spa"])
 def test_hand_over(rig, path):
     # What a signed-out visit leaves behind: a dead cookie of the same name that would win over the new one.
     rig.context.add_cookies([{"name": "sid", "value": "dead", "domain": "localhost", "path": path}])

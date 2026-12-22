@@ -53,7 +53,11 @@ NAME_FOR = r"""(password) => {
   const pick = (all) => { const boxes = all.filter(usable), before = boxes.filter((el) => all.indexOf(el) < all.indexOf(password));
     return boxes.find((el) => /\b(username|email)\b/.test(el.autocomplete)) ?? before.findLast((el) => /user|email|login|account|ident/.test(hint(el))) ?? before.at(-1) ?? null; };
   let name = null;
-  if (password.form) name = pick(below(password.form));
+  if (password.form) {
+    // Its own boxes, also those outside it that name it (form="login"), in the order of the page.
+    const own = new Set([...below(password.form), ...password.form.elements]);
+    name = pick(below(password.getRootNode()).filter((el) => own.has(el)));
+  }
   else for (let n = password.parentElement ?? password.getRootNode().host; n && !name; n = n.parentElement ?? n.getRootNode()?.host)
     name = pick([...(n.shadowRoot ? below(n.shadowRoot) : []), ...below(n)]);
   below(document).forEach((el) => el.removeAttribute("data-agent-auth-name"));
