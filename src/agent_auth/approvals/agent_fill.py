@@ -357,7 +357,8 @@ class AgentFills:
         """The password was approved and filled, and the site now asks for a code. The same request goes on with that.
 
         Also when the owner answered a question for a code with "text me instead": with `offer`, to show them what
-        the site says about that; without, when it has been told to.
+        the site says about that; without, when it has been told to. A page that begins by asking how to send a code
+        comes with `offer` at once.
         Each once: whatever the page asks for after this, the agent has to ask for again.
         """
         wish = self._wish
@@ -368,7 +369,7 @@ class AgentFills:
             or wish.outcome.done()
             or self._clock() >= wish.expires_at
             or wish.kind != "fill"
-            or (offer is not None and (wish.offer is not None or not wish.to_text))
+            or (offer is not None and wish.offer is not None)
             or not (wish.to_text or (not wish.follows and "password" in wish.methods))
         ):
             raise AgentFillRefused("no such request from the agent is waiting")

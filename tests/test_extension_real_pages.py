@@ -101,6 +101,13 @@ def test_a_code_goes_into_one_box_per_digit(rig, kind):
     assert len(rig.site.attempts()) == 1, rig.site.posts
 
 
+def test_trusting_the_device_is_not_agreed_to_for_the_owner(rig):
+    answer = ask(rig, "/trusting", fill="code")
+    assert answer["status"] == "filled", answer
+    (_, form), = rig.site.posts
+    assert "trust" not in form and form["terms"] == "yes"  # only that tick is taken out
+
+
 def test_a_single_page_app_with_no_form_and_six_code_boxes(rig):
     answer = ask(rig, "/spa", then_code=True)
     assert answer["status"] == "filled", answer

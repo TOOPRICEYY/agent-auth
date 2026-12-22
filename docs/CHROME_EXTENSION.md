@@ -182,8 +182,16 @@ the site says you agree to, in the site's own words, and only your **Text me**
 there has it sent. The phone is then asked for the texted code, all within the
 agent's one request. If the option is not plain (it is not found, or there are
 two numbers), nothing is sent: the agent is told to choose it, and may ask for
-the code again at once. Whether the site should trust the browser afterwards is
-never answered by the extension.
+the code again at once.
+
+Some sites ask how to send a code straight after the password. Where a text is
+among the ways, your phone shows it the same way: the number and the site's
+terms first, nothing sent until you tap. For another way (mail, a call), deny
+it and tell the agent.
+
+A code page that has already ticked "Trust this device" for you gets that tick
+taken out before the code is sent. If you want a site to trust the browser,
+tell it so yourself.
 
 agent-auth does not read your messages. An agent that can read Messages or
 mail on your computer can read a texted code there by itself, whatever
