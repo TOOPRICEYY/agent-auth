@@ -269,7 +269,9 @@ export async function totpCode(seed, atS) {
 // agent_auth/approvals/handover.py for the whole design.
 
 /**
- * Verify a hand-over and open it. Returns { origin, landed, cookies }.
+ * Verify a hand-over and open it. Returns { origin, landed, cookies, storage }:
+ * `storage` is [key, value] pairs for the site's localStorage, where some
+ * sites keep the session.
  *
  * Two different parties are checked. The phone: its MAC over the decision,
  * which names the request by hash, so the request is the one the phone saw.
@@ -313,7 +315,8 @@ export async function openSession(answer, asked, keys, nowS) {
     throw new AnswerError("the session could not be opened");
   }
   if (body?.v !== 1 || body.origin !== request.origin || !Array.isArray(body.cookies)) throw new AnswerError("the session is malformed");
-  return { origin: body.origin, landed: typeof body.landed === "string" ? body.landed : "", cookies: body.cookies };
+  const storage = Array.isArray(body.storage) ? body.storage.filter((p) => Array.isArray(p) && p.length === 2 && p.every((x) => typeof x === "string")) : [];
+  return { origin: body.origin, landed: typeof body.landed === "string" ? body.landed : "", cookies: body.cookies, storage };
 }
 
 /**

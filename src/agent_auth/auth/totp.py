@@ -19,6 +19,7 @@ import time
 from agent_auth.approvals.models import Method
 from agent_auth.auth import detect
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
+from agent_auth.auth.send import send
 from agent_auth.vault.base import TotpSeed
 
 _DIGESTS = {"SHA1": hashlib.sha1, "SHA256": hashlib.sha256, "SHA512": hashlib.sha512}
@@ -85,9 +86,14 @@ class TotpMethod:
                 step = int(time.time() // seed.period)
 
         box = ctx.page.locator(detect.ONE_TIME_CODE).first
-        await box.fill(totp(seed))
+        split = await box.get_attribute("maxlength") == "1"
+        if split:  # one box per digit: type, and the page moves the cursor along
+            await box.press_sequentially(totp(seed))
+        else:
+            await box.fill(totp(seed))
         ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
         ctx.sent["totp"] = step
-        await box.press("Enter")
+        if not split:  # such rows send themselves on the last digit; pressing too would send the code twice
+            await send(ctx.page, box)
         await ctx.page.wait_for_timeout(1500)
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")

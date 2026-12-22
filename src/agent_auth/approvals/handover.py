@@ -69,6 +69,7 @@ DENY_COOLDOWN_S = 60
 LOGIN_ROOM_S = 180  # how long the grant lives: the approval, then the sign-in itself
 MAX_COOKIES = 150
 MAX_SESSION_BYTES = 256 * 1024
+MAX_STORED = 64 * 1024  # one localStorage value; a session token is far smaller, a cached catalogue is not
 
 # Cookie fields the extension is given. Anything else a browser reports stays here.
 _COOKIE_FIELDS = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
@@ -189,7 +190,13 @@ def pick_cookies(cookies: list[dict]) -> list[dict]:
     return out
 
 
-def seal_session(pending: Pending, cookies: list[dict], landed: str = "") -> sealed.SealedBox:
+def pick_storage(items: list) -> list[list[str]]:
+    """The site's localStorage, for sites that keep the session there and not in a cookie. Oversized values stay behind."""
+    pairs = [i for i in items if isinstance(i, list) and len(i) == 2 and all(isinstance(x, str) for x in i)]
+    return [p for p in pairs if len(p[0]) + len(p[1]) <= MAX_STORED]
+
+
+def seal_session(pending: Pending, cookies: list[dict], landed: str = "", storage: list[list[str]] | None = None) -> sealed.SealedBox:
     """Seal the session to the extension, from the sender key the phone's answer vouches for. Once."""
     request = pending.signed.request
     sender, pending.sender = pending.sender, None
@@ -199,7 +206,7 @@ def seal_session(pending: Pending, cookies: list[dict], landed: str = "") -> sea
     # inside the box because where to send a signed-in tab is not something to
     # take from whoever carried the box.
     body = json.dumps(
-        {"v": 1, "origin": request.origin, "landed": landed, "cookies": cookies}, separators=(",", ":")
+        {"v": 1, "origin": request.origin, "landed": landed, "cookies": cookies, "storage": storage or []}, separators=(",", ":")
     ).encode()
     if len(cookies) > MAX_COOKIES or len(body) > MAX_SESSION_BYTES:
         raise FillRejected("the session is too large to hand over")

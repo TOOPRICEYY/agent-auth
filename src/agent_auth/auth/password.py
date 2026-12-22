@@ -5,6 +5,7 @@ from __future__ import annotations
 from agent_auth.approvals.models import Method
 from agent_auth.auth import detect
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
+from agent_auth.auth.send import send
 
 
 class PasswordMethod:
@@ -28,6 +29,10 @@ class PasswordMethod:
         pass_box = page.locator(detect.PASSWORD).first
         has_user = await page.locator(detect.USERNAME).count() > 0
         has_pass = await page.locator(detect.PASSWORD).count() > 0
+        if has_pass:
+            # The name box that belongs to this password, not the first one on the page.
+            has_user = await pass_box.evaluate(detect.NAME_FOR)
+            user_box = page.locator("[data-agent-auth-name]").first
 
         if has_pass and "password" in ctx.sent:
             # The password went in once and the site is asking again. Either it
@@ -51,16 +56,25 @@ class PasswordMethod:
                 "the site did not move on after the username was entered; it may not recognise the stored one",
             )
 
+        if has_pass and not has_user and login.username and "username" not in ctx.sent:
+            # Only the password is asked for. Right where the site already knows who is signing in and
+            # says so; anywhere else the name box was missed, and a password sent without it would
+            # count as a failed login.
+            if login.username.lower() not in (await page.inner_text("body")).lower():
+                return StepResult(
+                    StepStatus.NEEDS_HUMAN,
+                    "the page has a password field, but no field for the username was found, so nothing was entered",
+                )
         if has_user:
             await user_box.fill(login.username)
         if has_pass:
             ctx.policy.check_fill(page_url=page.url, account_origin=ctx.origin)
             await pass_box.fill(login.password.reveal())
             ctx.sent["password"] = 1
-            await pass_box.press("Enter")
+            await send(page, pass_box)
         elif has_user:
             ctx.sent["username"] = 1
-            await user_box.press("Enter")  # identifier-first: password box comes next
+            await send(page, user_box)  # identifier-first: password box comes next
         else:
             return StepResult(StepStatus.NEEDS_HUMAN, "could not find the login fields")
 

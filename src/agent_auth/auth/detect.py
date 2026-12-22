@@ -21,19 +21,54 @@ from agent_auth.auth.base import Challenge
 PASSWORD = 'input[type="password"]:visible'
 USERNAME = (
     'input[autocomplete~="username"]:visible, input[type="email"]:visible, '
-    'input[name="username" i]:visible, input[name="login" i]:visible, input[name="email" i]:visible'
+    'input[name="username" i]:visible, input[name="login" i]:visible, input[name="email" i]:visible, '
+    + ", ".join(
+        f'input[{attr}="{word}" i]:visible'
+        for word in ("user-name", "user_name", "userid", "user-id", "user_id", "loginid", "login-id", "login_id", "username")
+        for attr in ("name", "id")
+    )
+    + ', input[placeholder*="username" i]:visible, input[aria-label*="username" i]:visible'
 )
 ONE_TIME_CODE = (
     'input[autocomplete~="one-time-code"]:visible, input[name*="otp" i]:visible, '
-    'input[name*="totp" i]:visible, input[name*="verification" i]:visible, input[inputmode="numeric"]:visible'
+    'input[name*="totp" i]:visible, input[name*="verification" i]:visible, input[inputmode="numeric"]:visible, '
+    'input[name*="2fa" i]:visible, input[name*="mfa" i]:visible, input[id*="otp" i]:visible, '
+    'input[aria-label*="security code" i]:visible, input[aria-label*="verification code" i]:visible, '
+    'input[aria-label*="authentication code" i]:visible, input[placeholder*="verification code" i]:visible, '
+    'input[placeholder*="6-digit" i]:visible, input[placeholder*="authentication code" i]:visible'
 )
+# Run on a password box: marks the name box that goes with it and says whether there is one. Position
+# decides more than names do: many sites call it something no list has. The page may hold other boxes that
+# look just like one (a newsletter's e-mail box), so only the password's own form counts, or, with no
+# form, the smallest part of the page around it that has a text box before it.
+NAME_FOR = r"""(password) => {
+  const below = (root, out = []) => { for (const el of root.children ?? []) { out.push(el); if (el.shadowRoot) below(el.shadowRoot, out); below(el, out); } return out; };
+  const hint = (el) => [el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute("aria-label"), ...[...(el.labels ?? [])].map((l) => l.textContent)].join(" ").toLowerCase();
+  const OTHER = /search|query|newsletter|subscri|coupon|promo|gift|referral|invite|postal|post.?code|\bzip\b|country|area.?code/;
+  const usable = (el) => { const b = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return el.matches("input") && ["text", "email", "tel", ""].includes((el.getAttribute("type") ?? "").toLowerCase()) && !el.disabled && !el.readOnly
+      && b.width > 0 && b.height > 0 && b.right + scrollX > 0 && b.bottom + scrollY > 0 && s.visibility !== "hidden" && !OTHER.test(hint(el)); };
+  const pick = (all) => { const boxes = all.filter(usable), before = boxes.filter((el) => all.indexOf(el) < all.indexOf(password));
+    return boxes.find((el) => /\b(username|email)\b/.test(el.autocomplete)) ?? before.findLast((el) => /user|email|login|account|ident/.test(hint(el))) ?? before.at(-1) ?? null; };
+  let name = null;
+  if (password.form) name = pick(below(password.form));
+  else for (let n = password.parentElement ?? password.getRootNode().host; n && !name; n = n.parentElement ?? n.getRootNode()?.host)
+    name = pick([...(n.shadowRoot ? below(n.shadowRoot) : []), ...below(n)]);
+  below(document).forEach((el) => el.removeAttribute("data-agent-auth-name"));
+  name?.setAttribute("data-agent-auth-name", "");
+  return Boolean(name);
+}"""
 CAPTCHA_FRAMES = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"]'
 
 _SENT_CODE = re.compile(r"(text message|sms|we (sent|emailed|texted)|sent (you )?a code|check your (email|inbox))", re.I)
-_AUTH_APP = re.compile(r"(authenticator|authentication app|two-factor app|totp)", re.I)
+_AUTH_APP = re.compile(r"(authenticator|authentication (app|code)|two-factor (app|code)|2fa code|totp)", re.I)
 _PUSH = re.compile(r"(approve (the|this) (request|notification|sign[- ]in)|check your (phone|device)|duo push|tap yes on)", re.I)
 _PASSKEY = re.compile(r"(passkey|security key|touch id|windows hello|face id)", re.I)
 _LOGIN_URL = re.compile(r"/(log[-_]?in|sign[-_]?in|signin|auth|sso|session)(/|$|\?)", re.I)
+
+
+_OFFERS = """() => [...document.querySelectorAll("a, button, [role=button], [role=link]")]
+  .map((el) => (el.innerText || "").trim()).filter((t) => t.length > 3)"""
 
 
 async def _visible(page: Any, selector: str) -> bool:
@@ -55,6 +90,13 @@ async def detect(page: Any) -> Challenge:
         text = ""
 
     if await _visible(page, ONE_TIME_CODE):
+        # What the page says, without what it offers: a page asking for an
+        # authenticator code often has a link "Send me an SMS instead".
+        try:
+            for offer in await page.evaluate(_OFFERS):
+                text = text.replace(offer, " ")
+        except Exception:
+            pass
         if _SENT_CODE.search(text):
             return Challenge.OTP
         if _AUTH_APP.search(text):

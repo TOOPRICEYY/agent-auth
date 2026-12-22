@@ -1,0 +1,204 @@
+"""The agent signing Chrome in on pages shaped like real sites (tests/realsites.py), with one approval on the phone.
+
+Same rig as test_extension_e2e.py: a real Chromium with the extension, native
+messaging, the daemon, a relay and a phone that answers.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("agent_auth_relay.app")
+
+from fakesite import PASSWORD, USERNAME  # noqa: E402
+from realsites import RealSite  # noqa: E402
+from test_extension_e2e import _SKIP, Rig, until  # noqa: E402
+
+pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
+
+
+@pytest.fixture(scope="module")
+def rig(tmp_path_factory):
+    r = Rig.__new__(Rig)
+    try:
+        r.__init__(tmp_path_factory.mktemp("real-pages"), RealSite())
+    except BaseException:
+        r.close()
+        raise
+    yield r
+    r.close()
+
+
+@pytest.fixture(autouse=True)
+def _signed_out(rig):
+    (rig.home / "prompts.json").unlink(missing_ok=True)
+    rig.site.posts.clear()
+    rig.context.clear_cookies()
+    yield
+    rig.page.goto(f"{rig.site.origin}/blank")
+    rig.page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
+    rig.page.goto("about:blank")
+
+
+def leftovers(page) -> list[str]:
+    """Any field anywhere on the page that still holds the password."""
+    return page.evaluate(
+        """(pw) => { const found = []; const look = (root) => root.querySelectorAll("*").forEach((el) => {
+             if (el.value === pw) found.push(el.name || el.id); if (el.shadowRoot) look(el.shadowRoot); });
+           look(document); return found; }""",
+        PASSWORD,
+    )
+
+
+def ask(rig, path: str, **body) -> dict:
+    """Open the page, have the agent ask, approve on the phone once, and return what the agent was told."""
+    if path:
+        rig.page.goto(f"{rig.site.origin}{path}")
+    answer = rig.agent_asks(**body)
+    until(lambda: answer or rig.pending(), what="the phone or an answer")
+    if not answer:
+        rig.phone_answers()
+    until(lambda: answer, 60, "the agent's answer")
+    assert rig.pending() == []
+    rig.send({"type": "seen", "tabId": rig.tab()})
+    return answer
+
+
+@pytest.mark.parametrize("path", ["/steps", "/r/invoices", "/framed", "/busy", "/sauce", "/shadow", "/shadow-closed", "/token"])
+def test_one_approval_signs_in(rig, path):
+    answer = ask(rig, path)
+    assert answer["status"] == "filled", answer
+    if path == "/r/invoices":
+        rig.page.wait_for_url("**/r/code")
+        answer = ask(rig, "", fill="code")
+        assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
+    assert len(rig.site.attempts()) == (2 if path == "/r/invoices" else 1), rig.site.posts
+    assert PASSWORD not in str(answer) and USERNAME not in str(answer)
+
+
+def test_a_single_page_app_with_no_form_and_six_code_boxes(rig):
+    answer = ask(rig, "/spa")
+    assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Two-step verification").wait_for(timeout=5000)
+    assert leftovers(rig.page) == []
+    answer = ask(rig, "", fill="code")
+    assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=5000)
+    assert rig.site.attempts() == ["/api/login", "/api/code"]  # each once
+
+
+def test_a_whole_sign_in_with_its_code_on_one_approval(rig):
+    for path, sent in (("/spa", ["/api/login", "/api/code"]), ("/r/invoices", ["/r/pass", "/r/code"])):
+        rig.site.posts.clear()
+        rig.context.clear_cookies()
+        answer = ask(rig, path, fill="login")
+        assert answer["status"] == "filled", answer
+        rig.page.get_by_text("Welcome back").wait_for(timeout=5000)
+        assert rig.site.attempts() == sent  # each once
+
+
+def test_a_wrong_password_is_reported_sent_once_and_not_left_on_the_page(rig):
+    from agent_auth.vault.base import PasswordLogin, Secret
+
+    rig.vault.set_password(rig.site.origin, "stale", PasswordLogin(USERNAME, Secret(PASSWORD + "x")))
+    answer = ask(rig, "/spa", account="stale")
+    assert answer["status"] == "not_accepted" and "Do not send it again" in answer["detail"], answer
+    assert rig.site.attempts() == ["/api/login"]
+    assert rig.page.input_value("#p") == ""
+
+
+def test_a_page_that_does_not_ask_to_sign_in_never_rings_the_phone(rig):
+    rig.page.goto(f"{rig.site.origin}/blank")
+    for html in (
+        '<form><input type="email" name="newsletter"><button>Subscribe</button></form>',
+        '<form><input type="search" name="q"><button>Search</button></form>',
+        '<h1>Create account</h1><form><input name="email"><input type="password" autocomplete="new-password"><input type="password"><button>Sign up</button></form>',
+    ):
+        rig.page.evaluate("(h) => { document.body.innerHTML = h; }", html)
+        answer = rig.agent_asks()
+        until(lambda: answer, 20, "the agent's answer")
+        assert answer["status"] == "nothing_filled" and rig.pending() == [], (html, answer)
+
+
+def passkey_answer(rig, path):
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from test_extension_passkey import make_passkey
+
+    from agent_auth.approvals.models import SignedRequest
+
+    credential, public = make_passkey("localhost")
+    rig.vault.save_passkey(rig.site.origin, "keys", credential)
+    rig.page.goto(f"{rig.site.origin}{path}")
+    answer = rig.agent_asks(fill="passkey", account="keys")
+    waiting = until(lambda: answer or rig.relay.get(f"/v1/mailboxes/{rig.mailbox}/requests").json()["requests"], 30, "a request on the phone")
+    assert not answer, answer
+    signed = SignedRequest.model_validate(waiting[0]["envelope"])
+    r = rig.relay.post(f"/v1/mailboxes/{rig.mailbox}/requests/{signed.request.id}/decision",
+                       json={"envelope": rig.phone.decide(signed).model_dump(mode="json")})
+    assert r.status_code == 202
+    until(lambda: answer, 30, "the agent's answer")
+    assert answer["status"] == "filled", answer
+    until(lambda: rig.page.title() == "asserted", 10, "the page to be signed in")
+    got = {k: base64.b64decode(v + "==") for k, v in rig.page.evaluate("window.assertion").items() if k != "id"}
+    public.verify(got["signature"], got["authData"] + hashlib.sha256(got["clientDataJSON"]).digest(), ec.ECDSA(hashes.SHA256()))
+
+
+def test_a_passkey_the_page_asks_for_while_loading_is_answered(rig):
+    passkey_answer(rig, "/conditional")
+    # The hook is gone, from this page, the next one, and the extension's register.
+    rig.page.goto(f"{rig.site.origin}/blank")
+    assert "native code" in rig.page.evaluate("navigator.credentials.get.toString()")
+    assert rig.page.evaluate("sessionStorage.length") == 0
+    assert rig.ext_page.evaluate("chrome.scripting.getRegisteredContentScripts().then(s => s.length)") == 0
+
+
+# -- the same shapes by session hand-over: the broker signs in in its own browser, Chrome gets the session
+
+
+@pytest.mark.parametrize("path", ["/steps", "/r/invoices", "/busy", "/sauce", "/shadow", "/token", "/spa"])
+def test_hand_over(rig, path):
+    # What a signed-out visit leaves behind: a dead cookie of the same name that would win over the new one.
+    rig.context.add_cookies([{"name": "sid", "value": "dead", "domain": "localhost", "path": path}])
+    rig.page.goto(f"{rig.site.origin}{path}")
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}{path}")
+    rig.phone_answers_session()
+    until(lambda: answer, 120, "the agent's answer")
+    assert answer["status"] == "signed_in", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=5000)
+    assert len(rig.site.attempts()) == (2 if path in ("/spa", "/r/invoices") else 1), rig.site.posts
+
+
+def test_a_hand_over_that_found_no_form_is_not_called_signed_in(rig):
+    rig.page.goto(f"{rig.site.origin}/framed")  # the broker's own browser does not look inside frames
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}/framed")
+    rig.phone_answers_session()
+    until(lambda: answer, 90, "the agent's answer")
+    assert answer["status"] == "failed" and "fill_in_my_browser" in answer["detail"], answer
+    assert rig.site.attempts() == []
+
+
+def test_a_password_is_not_sent_without_its_username(rig):
+    answer = ask(rig, "/nameless")
+    assert answer["status"] == "nothing_filled" and "username" in answer["detail"], answer
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}/nameless")
+    rig.phone_answers_session()
+    until(lambda: answer, 90, "the agent's answer")
+    assert answer["status"] == "failed" and "username" in answer["detail"], answer
+    assert rig.site.attempts() == []
+
+
+def test_a_login_saved_for_a_neighbouring_address_is_pointed_out_and_not_used(rig):
+    from agent_auth.vault.base import PasswordLogin, Secret
+
+    rig.vault.set_password("https://www.shop.example", "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
+    with open(rig.home / "policy.toml", "a") as f:
+        f.write('\n[site."https://signin.shop.example"]\nfill_in_browser = true\n')
+    for route in ("agent-fill", "agent-session"):
+        r = rig.daemon.post(f"/browser/{route}", json={"url": "https://signin.shop.example/", "reason": "R"}, timeout=10).json()
+        assert r["status"] == "refused" and "https://www.shop.example" in r["detail"], r
+    assert rig.pending() == []

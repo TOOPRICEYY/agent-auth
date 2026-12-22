@@ -83,7 +83,7 @@ def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -
     `account` is needed only when several are stored for the site.
 
     If the answer is not_accepted or failed (some sites tie a session to the
-    browser that made it), use fill_in_my_browser instead.
+    browser that made it), use fill_in_my_browser with fill="login" instead.
     If the answer is denied, off or refused, do not retry: tell the user.
     """
     try:
@@ -112,7 +112,10 @@ def fill_in_my_browser(url: str, fill: str = "password", account: str | None = N
     `url` is the page's address; only its site (scheme, host, port) is used.
     You do not choose a tab: a tab on that site is filled (the one in front
     if it is, else the one used last); it need not be in front.
-    `fill` is "password" (username and password, and the form is submitted),
+    `fill` is "password" (username and password, sent on at once; a sign-in
+    that asks for the name first gets both, step by step, from one approval),
+    "login" (the same, and the authenticator code too if one is stored and
+    the site asks for it straight after: one approval for the whole sign-in),
     "code" (authenticator code), "phone_code" (a code the user types on
     their phone) or "passkey" (the agent's own passkey for the site: the
     extension presses the page's passkey button and answers the page's
@@ -120,13 +123,16 @@ def fill_in_my_browser(url: str, fill: str = "password", account: str | None = N
     the page asks for it.
     `account` is needed only when several are stored for the site.
 
-    If the answer is denied, off or refused, do not retry: tell the user.
+    The answer says what the page did next. not_accepted means it still asks:
+    do not send a login twice, look at the page and tell the user.
+    If the answer is denied, off, refused or not_allowed, do not retry: tell
+    the user.
     """
     try:
         r = http.post(
             "/browser/agent-fill",
             json={"url": url, "fill": fill, "account": account, "reason": reason},
-            timeout=200.0,
+            timeout=260.0,
         )
         r.raise_for_status()
         d = r.json()

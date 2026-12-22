@@ -15,7 +15,7 @@ way to pour secrets wherever the agent likes:
 
 What it does not keep: the agent drives that browser and can read the page.
 A password filled at its request can be read by it before the form is sent.
-The form is submitted at once to make that window small; it cannot be closed.
+Each form is submitted at once to make that window small; it cannot be closed.
 
 This file holds the waiting request (a "wish") between the agent's call and
 the extension collecting it. It never holds a secret.
@@ -34,8 +34,13 @@ from pathlib import Path
 from agent_auth.audit.log import AuditLog
 from agent_auth.files import write_private
 
-WISH_TTL_S = 150  # the phone's two minutes, and time for the extension to collect it
+WISH_TTL_S = 200  # the phone's two minutes, the steps of the sign-in, and a look at how it went
 COLLECT_S = 30  # an extension that is listening collects within its poll; longer means nobody is
+# The extension asks again as soon as one poll ends, and Chrome wakes it every
+# minute should it have stopped. Nothing heard for longer than that means it is
+# not there, and a short wait is enough.
+SILENT_S = 90
+COLLECT_SILENT_S = 3
 DENY_COOLDOWN_S = 60
 
 
@@ -73,7 +78,10 @@ class AgentFills:
         self._wish: Wish | None = None
         self._arrived = asyncio.Event()
         self._cooldown: dict[str, float] = {}
-        self._listening_at = 0.0
+        # When the extension was last heard from. Counted from the start, so
+        # that a broker just restarted gives it time to come back.
+        self._heard_at = clock()
+        self._polls = 0  # how many are waiting for a wish right now
 
     # -- sites the owner closed from the phone
 
@@ -127,7 +135,8 @@ class AgentFills:
                 # Nobody collecting it soon means no extension is connected;
                 # say so now instead of after two minutes.
                 waited = 0.0
-                while not wish.collected and waited < COLLECT_S:
+                silent = not self._polls and self._clock() - self._heard_at > SILENT_S
+                while not wish.collected and waited < (COLLECT_SILENT_S if silent else COLLECT_S):
                     await asyncio.sleep(0.2)
                     waited += 0.2
                     if wish.outcome.done():
@@ -154,6 +163,14 @@ class AgentFills:
 
     async def next(self, wait_s: float) -> Wish | None:
         """The wish to act on, if one arrives within `wait_s`. Each is handed out once."""
+        self._polls += 1
+        try:
+            return await self._next(wait_s)
+        finally:
+            self._polls -= 1
+            self._heard_at = self._clock()
+
+    async def _next(self, wait_s: float) -> Wish | None:
         deadline = self._clock() + wait_s
         while True:
             wish = self._wish
@@ -208,5 +225,5 @@ class AgentFills:
         wish = self._wish
         if wish is None or wish.id != wish_id or wish.outcome.done():
             return False
-        wish.outcome.set_result({"status": status[:20], "detail": detail[:300]})
+        wish.outcome.set_result({"status": status[:20], "detail": detail[:600]})
         return True

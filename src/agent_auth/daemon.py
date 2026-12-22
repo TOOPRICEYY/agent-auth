@@ -1050,7 +1050,26 @@ async def browser_fill(body: FillIn):
 # site (in front or not), after the phone approves. What the
 # agent gets back is how it ended, in words. See approvals/agent_fill.py.
 
-_AGENT_FILL_KINDS = {"password": "password", "code": "totp", "phone_code": "otp"}
+_AGENT_FILL_KINDS = {"password": "password", "login": "password", "code": "totp", "phone_code": "otp"}
+
+def _stored_nearby(origin: str) -> str:
+    """For "nothing is stored here": whether a login is stored for a neighbouring address of the same site.
+
+    Password managers record www.shop.example while the sign-in page is on
+    signin.shop.example. A login is pinned to one exact address and is not
+    used on another, so nothing is loosened here; the agent (which may list
+    these addresses anyway) and the user are told where it is.
+    """
+    tail = origin.split("://")[1].split(":")[0].split(".")[-2:]
+    if len(tail) < 2 or len(tail[0]) < 4:  # an address like 127.0.0.1, or a shared ending like co.uk
+        return ""
+    near = sorted({a.origin for a in _broker().vault.accounts() if a.origin.split("://")[1].split(":")[0].split(".")[-2:] == tail} - {origin})
+    if not near:
+        return ""
+    return (f". A login is stored for {', '.join(near[:3])}, but a login is only ever used on the exact address it was "
+            f"saved for. The user can save it for {origin} too. Do not retry; tell the user")
+
+
 _AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted"}
 
 
@@ -1079,7 +1098,7 @@ async def browser_agent_fill(body: AgentFillIn):
     if body.fill == "passkey":
         return await _agent_passkey(origin, site, body)
     if body.fill not in _AGENT_FILL_KINDS:
-        raise HTTPException(400, "fill must be one of: password, code, phone_code, passkey")
+        raise HTTPException(400, "fill must be one of: password, login, code, phone_code, passkey")
     method = Method(_AGENT_FILL_KINDS[body.fill])
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
@@ -1090,18 +1109,23 @@ async def browser_agent_fill(body: AgentFillIn):
         have = "has_password" if method is Method.PASSWORD else "has_totp"
         labels = [a.label for a in broker.vault.accounts(origin) if getattr(a, have)]
         if body.account is not None and body.account not in labels:
-            return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]"}
+            return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]{_stored_nearby(origin)}"}
         if body.account is None and len(labels) != 1:
             return {
                 "status": "refused",
-                "detail": f"nothing of that kind is stored for {origin}"
+                "detail": f"nothing of that kind is stored for {origin}{_stored_nearby(origin)}"
                 if not labels
                 else f"several accounts are stored for {origin}; name one of: {', '.join(labels)}",
             }
         account = body.account or labels[0]
+    methods = [method.value]
+    if body.fill == "login" and site.allows(Method.TOTP) and any(
+        a.label == account and a.has_totp for a in broker.vault.accounts(origin)
+    ):
+        methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
         return await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=[method.value], reason=body.reason
+            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason
         )
     except AgentFillRefused as e:
         return {"status": "refused", "detail": str(e)}
@@ -1154,6 +1178,7 @@ async def browser_agent_session(body: AgentSessionIn):
             "status": "refused",
             "detail": f"nothing agent-auth can sign in with is stored for {origin}"
             + (f" [{body.account}]" if body.account else "")
+            + _stored_nearby(origin)
             if not candidates
             else f"several accounts are stored for {origin}; name one of: {', '.join(a.label for a in candidates)}",
         }
@@ -1245,6 +1270,12 @@ async def browser_session(body: SessionIn):
             reason=wish.reason,
             grants=[grant],
         )
+        if outcome.status == "signed_in" and not outcome.steps:
+            # A profile made a moment ago is signed in nowhere. "Nothing asks for a login" means the
+            # form was not found (in a frame, or at another address), and there is no session to give.
+            broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="no_form")
+            return ended("failed", "agent-auth found no sign-in form at that address in its own browser. Give the "
+                         "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form")
         if outcome.status != "signed_in":
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
             return ended("failed", f"agent-auth could not sign in in its own browser ({outcome.status}): {outcome.detail}")
@@ -1253,10 +1284,14 @@ async def browser_session(body: SessionIn):
         landed = page.url if origin_of(page.url) == origin else origin + "/"
         # What that browser would send to the approved origin, and nothing it holds for anywhere else.
         cookies = handover.pick_cookies(await ctx.cookies([origin + "/", landed]))
-        if not cookies:
-            return ended("failed", "the sign-in left no session cookie to hand over; this site needs the fill instead")
+        # Some sites keep the session in localStorage instead. Read only while the page is the approved site's.
+        storage = []
+        if origin_of(page.url) == origin:
+            storage = handover.pick_storage(await page.evaluate("() => Object.entries(localStorage)"))
+        if not cookies and not storage:
+            return ended("failed", "the sign-in left no session to hand over; this site needs the fill instead")
         try:
-            box = handover.seal_session(pending, cookies, landed)
+            box = handover.seal_session(pending, cookies, landed, storage)
         except FillRejected as e:
             return ended("failed", str(e))
     except HTTPException as e:  # e.g. no browser to sign in with

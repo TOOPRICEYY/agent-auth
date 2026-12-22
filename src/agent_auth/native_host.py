@@ -109,7 +109,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
             r = http.get("/browser/agent-fill/next", params={"wait": 25}, timeout=40.0)
         elif kind == "agent_done":
             body = {"id": str(message.get("request", "")), "status": str(message.get("status", "")),
-                    "detail": str(message.get("detail") or "")[:300]}
+                    "detail": str(message.get("detail") or "")[:600]}
             r = http.post("/browser/agent-fill/done", json=body)
         else:
             return {"status": "error", "detail": "unknown message type"}

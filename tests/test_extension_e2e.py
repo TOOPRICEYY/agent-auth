@@ -87,11 +87,11 @@ def until(check, timeout=20.0, what="condition"):
 class Rig:
     """Everything running, with the handles a test needs."""
 
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, site=None):
         import uvicorn
         from playwright.sync_api import sync_playwright
 
-        self.site = Site()
+        self.site = site or Site()
         # The same server under its other name: a different origin as far as a browser is concerned.
         self.other_origin = f"http://127.0.0.1:{self.site.port}"
 
@@ -131,6 +131,8 @@ class Rig:
             **os.environ,
             "AGENT_AUTH_HOME": str(self.home),
             "AGENT_AUTH_PORT": str(port),
+            # Not the separate-user install this machine may really have.
+            "AGENT_AUTH_SYSTEM_CONFIG": str(tmp / "no-system-config"),
             # The broker's own browser, for a session hand-over: Playwright's Chromium.
             "AGENT_AUTH_CHANNEL": "chromium",
             **playwright_browsers_for(tmp),

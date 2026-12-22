@@ -232,8 +232,11 @@ def playwright_browsers_for(tmp: Path) -> dict[str, str]:
         return {}
     if expected.exists():
         return {}
-    root, wanted = expected.parents[2], expected.parents[1].name  # <browsers>/chromium-NNNN/chrome-xxx/chrome
-    rev = wanted.split("-", 1)[1]
+    # <browsers>/chromium-NNNN/chrome-xxx/chrome, and several folders deeper inside the .app on a Mac
+    build = next((d for d in expected.parents if d.name.startswith(("chromium-", "chromium_headless_shell-"))), None)
+    if build is None:
+        return {}
+    root, rev = build.parent, build.name.rsplit("-", 1)[1]
     shim = tmp / "pw-browsers"
     shim.mkdir(exist_ok=True)
     for kind in ("chromium", "chromium_headless_shell"):
