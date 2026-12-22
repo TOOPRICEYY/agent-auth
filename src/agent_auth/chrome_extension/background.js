@@ -28,7 +28,7 @@
 //      needs waits at most STEP_MS for it.
 
 import { ensureKeys } from "./keys.js";
-import { AnswerError, b64uEncode, cookieToSet, newAsk, openAnswer, openSession, totpCode } from "./lib.js";
+import { AnswerError, b64uEncode, cookieToSet, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
 import { armPasskey, disarmPasskey, frameOrigin, onPage, pressPasskeyButton, putStorage, settlePasskey, takePasskeyAsk } from "./page.js";
 
 const HOST = "com.agentauth.fill";
@@ -588,6 +588,13 @@ async function agentFill(wish) {
       // framesOf, inside look, sends nothing to a tab or frame that is anywhere but on the approved site.
       const shows = await look(tabId, site.origin);
       const step = nextStep(shows, values);
+      if (step?.[1].code !== undefined && values.otp === undefined) {
+        const ms = waitForNextCode(values.codes, Date.now());
+        if (ms > 0) {
+          await pause(ms);
+          continue; // and look again
+        }
+      }
       if (!step) {
         // Signed in without being asked for the code, as on a computer the site remembers: do not sit it out.
         const done = filled.includes("password") && (await chrome.tabs.get(tabId)).status === "complete" && shows.length > 0 && !shows.some((d) => d.signIn);

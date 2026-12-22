@@ -250,6 +250,17 @@ function base32Decode(text) {
   return Uint8Array.from(out);
 }
 
+const LAST_MOMENT_MS = 2_000;
+
+/**
+ * How long to wait before typing an authenticator code: 0, or until the next
+ * one starts if the current one would run out on its way to the site.
+ */
+export function waitForNextCode(codes, now) {
+  const left = (codes?.find((c) => now < c.until)?.until ?? Infinity) - now;
+  return left < LAST_MOMENT_MS ? left + 100 : 0;
+}
+
 export async function totpCode(seed, atS) {
   const hash = { SHA1: "SHA-1", SHA256: "SHA-256", SHA512: "SHA-512" }[String(seed.algorithm).toUpperCase().replace("-", "")];
   if (!hash) throw new Error("unsupported authenticator algorithm");

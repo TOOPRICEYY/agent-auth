@@ -294,7 +294,16 @@ async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
     if existing and ((name in headed) == want_headed):
         return existing
     await _close(name)
-    ctx = await _launch_isolated(_profile(name), headless=headless)
+    launch = asyncio.ensure_future(_launch_isolated(_profile(name), headless=headless))
+    try:
+        ctx = await asyncio.shield(launch)
+    except asyncio.CancelledError:
+        # Called off while it was starting. Left alone it would run on with nobody
+        # knowing of it, and write its profile again after the caller removed it.
+        await asyncio.wait({launch})
+        if not launch.cancelled() and launch.exception() is None:
+            await launch.result().close()
+        raise
     live[name] = ctx
     # A browser that crashes, or is closed by the person, must not leave a dead
     # entry behind: every later call for this session would fail on it.
