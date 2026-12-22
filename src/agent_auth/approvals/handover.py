@@ -303,8 +303,8 @@ class Handovers:
         try:
             try:
                 await asyncio.gather(*(c.deliver(pending.signed) for c in channels))
-            except ChannelUnavailable:
-                if self._budget is not None:
+            except ChannelUnavailable as e:
+                if self._budget is not None and not e.may_have_rung:
                     self._budget.refund()  # nothing rang
                 raise
             waits = [

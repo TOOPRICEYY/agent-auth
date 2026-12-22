@@ -417,8 +417,8 @@ class ApprovalService:
         try:
             try:
                 await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
-            except ChannelUnavailable:
-                if self._budget is not None:
+            except ChannelUnavailable as e:
+                if self._budget is not None and not e.may_have_rung:
                     self._budget.refund()  # nothing rang
                 raise
             waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=self._counts)) for c in signed_channels]

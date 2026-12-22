@@ -292,17 +292,45 @@ def test_a_policy_file_with_a_mistake_is_said_and_mending_it_is_enough(machine):
 
 def test_an_upgraded_playwright_gets_its_own_browser(machine, tmp_path, monkeypatch):
     """An install from before the marker named a version holds a Chromium the new Playwright cannot drive."""
+    from types import SimpleNamespace
+
     from agent_auth import daemon
 
     ran = []
     monkeypatch.setattr(daemon, "ensure_home", lambda: machine.home)
-    monkeypatch.setattr(daemon.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    monkeypatch.setattr(daemon.subprocess, "Popen", lambda cmd, **kw: ran.append(cmd) or SimpleNamespace(wait=lambda: 0))
     daemon._ensure_chromium()
     assert ran == []
     (machine.home / ".chromium").write_text("ok\n")
     daemon._ensure_chromium()
     daemon._ensure_chromium()
     assert len(ran) == 1
+
+
+async def test_stopping_ends_a_browser_download(tmp_path, monkeypatch):
+    """It takes minutes, in a thread the process waits for before it exits."""
+    import asyncio
+
+    from agent_auth import daemon
+
+    fake = tmp_path / "python"  # stands in for `python -m playwright install`, which starts a program of its own
+    fake.write_text("#!/bin/sh\nsleep 60 &\necho $! > \"$0.child\"\nwait\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(daemon, "ensure_home", lambda: tmp_path)
+    monkeypatch.setattr(daemon.sys, "executable", str(fake))
+    monkeypatch.setattr(daemon, "_stopping", False)
+    fetching = asyncio.create_task(asyncio.to_thread(daemon._ensure_chromium))
+    child = tmp_path / "python.child"
+    while not (child.exists() and child.read_text().strip()):
+        await asyncio.sleep(0.05)
+    daemon._stop_download()
+    with pytest.raises(subprocess.CalledProcessError):
+        await asyncio.wait_for(fetching, 3)
+    await asyncio.sleep(0.2)
+    assert "sleep" not in command(int(child.read_text()))
+    assert not (tmp_path / ".chromium").exists()
+    with pytest.raises(RuntimeError, match="stopping"):  # nor does one start now
+        daemon._ensure_chromium()
 
 
 def test_changes_to_the_device_list_do_not_undo_each_other(tmp_path):

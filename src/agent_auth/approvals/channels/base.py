@@ -11,7 +11,15 @@ class MalformedAnswer(Exception):
 
 
 class ChannelUnavailable(Exception):
-    """The channel could not carry the request. The message is safe to show to the agent."""
+    """The channel could not carry the request. The message is safe to show to the agent.
+
+    `may_have_rung`: it may have arrived all the same, with only the reply
+    lost. Then the phone may have rung, and the prompt has to be counted.
+    """
+
+    def __init__(self, message: str, *, may_have_rung: bool = False):
+        super().__init__(message)
+        self.may_have_rung = may_have_rung
 
 
 class ApprovalChannel(Protocol):

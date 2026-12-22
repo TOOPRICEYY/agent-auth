@@ -20,7 +20,7 @@ from agent_auth.approvals.channels.relay import RelayChannel  # noqa: E402
 from agent_auth.approvals.models import AgentInfo, Method, SignedRequest  # noqa: E402
 from agent_auth.approvals.service import ApprovalService, ApprovalUnavailable  # noqa: E402
 from agent_auth.policy.budget import PromptBudget  # noqa: E402
-from roughnet import LiveRelay, Link  # noqa: E402
+from roughnet import Link, LiveRelay, free_port
 
 ASK = dict(origin="https://github.com", account="work", methods=[Method.PASSWORD], agent=AgentInfo(client="t", session="s"))
 
@@ -115,10 +115,27 @@ async def test_a_relay_that_stays_down_is_said_so_and_costs_no_prompt(rig, monke
     from agent_auth.approvals.channels import relay as channel
 
     monkeypatch.setattr(channel, "DELIVER_FOR_S", 1.0)
-    rig.link.cut(stay_down=True)
+    rig.channel._http.base_url = f"http://127.0.0.1:{free_port()}"  # nothing listens, as when the relay is stopped
     with pytest.raises(ApprovalUnavailable, match="relay"):
         await rig.svc.request(**ASK, timeout_s=20)
     assert rig.budget._read()[0] == []  # the phone never rang
+
+
+async def test_a_prompt_that_may_have_rung_is_counted(rig, monkeypatch):
+    """The relay took the request and rang the phone; only its reply was lost."""
+    from agent_auth.approvals.channels import relay as channel
+
+    post = rig.channel._http.post
+
+    async def reply_lost(*a, **kw):
+        await post(*a, **kw)
+        raise httpx.ReadError("connection reset")
+
+    monkeypatch.setattr(channel, "DELIVER_FOR_S", 1.0)
+    monkeypatch.setattr(rig.channel._http, "post", reply_lost)
+    with pytest.raises(ApprovalUnavailable, match="relay"):
+        await rig.svc.request(**ASK, timeout_s=20)
+    assert len(rig.budget._read()[0]) == 1
 
 
 async def test_a_mailbox_the_relay_no_longer_knows_is_said_at_once(rig):

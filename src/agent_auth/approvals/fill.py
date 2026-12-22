@@ -293,8 +293,8 @@ class BrowserFills:
         try:
             try:
                 await asyncio.gather(*(c.deliver(signed) for c in self._channels))
-            except ChannelUnavailable:
-                if self._budget is not None:
+            except ChannelUnavailable as e:
+                if self._budget is not None and not e.may_have_rung:
                     self._budget.refund()  # nothing rang
                 raise
             waits = [
