@@ -80,8 +80,10 @@ export function Review(props: { plan: Plan; client: AdminClient; computer: strin
     <ScrollView contentContainerStyle={styles.screen}>
       <Heading>To {computer}</Heading>
       <Text style={{ color: theme.text, fontSize: 16 }}>
-        {logins.length ? `${some(logins.length, "login")} on ${some(new Set(logins.map((l) => l.origin)).size, "site")}.` : "Nothing here can be imported."} They are
-        encrypted on this phone, and the computer cannot read them until you approve a sign-in.
+        {logins.length ? `${some(logins.length, "login")} on ${some(new Set(logins.map((l) => l.origin)).size, "site")}.` : "Nothing here can be imported."}
+        {logins.some((l) => l.password || l.passkeys.length)
+          ? " Passwords and passkeys are encrypted on this phone, and the computer cannot read them until you approve a sign-in."
+          : ""}
       </Text>
       {passkeys ? (
         <Banner
@@ -115,7 +117,7 @@ export function Review(props: { plan: Plan; client: AdminClient; computer: strin
       ) : null}
       <Button
         filled
-        label={progress ? "" : error ? "Try again" : "Import with Face ID"}
+        label={progress ? "" : error ? "Try again" : `${moving ? "Move" : "Import"} with Face ID`}
         busy={!!progress}
         disabled={!logins.length || stale}
         onPress={() => void go()}
