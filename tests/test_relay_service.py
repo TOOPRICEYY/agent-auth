@@ -215,6 +215,22 @@ def test_pair_with_no_arguments_uses_the_relay_on_this_computer(home, running_re
     assert state.load_relay_config(home)["mailbox_id"] == saved["mailbox_id"]
 
 
+def test_another_phone_joins_through_the_relay_the_first_was_paired_with(home, running_relay, capsys):
+    """`pair --relay URL` once, then "Add a phone" in an app, which runs `pair --start` and names no relay."""
+    port, _ = running_relay
+    url = f"http://127.0.0.1:{port}"
+    admin.pair(url, "admin-token", timeout_s=0)
+    first = _offer(capsys.readouterr().out)
+    admin.pair(timeout_s=0)  # nor its token: the mailbox is there already
+    again = _offer(capsys.readouterr().out)
+    assert (again["relay"], again["mailbox"]) == (url, first["mailbox"])
+
+    # A relay that was on this computer and is gone is still said to be missing.
+    state.save_relay_config(home, {**state.load_relay_config(home), "local_url": url})
+    assert admin.pair(timeout_s=0) == 1
+    assert "No relay is installed" in capsys.readouterr().out
+
+
 def test_pair_makes_a_new_mailbox_when_the_relay_has_forgotten_the_old_one(home, running_relay, capsys):
     port, store = running_relay
     _install(home, port)
