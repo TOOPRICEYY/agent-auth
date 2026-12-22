@@ -194,6 +194,13 @@ def main(argv: list[str] | None = None) -> None:
     csub.add_parser("path", help="print the folder to choose under chrome://extensions, Load unpacked")
     cagent = csub.add_parser("agent", help="sites where you told the agent, from your phone, never to ask for a fill")
     cagent.add_argument("--allow", metavar="SITE", help="let the agent ask on this site again, e.g. https://example.com")
+    cguard = csub.add_parser("guard", help="MCP server: a Chrome for the agent alone, which it cannot see into while a login is filled")
+    cguard.add_argument("--profile", type=Path, default=None, help="folder this Chrome keeps its data in (default ~/.agent-auth-chrome)")
+    cguard.add_argument("--chrome", default=None, metavar="PATH", help="the browser to start (default: Google Chrome)")
+    cguard.add_argument("--allow", action="append", metavar="SITE", help="only let it open these sites, e.g. https://example.com (repeatable)")
+    cguard.add_argument("--headless", action="store_true", help="without a window")
+    cguard.add_argument("--chrome-arg", action="append", metavar="ARG", help="one more argument for Chrome (repeatable, as --chrome-arg=--name)")
+    cguard.add_argument("--server", default=None, metavar="PATH", help="an installed chrome-devtools-mcp.js, instead of fetching it with npx")
     relay = sub.add_parser("relay", help="the relay on this computer: install it as a service, or check it")
     relay_sub = relay.add_subparsers(dest="relay_cmd", required=True)
     relay_install = relay_sub.add_parser("install", help="run the relay at login, with HTTPS through Tailscale")
@@ -217,6 +224,19 @@ def main(argv: list[str] | None = None) -> None:
     if cmd == "chrome":
         from agent_auth import HOME, native_host
 
+        if args.chrome_cmd == "guard":
+            from agent_auth import chrome_guard
+
+            try:
+                chrome_guard.run(
+                    (args.profile or Path.home() / ".agent-auth-chrome").expanduser().resolve(),
+                    chrome=args.chrome, allow=args.allow, headless=args.headless, chrome_args=args.chrome_arg,
+                    server=["node", args.server] if args.server else None,
+                )
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                sys.exit(2)
+            return
         folder = native_host.extension_dir()
         if args.chrome_cmd == "path":
             print(folder)

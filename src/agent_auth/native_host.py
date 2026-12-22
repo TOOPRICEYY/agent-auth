@@ -42,6 +42,17 @@ SESSION_WAIT_S = 320.0  # the phone, then a whole sign-in in the broker's own br
 WAITING = frozenset({"fill", "session", "passkey", "agent_next"})  # calls that wait for a person: no use once Chrome is gone
 
 
+GUARD_ENV = "AGENT_AUTH_GUARD"
+
+
+def guard_id() -> str:
+    """Which guarded Chrome started this process, or "" for any other (see chrome_guard.py).
+
+    The guard puts it in Chrome's environment, and Chrome passes its environment on.
+    """
+    return os.environ.get(GUARD_ENV, "")[:64]
+
+
 def config_path() -> Path:
     return HOME / "chrome.json"
 
@@ -87,6 +98,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
             r = http.get("/browser/accounts", params={"url": str(message.get("url", ""))})
         elif kind == "fill":
             body = {k: message.get(k) for k in ("url", "account", "methods", "browser")}
+            body["guard"] = guard_id()
             if message.get("agent_request") is not None:
                 body["agent_request"] = str(message["agent_request"])
                 body["tab_title"] = str(message.get("tab_title") or "")[:120]
@@ -110,7 +122,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
             }
             r = http.post("/browser/passkey", json=body, timeout=FILL_WAIT_S)
         elif kind == "agent_next":
-            r = http.get("/browser/agent-fill/next", params={"wait": 25}, timeout=40.0)
+            r = http.get("/browser/agent-fill/next", params={"wait": 25, "guard": guard_id()}, timeout=40.0)
         elif kind == "agent_done":
             body = {"id": str(message.get("request", "")), "status": str(message.get("status", "")),
                     "detail": str(message.get("detail") or "")[:600]}
@@ -260,11 +272,21 @@ def install(browser: str, extension_ids: list[str], launcher: Path, home: Path |
     from agent_auth import ensure_home
 
     ensure_home()
-    launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' -m agent_auth native-host \"$@\"\n")
-    launcher.chmod(0o755)
+    write_launcher(launcher)
     config_path().write_text(json.dumps({"extension_ids": extension_ids}, indent=2))
     config_path().chmod(0o600)
-    folder = manifest_dir(browser, home)
+    return write_manifest(manifest_dir(browser, home), extension_ids, launcher)
+
+
+def write_launcher(launcher: Path) -> Path:
+    """The program a browser starts: this host, run with the Python agent-auth is installed for."""
+    launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' -m agent_auth native-host \"$@\"\n")
+    launcher.chmod(0o755)
+    return launcher
+
+
+def write_manifest(folder: Path, extension_ids: list[str], launcher: Path) -> Path:
+    """What tells a browser that looks in `folder` where the host is and which extension may start it."""
     folder.mkdir(parents=True, exist_ok=True)
     manifest = folder / f"{HOST_NAME}.json"
     manifest.write_text(

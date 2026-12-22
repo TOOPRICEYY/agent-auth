@@ -58,6 +58,7 @@ class Wish:
     reason: str
     expires_at: float
     kind: str = "fill"  # "fill": put the secret in the page. "session": hand over a signed-in session instead.
+    browser: str = ""  # which Chrome may carry it out: "" for the person's own, else a guarded one's id (chrome_guard.py)
     button: str = ""  # passkey: the site's own wording for its passkey button (policy passkey_button), if set
     collected: bool = False
     claimed: bool = False
@@ -85,8 +86,9 @@ class AgentFills:
         self._cooldown: dict[str, float] = {}
         # When the extension was last heard from. Counted from the start, so
         # that a broker just restarted gives it time to come back.
-        self._heard_at = clock()
-        self._polls = 0  # how many are waiting for a wish right now
+        self._started_at = clock()
+        self._heard_at: dict[str, float] = {}  # per browser
+        self._polls: dict[str, int] = {}  # per browser: how many are waiting for a wish right now
 
     # -- sites the owner closed from the phone
 
@@ -119,7 +121,7 @@ class AgentFills:
 
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
-        ttl_s: float = WISH_TTL_S, button: str = "",
+        ttl_s: float = WISH_TTL_S, button: str = "", browser: str = "",
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now = self._clock()
@@ -131,7 +133,7 @@ class AgentFills:
             raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
-        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80])
+        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, browser, button[:80])
         self._wish = wish
         self._arrived.set()
         self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind)
@@ -140,7 +142,8 @@ class AgentFills:
                 # Nobody collecting it soon means no extension is connected;
                 # say so now instead of after two minutes.
                 waited = 0.0
-                silent = not self._polls and self._clock() - self._heard_at > SILENT_S
+                heard_at = self._heard_at.get(browser, self._started_at)
+                silent = not self._polls.get(browser) and self._clock() - heard_at > SILENT_S
                 while not wish.collected and waited < (COLLECT_SILENT_S if silent else COLLECT_S):
                     await asyncio.sleep(0.2)
                     waited += 0.2
@@ -166,20 +169,24 @@ class AgentFills:
 
     # -- the extension's side
 
-    async def next(self, wait_s: float) -> Wish | None:
-        """The wish to act on, if one arrives within `wait_s`. Each is handed out once."""
-        self._polls += 1
-        try:
-            return await self._next(wait_s)
-        finally:
-            self._polls -= 1
-            self._heard_at = self._clock()
+    async def next(self, wait_s: float, browser: str = "") -> Wish | None:
+        """The wish for this browser to act on, if one arrives within `wait_s`. Each is handed out once.
 
-    async def _next(self, wait_s: float) -> Wish | None:
+        A request made outside a guard never reaches the guarded Chrome, where the
+        agent could watch it being carried out, and the other way round.
+        """
+        self._polls[browser] = self._polls.get(browser, 0) + 1
+        try:
+            return await self._next(wait_s, browser)
+        finally:
+            self._polls[browser] -= 1
+            self._heard_at[browser] = self._clock()
+
+    async def _next(self, wait_s: float, browser: str) -> Wish | None:
         deadline = self._clock() + wait_s
         while True:
             wish = self._wish
-            if wish and not wish.collected and not wish.outcome.done() and self._clock() < wish.expires_at:
+            if wish and wish.browser == browser and not wish.collected and not wish.outcome.done() and self._clock() < wish.expires_at:
                 wish.collected = True
                 return wish
             remaining = deadline - self._clock()

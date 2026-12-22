@@ -1149,6 +1149,7 @@ class FillIn(BaseModel):
     # holds for that request, never one sent here.
     agent_request: str | None = None
     tab_title: str = ""
+    guard: str = ""  # set by the native host when it runs in a guarded Chrome
 
 
 async def _hung_up(request: Request) -> None:
@@ -1205,6 +1206,9 @@ async def _browser_fill(body: FillIn):
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
         return {"status": "off", "detail": f"filling is off for {origin}"}
+    if body.agent_request is None and body.guard:
+        # A fill from the menu does not go through the guard, so the agent would be watching.
+        return {"status": "off", "detail": "this Chrome is driven by an agent, so fills are not started from its menu"}
     if body.agent_request is None and not site.manual_fill:
         # Nothing tells the broker that a person, and not a program driving
         # this Chrome, opened the extension's menu. Where the owner turned
@@ -1311,6 +1315,7 @@ class AgentFillIn(BaseModel):
     account: str | None = None
     fill: str = "password"
     reason: str = ""
+    guard: str = ""  # the guarded Chrome it is for; only the guard that started that Chrome knows this
 
 
 @app.post("/browser/agent-fill")
@@ -1358,7 +1363,7 @@ async def browser_agent_fill(body: AgentFillIn):
         methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
         return await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason
+            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.guard
         )
     except AgentFillRefused as e:
         return {"status": "refused", "detail": str(e)}
@@ -1386,6 +1391,7 @@ class AgentSessionIn(BaseModel):
     url: str
     account: str | None = None
     reason: str = ""
+    guard: str = ""
 
 
 @app.post("/browser/agent-session")
@@ -1425,6 +1431,7 @@ async def browser_agent_session(body: AgentSessionIn):
             reason=body.reason,
             kind="session",
             ttl_s=SESSION_WISH_S,
+            browser=body.guard,
         )
     except AgentFillRefused as e:
         return {"status": "refused", "detail": str(e)}
@@ -1609,7 +1616,7 @@ async def _agent_passkey(origin: str, site, body) -> dict:
     try:
         return await broker.agent_fills.ask(
             origin=origin, url=origin + "/", account=labels[0], methods=["passkey"], reason=body.reason,
-            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button,
+            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button, browser=body.guard,
         )
     except AgentFillRefused as e:
         return {"status": "refused", "detail": str(e)}
@@ -1698,11 +1705,11 @@ async def _browser_passkey(body: PasskeyAskIn):
 
 
 @app.get("/browser/agent-fill/next")
-async def browser_agent_fill_next(request: Request, wait: float = 25.0):
+async def browser_agent_fill_next(request: Request, wait: float = 25.0, guard: str = ""):
     """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
     fills = _broker().agent_fills
     wish = await _while_chrome_waits(
-        request, None, fills.next(max(0.0, min(wait, 25.0))), late=lambda w: w and fills.put_back(w)
+        request, None, fills.next(max(0.0, min(wait, 25.0)), guard), late=lambda w: w and fills.put_back(w)
     )
     if isinstance(wish, dict):
         wish = None  # that Chrome has closed; whatever this answers, nobody reads it
