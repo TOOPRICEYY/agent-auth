@@ -371,7 +371,7 @@ def test_a_login_is_filled_after_the_phone_approves_and_the_code_follows(rig):
     assert seen.request.browser.code == started["code"] and len(started["code"]) == 4
 
     done = rig.outcome(tab)
-    assert done["status"] == "done" and "Filled the password and username" in done["detail"], done["detail"]
+    assert done["status"] == "done" and "Filled the username and password" in done["detail"], done["detail"]
     assert rig.page.input_value("input[name=username]") == USERNAME
     assert rig.page.input_value("input[name=password]") == PASSWORD
     # The authenticator code had no field on this page. It waits, briefly, for the next one.
@@ -526,7 +526,7 @@ def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
     assert (seen.request.origin, seen.request.account, seen.request.methods) == (rig.site.origin, "work", ["password"])
     assert seen.request.tab_title == "Sign in" or seen.request.tab_title  # whatever the page calls itself, as Chrome reports it
     until(lambda: answer, what="the agent's answer")
-    assert answer["status"] == "filled" and "submitted the form" in answer["detail"]
+    assert answer["status"] == "filled" and "now asks for a code" in answer["detail"]
     assert PASSWORD not in json.dumps(answer) and USERNAME not in json.dumps(answer)
     # Submitted in the same step: the site has the login and the tab has moved on.
     rig.page.wait_for_url("**/login/totp")

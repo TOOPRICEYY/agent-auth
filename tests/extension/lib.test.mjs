@@ -265,7 +265,7 @@ const sessionAsked = () => ({ origin: sessionRequest.origin, nonce: sessionReque
 
 test("opens a session the broker sealed, under the phone's approval of that very request", async () => {
   const opened = await openSession(sessionAnswer(), sessionAsked(), await keys(), LIVE);
-  assert.deepEqual(opened, { origin: broker.session.body.origin, landed: broker.session.body.landed, cookies: broker.session.body.cookies });
+  assert.deepEqual(opened, { origin: broker.session.body.origin, landed: broker.session.body.landed, cookies: broker.session.body.cookies, storage: [] });
 });
 
 test("refuses a session sealed by anyone but the request's own sender key", async () => {

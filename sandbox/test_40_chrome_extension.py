@@ -95,7 +95,8 @@ def chrome(world):
     # The owner's rules: fill only on the work site; the quiet site says nothing; the blocked one stays blocked.
     w.write_service_file(
         "policy.toml",
-        f'[site."{work.origin}"]\nfill_in_browser = true\n\n[site."{world.sites["blocked"].origin}"]\nblocked = true\n',
+        f'[site."{work.origin}"]\nfill_in_browser = true\n\n[site."{world.sites["real"].origin}"]\nfill_in_browser = true\n\n'
+        f'[site."{world.sites["blocked"].origin}"]\nblocked = true\n',
     )
     w.restart_daemon()
     if world.agent:
@@ -163,6 +164,31 @@ def test_session_hand_over_signs_chrome_in_without_typing(world, chrome):
     finally:
         site.require_session = False
         chrome.context.clear_cookies()
+
+
+@pytest.mark.parametrize("path", ["/spa", "/r/invoices"])
+def test_a_realistic_sign_in_takes_one_approval(world, chrome, path):
+    """A single-page app with no form and a code split over six boxes; and name, password and code each on a page of its own."""
+    site, phone = world.sites["real"], world.phone
+    for tool, kind, args in (("fill_in_my_browser", "fill", {"fill": "login"}), ("sign_in_my_browser", "session", {})):
+        site.posts.clear()
+        chrome.context.clear_cookies()
+        chrome.page.goto(f"{site.origin}{path}")
+        before = len(phone.prompts())
+        started = time.time()
+        pending = world.agent.call_async(tool, url=f"{site.origin}{path}", reason="Reading your invoices.", **args)
+        item = phone.wait_for(kind, timeout=60, origin=site.origin)
+        rang = time.time()
+        phone.decide(item["id"], "approve")
+        answer = w.Agent.text(pending)
+        world.notes[f"{tool} {path}: seconds until the phone rang, then until the agent was answered"] = [
+            round(rang - started, 1), round(time.time() - rang, 1)]
+        assert answer.startswith(("filled", "signed_in")), answer
+        assert PASSWORD not in answer and USERNAME not in answer
+        chrome.page.get_by_text("Welcome back").wait_for(timeout=10000)
+        assert len(site.attempts()) == 2, site.posts  # the password once, the code once
+        assert len(phone.prompts()) - before == 1  # one Face ID for the whole sign-in
+    chrome.context.clear_cookies()
 
 
 def test_fill_policy_off_site_never_rings_the_phone(world, chrome):

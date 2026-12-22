@@ -202,3 +202,29 @@ def test_a_login_saved_for_a_neighbouring_address_is_pointed_out_and_not_used(ri
         r = rig.daemon.post(f"/browser/{route}", json={"url": "https://signin.shop.example/", "reason": "R"}, timeout=10).json()
         assert r["status"] == "refused" and "https://www.shop.example" in r["detail"], r
     assert rig.pending() == []
+
+
+def test_with_the_site_not_allowed_in_chrome_the_agent_is_told_at_once(rig):
+    import time
+
+    from agent_auth.vault.base import PasswordLogin, Secret
+
+    rig.vault.set_password("https://ungranted.example", "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
+    with open(rig.home / "policy.toml", "a") as f:
+        f.write('\n[site."https://ungranted.example"]\nfill_in_browser = true\n')
+    for route in ("agent-fill", "agent-session"):
+        began = time.time()
+        r = rig.daemon.post(f"/browser/{route}", json={"url": "https://ungranted.example/", "reason": "R"}, timeout=60).json()
+        assert r["status"] == "not_allowed" and "options page" in r["detail"], r
+        assert time.time() - began < 6
+    assert rig.pending() == []
+
+
+def test_a_form_in_another_sites_frame_is_left_alone_and_pointed_at(rig):
+    rig.page.goto(f"{rig.site.origin}/blank")
+    rig.page.evaluate("(src) => { document.body.innerHTML = `<h1>Shop</h1><iframe src=\"${src}\"></iframe>`; }", f"{rig.other_origin}/framed/form")
+    rig.page.frame_locator("iframe").locator("[name=password]").wait_for()
+    answer = rig.agent_asks()
+    until(lambda: answer, 20, "the agent's answer")
+    assert answer["status"] == "nothing_filled" and rig.other_origin in answer["detail"], answer
+    assert rig.pending() == [] and rig.page.frame_locator("iframe").locator("[name=password]").input_value() == ""

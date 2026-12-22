@@ -22,6 +22,7 @@ from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 from agent_auth.auth.send import send
 from agent_auth.vault.base import TotpSeed
 
+ROW_MS = 2500  # how long a row of one-digit boxes gets to send itself
 _DIGESTS = {"SHA1": hashlib.sha1, "SHA256": hashlib.sha256, "SHA512": hashlib.sha512}
 
 
@@ -93,7 +94,14 @@ class TotpMethod:
             await box.fill(totp(seed))
         ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
         ctx.sent["totp"] = step
-        if not split:  # such rows send themselves on the last digit; pressing too would send the code twice
+        if split:
+            # Such rows nearly always send themselves on the last digit, and pressing too would send the
+            # code twice. Only one that is still there after a while wants its button pressed.
+            try:
+                await box.wait_for(state="hidden", timeout=ROW_MS)
+            except Exception:
+                await send(ctx.page, box)
+        else:
             await send(ctx.page, box)
         await ctx.page.wait_for_timeout(1500)
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")

@@ -37,6 +37,7 @@ export function onPage(origin, step, what = {}, how = {}) {
   const LEFTOVER_MS = 6000;
   const BUTTON_MS = 1500; // how long a greyed-out button gets to notice the fields are full
   const SETTLE_MS = 350; // how long a page gets to send a finished code by itself
+  const ROW_MS = 2500; // the same for a row of one-digit boxes, which nearly always does
 
   // -- finding things
 
@@ -196,6 +197,8 @@ export function onPage(origin, step, what = {}, how = {}) {
   };
   const filled = [];
   let send = null; // { field, place }: what to send on
+  let left = false; // the page has already sent it on by itself
+  const leaving = () => (left = true);
 
   if (what.password !== undefined && password) {
     if (how.submit && signUp) return { filled: [], refused: "sign_up" };
@@ -218,28 +221,27 @@ export function onPage(origin, step, what = {}, how = {}) {
   if (what.code !== undefined) {
     const at = codeAt(what.code.length) ?? codeAt();
     if (at) {
-      if (at.length === what.code.length) at.forEach((el, i) => put(el, what.code[i]));
+      if (how.submit) {
+        // Before typing: such pages send the code on in the very event of its last digit.
+        at[0].form?.addEventListener("submit", leaving, { once: true });
+        globalThis.navigation?.addEventListener("navigate", leaving, { once: true });
+      }
+      if (at.length > 1 && at.length === what.code.length) at.forEach((el, i) => put(el, what.code[i]));
       else put(at[0], what.code);
       filled.push("code");
-      send ??= { field: at.at(-1), place: around(at.at(-1)), code: true };
+      send ??= { field: at.at(-1), place: around(at.at(-1)), code: true, row: at.length > 1 };
     }
   }
   if (!how.submit || !send) return { filled, submitted: false };
 
   // -- sending it on, after this function has returned, so its answer gets back before the page starts to leave
 
-  const { field, place, code } = send;
+  const { field, place, code, row } = send;
   if (!place.form && !place.button) return { filled, submitted: false };
   const report = (globalThis[MINE] = { how: "waiting", wiped: false });
-  let left = false; // the page has already sent it on by itself
-  const leaving = () => (left = true);
-  if (code) {
-    place.form?.addEventListener("submit", leaving, { once: true });
-    globalThis.navigation?.addEventListener("navigate", leaving, { once: true });
-  }
   const began = Date.now();
   const go = () => {
-    if (left || !field.isConnected || (code && !field.value)) return void (report.how = "by itself");
+    if (left || !field.isConnected || (code && (!field.value || !shown(field)))) return void (report.how = "by itself");
     const { button, form } = place;
     const asleep = button && (button.disabled || button.getAttribute("aria-disabled") === "true");
     if (asleep && Date.now() - began < BUTTON_MS) return void setTimeout(go, 50);
@@ -248,7 +250,7 @@ export function onPage(origin, step, what = {}, how = {}) {
     else return void (report.how = "blocked");
     report.how = "sent";
   };
-  setTimeout(go, code ? SETTLE_MS : 0);
+  setTimeout(go, row ? ROW_MS : code ? SETTLE_MS : 0);
   if (filled.includes("password")) {
     setTimeout(() => {
       if (!password.isConnected || password.value === "") return;

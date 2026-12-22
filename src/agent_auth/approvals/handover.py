@@ -205,9 +205,10 @@ def seal_session(pending: Pending, cookies: list[dict], landed: str = "", storag
     # `landed` is where the sign-in ended up, for the tab to go to. It travels
     # inside the box because where to send a signed-in tab is not something to
     # take from whoever carried the box.
-    body = json.dumps(
-        {"v": 1, "origin": request.origin, "landed": landed, "cookies": cookies, "storage": storage or []}, separators=(",", ":")
-    ).encode()
+    session = {"v": 1, "origin": request.origin, "landed": landed, "cookies": cookies}
+    if storage:
+        session["storage"] = storage
+    body = json.dumps(session, separators=(",", ":")).encode()
     if len(cookies) > MAX_COOKIES or len(body) > MAX_SESSION_BYTES:
         raise FillRejected("the session is too large to hand over")
     return sealed.seal_from(sender, request.browser.enc_public_key, body, sealed.session_info(request.id, request.origin))

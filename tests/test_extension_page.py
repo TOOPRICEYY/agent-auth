@@ -113,7 +113,7 @@ def test_a_page_with_only_a_name_box_gets_only_the_name(browser):
 # -- a fill the agent asked for: submitted at once, and only from a form ----------------------
 
 
-def agent_fill(browser, html: str, what: dict):
+def agent_fill(browser, html: str, what: dict, wait_ms: int = 500):
     """Run fillFrame as an agent's fill does. Returns (its answer, what the page saw submitted, the field values)."""
     page = browser.new_page()
     page.route("**/*", lambda route: route.fulfill(body=f"<!doctype html><body>{html}", content_type="text/html"))
@@ -124,7 +124,7 @@ def agent_fill(browser, html: str, what: dict):
     )
     probe = page.evaluate(f"(origin) => {{ {SOURCE}; return onPage(origin, 'look'); }}", ORIGIN)
     answer = page.evaluate(f"([origin, what]) => {{ {SOURCE}; return onPage(origin, 'fill', what, {{ submit: true }}); }}", [ORIGIN, what])
-    page.wait_for_timeout(500)  # the submit is queued behind the answer; a code waits a moment for the page to send it itself
+    page.wait_for_timeout(wait_ms)  # the submit is queued behind the answer; a code waits a moment for the page to send it itself
     sent = page.evaluate("window.sent")
     values = page.evaluate("Object.fromEntries([...document.querySelectorAll('input')].map(el => [el.name, el.value]))")
     page.close()
@@ -200,12 +200,12 @@ def test_an_agents_fill_on_a_username_first_page_sends_that_form_on(browser):
 
 def test_a_code_split_over_boxes_is_spread_and_not_sent_twice(browser):
     boxes = "".join(f'<input name="d{i}" maxlength="1" inputmode="numeric">' for i in range(6))
-    _, answer, sent, values = agent_fill(browser, f"<form>{boxes}<button>Verify</button></form>", {"code": "482913"})
+    _, answer, sent, values = agent_fill(browser, f"<form>{boxes}<button>Verify</button></form>", {"code": "482913"}, 3200)
     assert answer["filled"] == ["code"] and "".join(values[f"d{i}"] for i in range(6)) == "482913" and len(sent) == 1
     # A page that sends the code itself on the last digit is not made to send it again.
     auto = f"""<form>{boxes}<button>Verify</button></form><script>
       document.querySelector("[name=d5]").addEventListener("input", (e) => e.target.form.requestSubmit());</script>"""
-    assert len(agent_fill(browser, auto, {"code": "482913"})[2]) == 1
+    assert len(agent_fill(browser, auto, {"code": "482913"}, 3200)[2]) == 1
 
 
 def test_an_agents_fill_stays_out_of_sign_up_and_picks_the_sign_in_form(browser):

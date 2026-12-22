@@ -309,7 +309,7 @@ def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
     native_host.handle({"type": "agent_done", "request": "w1", "status": "filled", "detail": "x" * 999}, Http())
     native_host.handle({"type": "fill", "url": ORIGIN, "account": "a", "methods": ["password"], "browser": {}, "agent_request": "w1", "tab_title": "t" * 999, "reason": "mine"}, Http())
     assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25})
-    assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 300
+    assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 600
     sent = calls[2][2]
     assert sent["agent_request"] == "w1" and len(sent["tab_title"]) == 120 and "reason" not in sent
 
@@ -330,3 +330,19 @@ def test_the_apps_own_answer_to_an_agents_request_is_accepted(tmp_path):
     assert decision.asked_by == "agent" and decision.never_for_agent is False
     # The app's answer to the person's own request carries neither field.
     assert {"asked_by", "never_for_agent"}.isdisjoint(device["fill"]["decision"])
+
+
+async def test_an_extension_not_heard_from_is_reported_soon_and_one_that_may_come_back_gets_its_time(tmp_path, audit):
+    now = [1000.0]
+    wishes = AgentFills(tmp_path / "blocked.json", audit, clock=lambda: now[0])
+    ask = lambda: wishes.ask(origin="https://a.example", url="https://a.example/", account="w", methods=["password"], reason="")  # noqa: E731
+    # Just started: Chrome's extension gets time to come back.
+    waiting = asyncio.create_task(ask())
+    await asyncio.sleep(agent_fill.COLLECT_SILENT_S + 0.6)
+    assert not waiting.done()
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+    # Silent for longer than it ever is when it is there: no need to sit out the half minute.
+    now[0] += agent_fill.SILENT_S + 1
+    answer = await asyncio.wait_for(ask(), agent_fill.COLLECT_SILENT_S + 2)
+    assert answer["status"] == "unavailable" and "not connected" in answer["detail"]
