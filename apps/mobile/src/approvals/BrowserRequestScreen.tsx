@@ -35,8 +35,8 @@ import {
 import { Chip } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
-// How long the site gets to offer or send its text before this screen stops waiting.
-const TEXT_WAIT_MS = 30_000;
+// How long the site gets to offer or send its text before this screen says that nothing came.
+const TEXT_WAIT_MS = 40_000;
 const TEXT_POLL_MS = 2_000;
 
 /** After "text me instead": Chrome works the site's page, and its next request opens here by itself. */
@@ -51,10 +51,8 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
         if (alive && next) router.replace({ pathname: "/fill/[id]", params: { id: next.signed.request.id } });
       };
       const poll = setInterval(() => void look().catch(() => undefined), TEXT_POLL_MS);
-      const end = setTimeout(() => {
-        clearInterval(poll);
-        setOver(true);
-      }, TEXT_WAIT_MS);
+      // It keeps looking after that: a slow page's next step still opens here.
+      const end = setTimeout(() => setOver(true), TEXT_WAIT_MS);
       return () => {
         alive = false;
         clearInterval(poll);
@@ -66,7 +64,7 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
     return (
       <SentView
         title="Nothing from the site yet"
-        body="Chrome may not have been able to use the site's text option. The agent has been told, and can ask again. A new request shows up in the list."
+        body="Chrome may not have been able to use the site's text option. If it could not, the agent is told and can ask again. A new request opens here, or shows up in the list."
       />
     );
   }
