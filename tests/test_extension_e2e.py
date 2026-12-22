@@ -242,14 +242,14 @@ class Rig:
         return [SignedFillRequest.model_validate(w["envelope"]) for w in waiting]
 
     def phone_answers(self, verdict=Verdict.APPROVE, *, pin: bytes | None = None, before=None,
-                      otp: str | None = None, link: str | None = None, unlinkable: bool = False) -> SignedFillRequest:
+                      otp: str | None = None, link: str | None = None, unlinkable: bool = False, text_instead: bool = False) -> SignedFillRequest:
         """What the app does: fetch, verify the broker's signature, decide, send."""
         signed = until(lambda: (p := self.pending()) and p[0], what="a request on the phone")
         assert signing.verify(self.broker_public, signed.request.model_dump(mode="json"), signed.sig)
         assert signed.request.browser.enc_public_key == self.browser_key  # the phone seals only to the Chrome it pinned
         if before:
             before()
-        answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict, otp=otp, link=link, unlinkable=unlinkable)
+        answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict, otp=otp, link=link, unlinkable=unlinkable, text_instead=text_instead)
         r = self.relay.post(
             f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
             # Exactly the fields the phone signed, as the app sends them.

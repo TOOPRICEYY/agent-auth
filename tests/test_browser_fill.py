@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 import agent_auth
 from agent_auth import PORT, native_host, sealed
 from agent_auth.approvals import fill, signing
-from agent_auth.approvals.canonical import b64u_decode, b64u_encode
+from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_bytes, sha256_b64u
 from agent_auth.approvals.fill import BrowserFills, FillDenied, FillRejected, FillUnavailable
 from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import (
@@ -153,6 +153,27 @@ def test_only_the_owner_links_two_addresses_and_only_after_seeing_both(devices, 
     with pytest.raises(FillRejected, match="first approver"):
         fill.accept(coded, phone_decide_fill(second, coded, extension.pin, otp="123456"), devices, ANYONE)
     assert fill.accept(coded, phone_decide_fill(phone, coded, extension.pin, otp="123456"), devices, ANYONE).link == "code"
+
+
+def test_text_me_instead_is_a_signed_no_that_releases_nothing(devices, phone, vault, extension):
+    from agent_auth.approvals.fill import FillTextInstead
+    from agent_auth.approvals.models import TextOffer
+
+    offered = ask(vault, extension, [Method.OTP], asked_by="agent", can_text=True)
+    answer = phone_decide_fill(phone, offered, extension.pin, text_instead=True)
+    assert answer.decision.keys == [] and answer.decision.otp is None and answer.decision.verdict is Verdict.DENY
+    with pytest.raises(FillTextInstead):
+        fill.accept(offered, answer, devices, ANYONE)
+    # Where it was not offered, it is a plain no.
+    plain = ask(vault, extension, [Method.OTP], asked_by="agent")
+    forged = phone_decide_fill(phone, offered, extension.pin, text_instead=True).decision.model_copy(
+        update={"request_id": plain.request.id, "request_hash": sha256_b64u(canonical_bytes(plain.request.model_dump(mode="json")))})
+    with pytest.raises(FillDenied):
+        fill.accept(plain, SignedFillDecision(decision=forged, sig=signing.sign(phone.key, fill.wire(forged))), devices, ANYONE)
+    # Nor can a code be approved before there is one.
+    shown = ask(vault, extension, [Method.OTP], asked_by="agent", can_text=True, text_offer=TextOffer(button="Text me", says="••12"))
+    with pytest.raises(FillRejected, match="not sent a code yet"):
+        fill.accept(shown, phone_decide_fill(phone, shown, extension.pin, otp="123456"), devices, ANYONE)
 
 
 def test_a_code_typed_on_the_phone_is_sealed_to_the_extension(devices, phone, vault, extension):

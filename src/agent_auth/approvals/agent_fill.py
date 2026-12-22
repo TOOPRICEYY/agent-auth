@@ -69,6 +69,9 @@ class Wish:
     browser: str = ""  # the one Chrome it is for, by name; "" only while no Chrome has said its name
     login_origin: str = ""  # where the login is stored, when that is not `origin`
     follows: bool = False  # this is its second question: the code, after the password was approved
+    to_text: bool = False  # the owner chose a texted code; the extension is choosing that on the page
+    offer: dict | None = None  # the site's button for that and the words beside it, which the owner sees before it is pressed
+    texted: bool = False  # it has: this question is for the texted code
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     taken_by: str = ""  # the name of the Chrome that took it
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
@@ -350,25 +353,29 @@ class AgentFills:
         wish.claimed = True
         return wish
 
-    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str) -> Wish:
+    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str, offer: dict | None = None) -> Wish:
         """The password was approved and filled, and the site now asks for a code. The same request goes on with that.
 
-        Once: whatever the page asks for after this, the agent has to ask for again.
+        Also when the owner answered a question for a code with "text me instead": with `offer`, to show them what
+        the site says about that; without, when it has been told to.
+        Each once: whatever the page asks for after this, the agent has to ask for again.
         """
         wish = self._wish
         if (
             wish is None
             or wish.id != wish_id
             or not wish.claimed
-            or wish.follows
             or wish.outcome.done()
             or self._clock() >= wish.expires_at
             or wish.kind != "fill"
-            or "password" not in wish.methods
+            or (offer is not None and (wish.offer is not None or not wish.to_text))
+            or not (wish.to_text or (not wish.follows and "password" in wish.methods))
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
+        wish.follows, wish.claimed = wish.follows or "password" in wish.methods, False
         wish.origin, wish.methods, wish.login_origin = origin, methods, login_origin
-        wish.follows, wish.claimed = True, False
+        wish.texted, wish.to_text = wish.to_text and offer is None, False
+        wish.offer = offer or wish.offer
         wish.expires_at = self._clock() + WISH_TTL_S
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish

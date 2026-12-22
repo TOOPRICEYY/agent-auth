@@ -1214,8 +1214,8 @@ async def browser_fill(body: FillIn, request: Request):
 async def _browser_fill(body: FillIn):
     from pydantic import ValidationError
 
-    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, wire
-    from agent_auth.approvals.models import FillBrowser, Method
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, FillTextInstead, wire
+    from agent_auth.approvals.models import FillBrowser, Method, TextOffer
 
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
@@ -1298,9 +1298,15 @@ async def _browser_fill(body: FillIn):
             link=link,
             code_origins=code_origins,
             follows=bool(wish and wish.follows),
+            can_text=bool(wish and methods == [Method.OTP] and not wish.texted),
+            text_offer=TextOffer(**wish.offer) if wish and wish.offer and not wish.texted else None,
+            texted=bool(wish and wish.texted),
         )
         if link == "ask":
             broker.links.add(login_origin, origin, decision.link, decision.device_id)
+    except FillTextInstead:
+        wish.to_text = True  # the request goes on: the extension tells the site, then asks for the texted code
+        return {"status": "text_instead"}
     except FillDenied as e:
         return ended("denied", str(e))
     except FillRejected as e:
@@ -1392,7 +1398,7 @@ def _stored_nearby(origin: str) -> str:
             "fill_in_my_browser can use it: their phone then asks whether to link the two addresses")
 
 
-_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted"}
+_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted", "text_me"}
 
 
 class AgentFillIn(BaseModel):
@@ -1874,6 +1880,7 @@ async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener
 class AgentFillStep(BaseModel):
     id: str
     url: str
+    offer: dict | None = None  # the site can text a code: its button for that, and what it says beside it
 
 
 @app.post("/browser/agent-fill/step")
@@ -1883,6 +1890,7 @@ async def browser_agent_fill_step(body: AgentFillStep):
     So that the person is asked at once, and the agent does not have to look
     at the page in between and ask again. Answers with what to ask the phone
     for: the stored authenticator code, or one typed there (a texted one).
+    Called again once the site was told to text a code, if that was the owner's answer.
     """
     from agent_auth.approvals.agent_fill import AgentFillRefused
     from agent_auth.approvals.models import Method
@@ -1899,13 +1907,16 @@ async def browser_agent_fill_step(body: AgentFillStep):
         return {"status": "refused", "detail": f"{origin} is another site than the login's"}
     if _refused_for(origin):
         return {"status": "off", "detail": f"the agent may not ask for fills on {origin}"}
-    has_seed = any(a.label == wish.account and a.has_totp for a in broker.vault.accounts(stored_for))
+    offer = None
+    if body.offer is not None:
+        offer = {k: " ".join(str(body.offer.get(k) or "").split())[:most] for k, most in (("button", 80), ("says", 500))}
+    has_seed = not wish.to_text and any(a.label == wish.account and a.has_totp for a in broker.vault.accounts(stored_for))
     home = broker.policy.for_origin(stored_for)
     method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
     if method is None or (origin != stored_for and broker.links is None):
         return {"status": "refused", "detail": f"policy does not allow codes on {origin}"}
     try:
-        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "")
+        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "", offer)
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
     return {"status": "ok", "methods": [method.value]}

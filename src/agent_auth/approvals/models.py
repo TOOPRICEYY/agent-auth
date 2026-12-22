@@ -300,6 +300,14 @@ class FillBrowser(BaseModel):
     code: str = Field(description="Four digits the extension shows. The phone shows them too, to be compared.")
 
 
+class TextOffer(BaseModel):
+    """What the page shows where it can text a code. The site's own words, unverified."""
+
+    model_config = ConfigDict(extra="forbid")
+    button: str = Field(max_length=80, description="The button that has the text sent.")
+    says: str = Field(default="", max_length=500, description="What stands beside it: the masked number, what pressing it agrees to.")
+
+
 class FillRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -321,7 +329,7 @@ class FillRequest(BaseModel):
     )
     reason: str = Field(default="", max_length=200, description="The agent's own words. Unverified.")
     tab_title: str = Field(default="", max_length=120, description="The tab's title as Chrome reports it. Set by the page.")
-    # The next four are absent from the message when unused, so that the bytes of every other request stay as
+    # The rest are absent from the message when unused, so that the bytes of every other request stay as
     # they always were.
     login_origin: str | None = Field(
         default=None, description="Where the login is stored, when that is not `origin`. The vault keys are bound to it."
@@ -335,13 +343,22 @@ class FillRequest(BaseModel):
         default=None, description="Linked addresses where the authenticator code of this approval may be filled as well."
     )
     follows: bool | None = Field(default=None, description="true: the next step of a sign-in whose password was just approved.")
+    can_text: bool | None = Field(
+        default=None, description="true: the phone may answer `instead: text`, to have the site text a code to its owner first."
+    )
+    text_offer: TextOffer | None = Field(
+        default=None,
+        description="With can_text: the site is one press away from texting a code. No code is asked for yet; "
+        "`instead: text` has the button pressed.",
+    )
+    texted: bool | None = Field(default=None, description="true: the site has just been told to text the code this asks for.")
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
 
 
-_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows"})
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted"})
 
 
 class SignedFillRequest(BaseModel):
@@ -388,6 +405,11 @@ class FillDecision(BaseModel):
     )
     link: Literal["code", "all"] | None = Field(
         default=None, description="With an approval of link = ask: what the owner linked the two addresses for."
+    )
+    # Sent only in answer to a request with can_text, with the verdict deny: nothing is released, and whoever does
+    # not know the field takes it for a plain no.
+    instead: Literal["text"] | None = Field(
+        default=None, description="With a deny: have the site text a code instead. The phone is then asked for that one."
     )
 
 

@@ -52,6 +52,19 @@
         "browser": {
           "$ref": "#/$defs/FillBrowser"
         },
+        "can_text": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: the phone may answer `instead: text`, to have the site text a code to its owner first.",
+          "title": "Can Text"
+        },
         "code_origins": {
           "anyOf": [
             {
@@ -163,6 +176,31 @@
           "title": "Tab Title",
           "type": "string"
         },
+        "text_offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With can_text: the site is one press away from texting a code. No code is asked for yet; `instead: text` has the button pressed."
+        },
+        "texted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: the site has just been told to text the code this asks for.",
+          "title": "Texted"
+        },
         "v": {
           "const": 1,
           "default": 1,
@@ -202,6 +240,30 @@
       ],
       "title": "Method",
       "type": "string"
+    },
+    "TextOffer": {
+      "additionalProperties": false,
+      "description": "What the page shows where it can text a code. The site's own words, unverified.",
+      "properties": {
+        "button": {
+          "description": "The button that has the text sent.",
+          "maxLength": 80,
+          "title": "Button",
+          "type": "string"
+        },
+        "says": {
+          "default": "",
+          "description": "What stands beside it: the masked number, what pressing it agrees to.",
+          "maxLength": 500,
+          "title": "Says",
+          "type": "string"
+        }
+      },
+      "required": [
+        "button"
+      ],
+      "title": "TextOffer",
+      "type": "object"
     },
     "WrappedKey": {
       "additionalProperties": false,

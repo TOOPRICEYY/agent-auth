@@ -27,6 +27,20 @@
           "title": "Device Id",
           "type": "string"
         },
+        "instead": {
+          "anyOf": [
+            {
+              "const": "text",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With a deny: have the site text a code instead. The phone is then asked for that one.",
+          "title": "Instead"
+        },
         "keys": {
           "description": "Item keys, sealed to browser.enc_public_key.",
           "items": {
