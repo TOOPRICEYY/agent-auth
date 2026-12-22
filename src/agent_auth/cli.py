@@ -194,6 +194,9 @@ def main(argv: list[str] | None = None) -> None:
     csub.add_parser("path", help="print the folder to choose under chrome://extensions, Load unpacked")
     cagent = csub.add_parser("agent", help="sites where you told the agent, from your phone, never to ask for a fill")
     cagent.add_argument("--allow", metavar="SITE", help="let the agent ask on this site again, e.g. https://example.com")
+    csub.add_parser("list", help="the linked Chromes heard from in the last week, by name")
+    cforget = csub.add_parser("forget", help="remove a Chrome you no longer use, so that the agent is not asked which one it means")
+    cforget.add_argument("name", help="its name, or the start of it, as `agent-auth chrome list` shows it")
     relay = sub.add_parser("relay", help="the relay on this computer: install it as a service, or check it")
     relay_sub = relay.add_subparsers(dest="relay_cmd", required=True)
     relay_install = relay_sub.add_parser("install", help="run the relay at login, with HTTPS through Tailscale")
@@ -221,13 +224,32 @@ def main(argv: list[str] | None = None) -> None:
         if args.chrome_cmd == "path":
             print(folder)
             return
-        if args.chrome_cmd == "agent":
+        if args.chrome_cmd in ("agent", "list", "forget"):
+            from agent_auth import separate
+
+            installed = separate.load()
+            if installed and not installed.is_service_process():
+                # These lists are the broker's, not files of yours.
+                command = installed.sudo(*(sys.argv[1:] if argv is None else argv))
+                print(f"This runs as {installed.service_user}: {' '.join(command)}", file=sys.stderr)
+                os.execvp("sudo", command)
             from agent_auth import ensure_home
             from agent_auth.approvals.agent_fill import AgentFills
             from agent_auth.audit.log import AuditLog
 
             home = ensure_home()
             desk = AgentFills(home / "agent-fill-blocked.json", AuditLog(home / "audit.jsonl"))
+            if args.chrome_cmd == "list":
+                names = [name for name, _ in desk.browsers()]
+                print("\n".join(names) if names else "No linked Chrome has been heard from in the last week.")
+                return
+            if args.chrome_cmd == "forget":
+                gone = desk.forget(args.name)
+                if gone is None:
+                    print(f"No one Chrome is called “{args.name}”. `agent-auth chrome list` shows them.")
+                    sys.exit(1)
+                print(f"Forgot “{gone}”. If it is still in use it comes back within a minute.")
+                return
             if args.allow:
                 site = args.allow.rstrip("/")
                 print(f"The agent may ask on {site} again." if desk.unblock(site) else f"{site} was not on the list.")

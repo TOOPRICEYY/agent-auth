@@ -309,6 +309,62 @@ async def test_a_chrome_that_is_closed_still_counts_as_one_that_may_be_meant(rig
     assert later.browsers() == [] and later._for(None) == ""
 
 
+async def test_a_second_chrome_showing_up_stops_a_request_that_named_none(wishes):
+    await wishes.next(0, "a", "Chrome Main")
+    for collected in (False, True):
+        asking = asyncio.create_task(wishes.ask(**WISH))
+        await asyncio.sleep(0)
+        if collected:
+            assert (await wishes.next(1, "a", "Chrome Main")).browser == "Chrome Main"
+        wish = wishes._wish
+        await wishes.next(0, "a", "Chrome Main")  # the same one again is no news
+        assert not wish.outcome.done()
+        assert await wishes.next(0, "b", "Agent Ab3d") is None
+        ended = await asking
+        assert ended["status"] == "needs_choice" and "Agent Ab3d" in ended["detail"] and "Chrome Main" in ended["detail"]
+        assert wish.gone.is_set()  # which takes it off the phone
+        assert wishes.forget("agent") == "Agent Ab3d"
+    # One that was named is in no doubt.
+    asking = asyncio.create_task(wishes.ask(**WISH, browser="Chrome Main"))
+    await asyncio.sleep(0)
+    wish = await wishes.next(1, "a", "Chrome Main")
+    await wishes.next(0, "b", "Agent Ab3d")
+    wishes.finish(wish.id, "filled", "Filled.")
+    assert (await asking)["status"] == "filled"
+
+
+async def test_a_chrome_with_a_new_key_leaves_no_second_name_and_an_old_one_can_be_forgotten(wishes, monkeypatch, capsys, tmp_path):
+    await wishes.next(0, "a", "Chrome Main")
+    await wishes.next(0, "a", "Chrome Ab3d")  # "Make a new key": the same native host says another name
+    assert wishes.browsers() == [("Chrome Ab3d", True)]
+    await wishes.next(0, "b", "Old Zz9z")
+    monkeypatch.setattr(agent_auth, "HOME", tmp_path)
+    monkeypatch.setattr(agent_auth, "ensure_home", lambda: tmp_path)
+    from agent_auth import cli
+
+    cli.main(["chrome", "list"])
+    assert capsys.readouterr().out.split("\n")[:2] == ["Chrome Ab3d", "Old Zz9z"]
+    cli.main(["chrome", "forget", "old"])
+    assert "Forgot “Old Zz9z”" in capsys.readouterr().out
+    assert wishes._for(None) == "Chrome Ab3d"  # the running broker sees it at once
+    with pytest.raises(SystemExit):
+        cli.main(["chrome", "forget", "old"])
+
+    # With the broker as its own user, the list is in that user's folder: handed over, not answered from the wrong one.
+    from agent_auth import separate
+
+    class Ran(Exception):
+        pass
+
+    def execvp(_program, command):
+        raise Ran(command)
+
+    monkeypatch.setattr(separate, "load", lambda: separate.SeparateUser("nobody-here", "/opt/agent-auth/bin/agent-auth", 1))
+    monkeypatch.setattr(cli.os, "execvp", execvp)
+    with pytest.raises(Ran, match="nobody-here.*'chrome', 'forget', 'old'"):
+        cli.main(["chrome", "forget", "old"])
+
+
 async def test_a_deny_reaches_the_agent_and_never_closes_the_site_until_reopened(rig, monkeypatch, capsys):
     rig.phone_says.update(verdict=Verdict.DENY, never=True)
     asking = rig.agent()
