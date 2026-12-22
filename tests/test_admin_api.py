@@ -398,8 +398,8 @@ def test_the_wait_after_no_answer_is_set_from_the_phone(two, tmp_path):
     assert broker.budget.refusal(site) is None  # the site that was waiting is let go too
     broker.budget.unanswered(site)
     assert broker.budget.refusal(site) is None
-    row = broker.audit.tail(1)[0]
-    assert (row["event"], row["before"], row["unanswered_wait_s"]) == ("prompts.changed", 600, 0)
+    row = [r for r in broker.audit.tail(20) if r["event"] == "prompts.changed"][-1]
+    assert (row["before"], row["unanswered_wait_s"], row["device_id"]) == (600, 0, owner.phone.device_id)
     # Kept across a restart, and not lost when another setting is written.
     assert run(owner, "policy.set_site", {"origin": site, "set": {"approval": "always"}})["ok"]
     assert load_broker(tmp_path).policy.unanswered_wait_s == 0
