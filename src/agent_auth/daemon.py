@@ -294,16 +294,7 @@ async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
     if existing and ((name in headed) == want_headed):
         return existing
     await _close(name)
-    launch = asyncio.ensure_future(_launch_isolated(_profile(name), headless=headless))
-    try:
-        ctx = await asyncio.shield(launch)
-    except asyncio.CancelledError:
-        # Called off while it was starting. Left alone it would run on with nobody
-        # knowing of it, and write its profile again after the caller removed it.
-        await asyncio.wait({launch})
-        if not launch.cancelled() and launch.exception() is None:
-            await launch.result().close()
-        raise
+    ctx = await _launch_isolated(_profile(name), headless=headless)
     live[name] = ctx
     # A browser that crashes, or is closed by the person, must not leave a dead
     # entry behind: every later call for this session would fail on it.
@@ -591,7 +582,7 @@ async def _startup():
     asyncio.get_running_loop().run_in_executor(None, start_if_linked, ensure_home())
     _start_admin_channel()
     global _prefetch
-    _prefetch = asyncio.create_task(_fetch_browser_ahead())
+    _prefetch = asyncio.create_task(_warm_browser())
     global _log_task
     _log_task = asyncio.create_task(_keep_log_short())
 
@@ -608,26 +599,32 @@ async def _keep_log_short() -> None:
         await asyncio.sleep(3600)
 
 
-async def _fetch_browser_ahead() -> None:
-    """Where the broker uses a Chromium of its own, download it now and not during the first login.
+async def _warm_browser() -> None:
+    """In separate-user mode: get the browser and start it once, now and not while someone waits for a login.
 
-    That is separate-user mode on most Macs (browsers.py). An agent gives a
-    login three minutes; a first download can take all of them.
+    The first start after an install is the slow one. Playwright's Chromium
+    may still have to be downloaded, and macOS checks a program it has not run
+    before. On a real Mac a first sign-in took 49 seconds longer than its
+    three seconds of typing.
     """
-    from agent_auth import browsers, separate
+    from agent_auth import separate
 
     installed = separate.load()
     if not ISOLATED or installed is None or not installed.is_service_process():
         return
-    chosen = os.environ.get("AGENT_AUTH_CHANNEL", "").strip()
-    if chosen not in ("", "chromium", "bundled"):
-        return
-    if not chosen and any(browsers.unsafe_for_service(ch) is None for ch in ("chrome", "msedge")):
-        return
+    profile = ensure_home() / ".warm-up"
+    started = time.monotonic()
     try:
-        await _have_chromium()
+        ctx = await _launch_isolated(profile, headless=True)
+        try:
+            await (ctx.pages[0] if ctx.pages else await ctx.new_page()).goto("about:blank")
+        finally:
+            await ctx.close()
+        log.warning("browser ready, %.1f s after the daemon started", time.monotonic() - started)
     except Exception as e:  # offline, say: the first login tries again
-        log.warning("could not download the browser ahead of time: %s", type(e).__name__)
+        log.warning("could not start the browser ahead of time: %s", getattr(e, "detail", None) or type(e).__name__)
+    finally:
+        await asyncio.to_thread(shutil.rmtree, profile, ignore_errors=True)
 
 
 _admin_task: asyncio.Task | None = None
@@ -1449,10 +1446,8 @@ async def _browser_session(body: SessionIn):
 
     from pydantic import ValidationError
 
-    from agent_auth.approvals import handover
     from agent_auth.approvals.agent_fill import AgentFillRefused
-    from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
-    from agent_auth.approvals.models import AgentInfo, FillBrowser
+    from agent_auth.approvals.models import FillBrowser
 
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser or not site.agent_session:
@@ -1475,6 +1470,37 @@ async def _browser_session(body: SessionIn):
     methods = _session_methods(site, account) if account else []
     if not methods:
         return ended("refused", f"nothing agent-auth can sign in with is stored for {origin} [{wish.account}]")
+    # Sign in inside a profile made for this and thrown away after, so the
+    # session ends up in one place: the Chrome it was approved for. The browser
+    # starts while the phone is being answered; it opens no page until the
+    # answer is yes.
+    name = "handover-" + _secrets.token_hex(6)
+    starting = asyncio.create_task(_ctx_for(name, headless=True))
+    try:
+        return await _hand_over(body, broker, wish, origin, account, methods, browser, name, starting, ended)
+    finally:
+        # Not awaited here: after a Deny nobody should wait for a browser to start.
+        task = asyncio.create_task(_throw_away(name, starting))
+        _tidying.add(task)
+        task.add_done_callback(_tidying.discard)
+
+
+_tidying: set[asyncio.Task] = set()
+
+
+async def _throw_away(name: str, starting: asyncio.Task) -> None:
+    await asyncio.wait([starting])
+    if not starting.cancelled():
+        starting.exception()  # reported already, if anyone was still waiting for it
+    await _close(name)
+    await asyncio.to_thread(shutil.rmtree, _profile(name), ignore_errors=True)
+
+
+async def _hand_over(body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, starting, ended) -> dict:
+    from agent_auth.approvals import handover
+    from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
+    from agent_auth.approvals.models import AgentInfo
+
     try:
         pending, decision, grant = await broker.handovers.approve(
             origin=origin,
@@ -1498,11 +1524,8 @@ async def _browser_session(body: SessionIn):
         grant.keys.clear()
         return {"status": "unavailable", "detail": "the browser that asked has closed"}
 
-    # Approved. Sign in inside a profile made for this and thrown away after,
-    # so the session ends up in one place: the Chrome it was approved for.
-    name = "handover-" + _secrets.token_hex(6)
     try:
-        ctx = await _ctx_for(name, headless=True)
+        ctx = await asyncio.shield(starting)
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         await _goto(page, _sign_in_page(origin, wish.url))
         outcome = await broker.orchestrator.login(
@@ -1544,8 +1567,6 @@ async def _browser_session(body: SessionIn):
         return ended("failed", f"the sign-in in agent-auth's own browser did not complete: {type(e).__name__}")
     finally:
         grant.keys.clear()
-        await _close(name)
-        shutil.rmtree(_profile(name), ignore_errors=True)
     broker.audit.append("handover.sealed", request_id=grant.request_id, origin=origin, cookies=len(cookies))
     # The agent hears the end from the extension, once the session is in Chrome.
     return {
