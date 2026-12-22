@@ -27,6 +27,7 @@ from agent_auth.vault.base import Account, PasswordLogin, Secret
 from agent_auth.vault.memory import MemoryVault
 from conftest import chromium_path
 from fakesite import PASSWORD, SEED, USERNAME, Site
+from realsites import RealSite
 from test_approvals import FakeChannel
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(chromium_path() is None, reason="no Chromium available")]
@@ -88,6 +89,21 @@ async def test_only_a_captcha_in_sight_needs_a_person(page, extra, expected):
     await page.route("**/*", lambda r: r.fulfill(body="<!doctype html>" + (ZOOM + extra if "recaptcha" not in r.request.url else ""), content_type="text/html"))
     await page.goto("https://zoom.example/signin")
     assert await detect(page) is expected
+
+
+@pytest.mark.parametrize("kind", ["tel", "number", "hidden", "waking", "keys", "paste", "ebay"])
+async def test_a_code_goes_into_one_box_per_digit(page, devices, audit, phone, kind):
+    site = RealSite()
+    try:
+        _, _, orchestrator, _ = rig(site, devices, audit, lambda r: phone.decide(r))
+        await page.goto(f"{site.origin}/digits/{kind}")
+        assert await detect(page) is Challenge.TOTP
+        account = Account(origin=site.origin, label="work", has_password=True, has_totp=True)
+        outcome = await orchestrator.login(session="demo", page=page, account=account, agent=AGENT)
+        assert outcome.status == "signed_in", outcome
+        assert len(site.attempts()) == 1, site.posts
+    finally:
+        site.close()
 
 
 async def test_password_then_totp_with_one_approval(site, page, devices, audit, phone):

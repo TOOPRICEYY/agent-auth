@@ -34,6 +34,56 @@ SIX_BOXES = """<h2>Two-step verification</h2><p>Enter the 6-digit code from your
     for i in range(1, 7)
 ) + "</div>"
 
+# The ways sites draw one box per digit. None says what it is for except in the text around it.
+_BOX = {
+    "tel": '<input type="tel" class="pin" id="pin-{i}" maxlength="1">',
+    "number": '<input type="number" class="pin" style="width:80px;height:80px">',  # no maxlength: the script cuts it
+    "hidden": '<input type="password" class="pin" maxlength="1">',
+    "waking": '<input type="text" class="pin" maxlength="1"{off}>',  # each wakes up once the one before it is filled
+    "keys": '<input type="tel" class="pin" maxlength="1" name="d{i}">',  # listens to keys, as older pages do
+    "paste": '<input type="tel" class="pin"{first}>',  # the first takes a pasted code
+}
+_ROW_SCRIPT = """<script>
+const pins = [...document.querySelectorAll(".pin")], ok = document.getElementById("ok"), whole = document.querySelector("[name=code]");
+const kind = "%s";
+pins.forEach((b, i) => b.addEventListener(kind === "keys" ? "keyup" : "input", (e) => {
+  if (kind === "number" && e.data == null) { b.value = ""; return; }
+  if (pins[i + 1]) { pins[i + 1].disabled = false; pins[i + 1].focus(); }
+  whole.value = pins.map((p) => p.value).join("");
+  ok.disabled = whole.value.length !== 6;
+}));
+</script>"""
+
+
+# As accounts.ebay.com asks (seen in a real sign-in, by its accessible names): no form and no button that sends it.
+EBAY = """<title>Account Access - Hub Page</title><div id="app"><h1>Enter security code</h1><p>Use the code from your authenticator app.</p>
+<p>Enter single digit in each field. Focus will be automatically shifted to the next field.</p><div>""" + "".join(
+    f'<span><input type="text" aria-label="Security code digit {i}." style="width:72px;height:72px"></span>' for i in range(1, 7)
+) + """</div><button>Other instant verification options</button><button>I need help</button></div>""" + COMMON + """<script>
+const boxes = [...document.querySelectorAll("input")];
+boxes[0].focus();
+boxes.forEach((b, i) => b.addEventListener("input", async () => {
+  b.value = b.value.slice(-1);
+  if (b.value && boxes[i + 1]) boxes[i + 1].focus();
+  const code = boxes.map((x) => x.value).join("");
+  if (code.length === 6) { const r = await api("/api/code", { code }); if (r.ok) home(); else document.title = "bad code"; }
+}));</script>"""
+
+
+def digits(kind: str) -> str:
+    if kind == "ebay":
+        return EBAY
+    row = "".join(
+        _BOX[kind].format(i=i, off=" disabled" if i else "", first=' maxlength="1"' if i else ' maxlength="6" autocomplete="one-time-code"')
+        for i in range(6)
+    )
+    return (
+        '<h1>Verify it is you</h1><p>Enter the code from your authenticator app.</p>'
+        f'<form method="post" action="/r/code"><div>{row}</div><input type="hidden" name="code"><button id="ok" disabled>Continue</button></form>'
+        + _ROW_SCRIPT % kind
+    )
+
+
 # A single-page app: no <form>, the page keeps its own copy of what was typed (as React does), the
 # button wakes up a moment after both are there, and the code goes off by itself on the sixth digit.
 SPA = COMMON + """<header><button>Menu</button> <input type="search" placeholder="Search"></header><div id="app"></div><script>
@@ -189,6 +239,8 @@ class RealSite:
                     "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/outside": OUTSIDE, "/together": TOGETHER, "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
                     "/r/name": R_NAME, "/r/code": CODE_FORM,
                 }
+                if path.startswith("/digits/") and not self._signed_in():
+                    return self._page(digits(path.rsplit("/", 1)[1]))
                 if path in ("/framed/form", "/token", "/conditional", "/blank"):
                     return self._page({"/framed/form": FRAMED_FORM, "/token": TOKEN, "/conditional": CONDITIONAL, "/blank": ""}[path])
                 if path == "/r/invoices" and not self._signed_in():

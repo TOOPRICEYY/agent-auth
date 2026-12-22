@@ -20,7 +20,7 @@ cannot read.
 from __future__ import annotations
 
 from agent_auth.approvals.models import Method
-from agent_auth.auth import detect, settle
+from agent_auth.auth import code_box
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 
 
@@ -39,7 +39,5 @@ class OtpMethod:
             return StepResult(StepStatus.FAILED, "relayed code has an unexpected shape")
         ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
 
-        box = ctx.page.locator(detect.ONE_TIME_CODE).first
-        await box.fill(code)
-        await settle.submit(ctx.page, box, detect.ONE_TIME_CODE)
+        await code_box.enter(ctx.page, code)
         return StepResult(StepStatus.ADVANCED, "entered relayed one-time code")

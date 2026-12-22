@@ -177,17 +177,37 @@ export function onPage(origin, step, what = {}, how = {}) {
     return el ? { el, place: around(el), sure: false } : null;
   })();
 
-  /** Where a one-time code goes: one field, or a row of one-character boxes. */
+  /**
+   * A row of boxes for one digit each, or null. (auth/detect.py has the same for the broker's own browser.)
+   *
+   * Boxes that say they take one character are one. Boxes that do not say it are when they are small,
+   * all of one size and on one line. The first may be longer, so that a phone's keyboard can paste the whole
+   * code into it, and the later ones may be switched off until it is their turn.
+   */
+  const digitBoxes = (length) => {
+    const boxes = everything.filter(
+      (el) => el instanceof HTMLInputElement && !el.readOnly && el.getAttribute("aria-hidden") !== "true" && (numeric(el) || el.type === "password") && shown(el),
+    );
+    const small = (el) => el.maxLength < 0 && el.getBoundingClientRect().width <= 110;
+    const alike = (a, b) => {
+      const p = a.getBoundingClientRect(), q = b.getBoundingClientRect();
+      return Math.abs(p.width - q.width) <= 2 && Math.abs(p.top - q.top) <= 2;
+    };
+    const next = (a, b) => b && (b.maxLength === 1 || (small(b) && alike(a, b)));
+    for (let i = 0; i < boxes.length; i += 1) {
+      const first = boxes[i];
+      if (first.disabled || !(first.maxLength === 1 || small(first) || oneTime(first))) continue;
+      let n = 1;
+      while (next(boxes[i + n - 1], boxes[i + n])) n += 1;
+      if (n >= 4 && n <= 10 && (length === undefined || n === length)) return boxes.slice(i, i + n);
+    }
+    return null;
+  };
+  /** Where a one-time code goes: one field, or a row of one-digit boxes. */
   const codeAt = (length) => {
     const namely = (el) => (ID.test(hint(el)) && !codeLike(el)) || OTHER.test(hint(el));
-    // The first box of a row may be longer, so that a phone's keyboard can paste the whole code into it.
-    const boxes = inputs.filter((el) => numeric(el) || el.type === "password");
-    for (let i = 0; i < boxes.length; i += 1) {
-      const tiny = (el) => el && (el.maxLength === 1 || (el.maxLength < 0 && el.getBoundingClientRect().width <= 64));
-      let n = 1;
-      while (tiny(boxes[i + n])) n += 1;
-      if (n >= 4 && n <= 10 && (tiny(boxes[i]) || oneTime(boxes[i])) && (length === undefined || n === length)) return boxes.slice(i, i + n);
-    }
+    const row = digitBoxes(length);
+    if (row) return row;
     // A field that says it wants a one-time code. Failing that, and only on a
     // page with no password field (so not the sign-in form itself): the box
     // the cursor is in, or the page's only box. Never one that reads as a
@@ -206,7 +226,7 @@ export function onPage(origin, step, what = {}, how = {}) {
   };
   /** Does this really ask for a code, by its own label or else by what the page says around it? */
   const asksForCode = (at) =>
-    at.length > 1 ||
+    (at.length > 1 && at.slice(1).every((el) => el.maxLength === 1)) ||
     codeLike(at[0]) ||
     /authenticator|verification code|security code|two.?(factor|step)|2.?step|2fa|one.?time (code|pass)|\d.?digit code|enter (the|your) code/i.test(document.body?.innerText ?? "");
 
@@ -240,6 +260,16 @@ export function onPage(origin, step, what = {}, how = {}) {
     el.focus();
     setter.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  };
+  /** One digit into its box, with all a key press would cause: some pages wait for the key, some read what was typed from the event. */
+  const press = (el, digit) => {
+    const key = (type) => el.dispatchEvent(new KeyboardEvent(type, { key: digit, code: `Digit${digit}`, bubbles: true, composed: true, cancelable: true }));
+    el.focus();
+    key("keydown");
+    setter.call(el, digit);
+    el.dispatchEvent(new InputEvent("input", { data: digit, inputType: "insertText", bubbles: true, composed: true }));
+    key("keyup");
     el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
   };
   const filled = [];
@@ -279,7 +309,7 @@ export function onPage(origin, step, what = {}, how = {}) {
         at[0].form?.addEventListener("submit", leaving, { once: true });
         globalThis.navigation?.addEventListener("navigate", leaving, { once: true });
       }
-      if (at.length > 1 && at.length === what.code.length) at.forEach((el, i) => put(el, what.code[i]));
+      if (at.length > 1 && at.length === what.code.length) at.forEach((el, i) => press(el, what.code[i]));
       else put(at[0], what.code);
       filled.push("code");
       send ??= { field: at.at(-1), place: around(at.at(-1)), code: true, auto: at.length > 1 || (oneTime(at[0]) && at[0].maxLength === what.code.length) };

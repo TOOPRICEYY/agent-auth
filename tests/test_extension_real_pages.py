@@ -89,6 +89,17 @@ def test_a_code_alone_is_filled_beside_a_password_already_typed(rig):
     assert rig.site.attempts() == ["/together"]
 
 
+DIGITS = ["tel", "number", "hidden", "waking", "keys", "paste", "ebay"]
+
+
+@pytest.mark.parametrize("kind", DIGITS)
+def test_a_code_goes_into_one_box_per_digit(rig, kind):
+    answer = ask(rig, f"/digits/{kind}", fill="code")
+    assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
+    assert len(rig.site.attempts()) == 1, rig.site.posts
+
+
 def test_a_single_page_app_with_no_form_and_six_code_boxes(rig):
     answer = ask(rig, "/spa")
     assert answer["status"] == "filled", answer

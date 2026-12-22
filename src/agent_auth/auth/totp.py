@@ -18,7 +18,7 @@ import struct
 import time
 
 from agent_auth.approvals.models import Method
-from agent_auth.auth import detect, settle
+from agent_auth.auth import code_box, detect, settle
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 from agent_auth.vault.base import TotpSeed
 
@@ -84,19 +84,8 @@ class TotpMethod:
                 ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
                 step = int(time.time() // seed.period)
 
-        box = ctx.page.locator(detect.ONE_TIME_CODE).first
-        split = await box.get_attribute("maxlength") == "1"
-        sent_already = False
-        if split:
-            # One box per digit: type, and the page moves the cursor along. Such rows nearly always send
-            # themselves on the last digit, and pressing the button too would send the code twice.
-            typed = settle.mark(ctx.page)
-            await box.press_sequentially(totp(seed))
-            sent_already = await settle.reaction(ctx.page, detect.ONE_TIME_CODE, typed)
-        else:
-            await box.fill(totp(seed))
+        # Noted first: a page that moves on in the middle of the typing must not get the same code again.
         ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
         ctx.sent["totp"] = step
-        if not sent_already:
-            await settle.submit(ctx.page, box, detect.ONE_TIME_CODE)
+        await code_box.enter(ctx.page, totp(seed))
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")
