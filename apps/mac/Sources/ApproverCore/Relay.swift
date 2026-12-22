@@ -11,6 +11,11 @@ public struct RelayClient: Sendable {
         public init(status: Int) { self.status = status }
     }
 
+    /// An answer went out and the relay's word that it took it never came back.
+    public struct Unconfirmed: Error, Equatable {
+        public init() {}
+    }
+
     public struct Pending: Sendable {
         public let id: String
         public let envelope: JSON
@@ -88,17 +93,28 @@ public struct RelayClient: Sendable {
         guard requestID.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else {
             throw Failure(status: 0)
         }
-        // Sent again after a network hiccup: this is one signed answer, and the
-        // computer takes the first copy it can use and ignores the rest.
+        try await Self.deliver {
+            _ = try await call("POST", "requests/\(requestID)/decision", body: .object(["envelope": signed]))
+        }
+    }
+
+    /// Sends one signed answer, again after a network hiccup: the computer
+    /// takes the first copy it can use and ignores the rest.
+    ///
+    /// Throws `Unconfirmed` when any copy may have arrived without the relay's
+    /// word for it, and otherwise the last failure, which means none did.
+    static func deliver(pause: UInt64 = 500_000_000, _ send: () async throws -> Void) async throws {
+        var mayHaveArrived = false
         for attempt in 0..<3 {
             do {
-                _ = try await call("POST", "requests/\(requestID)/decision", body: .object(["envelope": signed]))
-                return
-            } catch where attempt < 2 && Self.isPassing(error) {
-                try await Task.sleep(nanoseconds: 500_000_000)
-            } catch let failure as Failure where failure.status == 404 && attempt > 0 {
-                // An earlier copy whose reply was lost got there, was used, and the request is closed.
-                return
+                return try await send()
+            } catch {
+                // A 404 after a lost reply settles nothing: the relay says the
+                // same for a request that was used, one that ran out and one
+                // that was answered elsewhere.
+                mayHaveArrived = mayHaveArrived || Self.mayHaveArrived(error)
+                guard attempt < 2, Self.isPassing(error) else { throw mayHaveArrived ? Unconfirmed() : error }
+                try? await Task.sleep(nanoseconds: pause)
             }
         }
     }
@@ -152,6 +168,16 @@ public struct RelayClient: Sendable {
     }
 
     /// Trouble that is likely to be over in a moment: the connection, or the relay itself.
+    /// Whether a message that failed this way can have reached the relay all the same.
+    static func mayHaveArrived(_ error: Error) -> Bool {
+        if let failure = error as? Failure { return failure.status >= 500 }
+        guard let failure = error as? URLError else { return false }
+        return ![
+            .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet, .secureConnectionFailed,
+            .appTransportSecurityRequiresSecureConnection,
+        ].contains(failure.code)
+    }
+
     static func isPassing(_ error: Error) -> Bool {
         if let failure = error as? Failure { return failure.status >= 500 }
         guard let failure = error as? URLError else { return false }
