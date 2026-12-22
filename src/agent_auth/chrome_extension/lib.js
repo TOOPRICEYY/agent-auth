@@ -143,7 +143,7 @@ export class AnswerError extends Error {}
 const sameSet = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
 
 /**
- * Verify what came back and open it. Returns { login?, totp?, otp? }.
+ * Verify what came back and open it. Returns { login?, totp?, otp?, codeOrigins? }.
  *
  * `asked` is what this extension put in its question: origin (from Chrome's
  * own record of the tab, not from the page), account, methods, nonce, code.
@@ -182,7 +182,10 @@ export async function openAnswer(answer, asked, keys, nowS) {
   // choosing to this extension's public key.
   if (!macOk) throw new AnswerError("the answer was not written by your phone");
 
+  // Where a code from this approval may go besides the approved site: addresses the owner linked, named in
+  // the request the phone signed for.
   const out = {};
+  if (Array.isArray(request.code_origins)) out.codeOrigins = request.code_origins.filter((o) => typeof o === "string");
   const released = new Map((decision.keys ?? []).map((k) => [k.item, k]));
   for (const item of answer.items ?? []) {
     const box = released.get(item.item);
@@ -196,7 +199,7 @@ export async function openAnswer(answer, asked, keys, nowS) {
       const plain = await subtle.decrypt(
         // Bound to the site, account and item, so a stored item cannot be
         // passed off as belonging to another account.
-        { name: "AES-GCM", iv: ct.slice(0, 12), additionalData: itemInfo(request.origin, request.account, item.item) },
+        { name: "AES-GCM", iv: ct.slice(0, 12), additionalData: itemInfo(request.login_origin ?? request.origin, request.account, item.item) },
         itemKey,
         ct.slice(12),
       );
@@ -250,7 +253,9 @@ function base32Decode(text) {
   return Uint8Array.from(out);
 }
 
-const LAST_MOMENT_MS = 2_000;
+// A page with a box per digit is given 4 s to send the code on by itself before its button is pressed
+// (AUTO_MS in page.js), and the code must still be good then.
+const LAST_MOMENT_MS = 7_000;
 
 /**
  * How long to wait before typing an authenticator code: 0, or until the next

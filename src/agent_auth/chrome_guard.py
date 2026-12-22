@@ -110,7 +110,8 @@ SIGN_IN = types.Tool(
         "again at once with the same arguments.\n\n"
         "fill: 'session' (try this first: agent-auth signs in elsewhere and hands over the session), 'password' "
         "(fills and sends the form; use it when session answers not_accepted or failed), 'login' (the same, and the "
-        "authenticator code if the site asks for one), 'code' (authenticator code), 'phone_code' (a code the user "
+        "authenticator code if the site asks for one). If the page asks for a code right after the password, the user's "
+        "phone is asked for it within the same call: do not ask for it yourself or look for it in their messages. 'code' (authenticator code), 'phone_code' (a code the user "
         "types on their phone), 'passkey'. account: only when several are stored for the site.\n\n"
         "If the answer is denied, off, refused, not_allowed or not_accepted, do not retry the same way: tell the user."
     ),
@@ -133,13 +134,19 @@ RESUME = types.Tool(
 
 # Runs in the page. Is this still the document that was here during the fill,
 # and does any password box in it (or in its frames on the same site) hold
-# something? Answers yes or no, never what.
+# something? And does a text box, or a row of one-character boxes, hold what
+# may be a code? Answers yes or no, never what.
 _PROBE = """() => {
   const holds = (root) => [...root.querySelectorAll("*")].some((el) =>
     (el.localName === "input" && el.type === "password" && el.value !== "") ||
     (el.shadowRoot && holds(el.shadowRoot)) ||
     (el.localName === "iframe" && el.contentDocument && holds(el.contentDocument)));
-  return { marked: window[Symbol.for("agent-auth.guard")] === true, holds: holds(document), href: location.href };
+  const boxes = (root) => [...root.querySelectorAll("*")].flatMap((el) =>
+    el.localName === "input" && !["hidden", "submit", "button", "checkbox", "radio"].includes(el.type) ? [el.value.trim()]
+      : el.shadowRoot ? boxes(el.shadowRoot) : el.localName === "iframe" && el.contentDocument ? boxes(el.contentDocument) : []);
+  const typed = boxes(document);
+  const code = typed.some((v) => /^(?=.*\\d)[A-Za-z0-9 -]{4,12}$/.test(v)) || typed.filter((v) => v.length === 1).length >= 4;
+  return { code, marked: window[Symbol.for("agent-auth.guard")] === true, holds: holds(document), href: location.href };
 }"""
 _MARK = """() => { window[Symbol.for("agent-auth.guard")] = true; return true; }"""
 
@@ -302,7 +309,9 @@ class Guard:
                     said + " The browser stays paused until then: call sign_in_here again with fill=code or "
                     "fill=phone_code, or resume_browser to give up."
                 )
-            if await self._reopen(origin, tabs):
+            # The code may have gone into a page that came after the one marked above.
+            code_too = kind != "password" or unsure or "code" in said
+            if await self._reopen(origin, tabs, code_too):
                 said += " The page was loaded afresh afterwards, so take a new snapshot."
         self._shut = ""
         return _text(said)
@@ -342,14 +351,17 @@ class Guard:
                 return True
         return False
 
-    async def _reopen(self, origin: str, tabs: set[int]) -> bool:
-        """Clear every tab the fill could have touched, then open the gate. True if a page was loaded afresh."""
+    async def _reopen(self, origin: str, tabs: set[int], code_too: bool = True) -> bool:
+        """Clear every tab the fill could have touched, then open the gate. True if a page was loaded afresh.
+
+        `code_too`: a code may have been filled, so a page that shows what could be one is loaded afresh as well.
+        """
         fresh = False
         for page in await self._pages():
             if page["id"] not in tabs and origin_of(page["url"]) != origin:
                 continue
             seen = await self._probe(page["id"])
-            if seen is not None and not seen["marked"] and not seen["holds"]:
+            if seen is not None and not seen["marked"] and not seen["holds"] and not (code_too and seen["code"]):
                 continue  # the site has moved on to another document, and nothing typed is in it
             fresh = True
             await self._renew(page["id"], seen["href"] if seen else "")
@@ -405,7 +417,7 @@ class Guard:
         for wait in (0.5, 0):
             try:
                 seen = await self._run(page, _PROBE)
-                if isinstance(seen, dict) and {"marked", "holds", "href"} <= set(seen):
+                if isinstance(seen, dict) and {"marked", "holds", "code", "href"} <= set(seen):
                     return seen
             except GuardError:
                 pass

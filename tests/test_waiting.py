@@ -64,6 +64,8 @@ def test_nobody_gives_up_before_the_longest_wait_the_owner_can_set():
     from agent_auth import daemon
     from agent_auth.approvals.agent_fill import WISH_ROOM_S
 
+    # A fill may ask four times: for the login, for a code, whether to have one texted, and for that one.
+    assert waiting.LONGEST_S > 4 * (MAX_ANSWER_WITHIN_S + WISH_ROOM_S)
     assert waiting.LONGEST_S > MAX_ANSWER_WITHIN_S + max(WISH_ROOM_S, daemon.SESSION_ROOM_S, daemon.PASSKEY_ROOM_S)
     assert waiting.HOLD_S < 60 and waiting.hold_for("claude-code") < 30 * 60
 

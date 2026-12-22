@@ -161,6 +161,7 @@ That keeps out other OS users. It does not keep out programs running as you.
 | `relay.json` | Relay URL, mailbox id, broker token | Yes: lets the holder post requests to your phone |
 | `daemon.token` | Bearer token for the local daemon API | Yes: lets the holder drive your sessions |
 | `browser.token` | Bearer token for the calls the Chrome extension makes (collecting an approved fill or session). The agent's token does not open them | Yes |
+| `links.json` | Addresses you linked on your phone, where a login of another address may be used too | Integrity matters: adding a row widens where a login may go |
 | `prompts.json` | When the approvers were last asked, for the limit on how often the phone can ring | No |
 | `profiles/<name>/` | Each session's browser profile, cookies included | Yes: signed-in sessions |
 | `meta.json` | Session names, last URL, timestamps | Low |

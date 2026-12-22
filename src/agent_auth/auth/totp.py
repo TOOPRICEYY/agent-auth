@@ -18,7 +18,7 @@ import struct
 import time
 
 from agent_auth.approvals.models import Method
-from agent_auth.auth import detect, settle
+from agent_auth.auth import code_box, detect, settle
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 from agent_auth.vault.base import TotpSeed
 
@@ -56,7 +56,7 @@ class TotpMethod:
         seed = ctx.secrets.totp
         if seed is None:
             return StepResult(StepStatus.NEEDS_HUMAN, "no TOTP seed stored for this account")
-        ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+        ctx.check_code()
 
         # A code typed in the last couple of seconds of its window can expire in
         # transit. Waiting for the next window is cheaper than a failed attempt.
@@ -64,7 +64,7 @@ class TotpMethod:
             await asyncio.sleep(left + 0.2)
             # The page had a moment to navigate. Check again where we are
             # before a fresh code is computed and typed.
-            ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+            ctx.check_code()
 
         # A code the site already turned down is never sent again, and there is
         # one second try at most, with the next code: a clock a little off, or a
@@ -81,22 +81,11 @@ class TotpMethod:
             if step == ctx.sent["totp"]:
                 if await settle.gone(ctx.page, detect.ONE_TIME_CODE, seconds_left(seed) + 0.5):
                     return StepResult(StepStatus.ADVANCED, "waited for the site")  # it was only slow
-                ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+                ctx.check_code()
                 step = int(time.time() // seed.period)
 
-        box = ctx.page.locator(detect.ONE_TIME_CODE).first
-        split = await box.get_attribute("maxlength") == "1"
-        sent_already = False
-        if split:
-            # One box per digit: type, and the page moves the cursor along. Such rows nearly always send
-            # themselves on the last digit, and pressing the button too would send the code twice.
-            typed = settle.mark(ctx.page)
-            await box.press_sequentially(totp(seed))
-            sent_already = await settle.reaction(ctx.page, detect.ONE_TIME_CODE, typed)
-        else:
-            await box.fill(totp(seed))
+        # Noted first: a page that moves on in the middle of the typing must not get the same code again.
         ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
         ctx.sent["totp"] = step
-        if not sent_already:
-            await settle.submit(ctx.page, box, detect.ONE_TIME_CODE)
+        await code_box.enter(ctx.page, totp(seed))
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")

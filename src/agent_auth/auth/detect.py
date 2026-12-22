@@ -19,7 +19,7 @@ from typing import Any
 from agent_auth.auth import settle
 from agent_auth.auth.base import Challenge
 
-PASSWORD = 'input[type="password"]:visible'
+PASSWORD = 'input[type="password"]:not([data-agent-auth-digit]):visible'
 USERNAME = (
     'input[autocomplete~="username"]:visible, input[type="email"]:visible, '
     'input[name="username" i]:visible, input[name="login" i]:visible, input[name="email" i]:visible, '
@@ -32,6 +32,7 @@ USERNAME = (
     + ', input[placeholder*="username" i]:visible, input[aria-label*="username" i]:visible'
 )
 ONE_TIME_CODE = (
+    '[data-agent-auth-digit]:visible, '
     'input[autocomplete~="one-time-code"]:visible, input[name*="otp" i]:visible, '
     'input[name*="totp" i]:visible, input[name*="verification" i]:visible, input[inputmode="numeric"]:visible, '
     'input[name*="2fa" i]:visible, input[name*="mfa" i]:visible, input[id*="otp" i]:visible, '
@@ -39,6 +40,30 @@ ONE_TIME_CODE = (
     'input[aria-label*="authentication code" i]:visible, input[placeholder*="verification code" i]:visible, '
     'input[placeholder*="6-digit" i]:visible, input[placeholder*="authentication code" i]:visible'
 )
+# Marks a row of boxes that take one digit of a code each, and says how many there are. Many such rows say
+# nothing about what they are for. Boxes that do not say they take one character count when they are small, all
+# of one size and on one line. The first may be longer, so that a whole code can be pasted into it, and the later
+# ones may be switched off until it is their turn. (chrome_extension/page.js has the same for the person's Chrome.)
+MARK_DIGITS = r"""() => {
+  const below = (root, out = []) => { for (const el of root.children ?? []) { out.push(el); if (el.shadowRoot) below(el.shadowRoot, out); below(el, out); } return out; };
+  const all = below(document);
+  const boxes = all.filter((el) => { if (!el.matches("input") || el.readOnly || el.getAttribute("aria-hidden") === "true") return false;
+    const b = el.getBoundingClientRect(), s = getComputedStyle(el);
+    return ["text", "tel", "number", "password", "email"].includes(el.type) && b.width > 0 && b.height > 0 && b.right + scrollX > 0 && b.bottom + scrollY > 0 && s.visibility !== "hidden"; });
+  const small = (el) => el.maxLength < 0 && el.getBoundingClientRect().width <= 110;
+  const alike = (a, b) => { const p = a.getBoundingClientRect(), q = b.getBoundingClientRect(); return Math.abs(p.width - q.width) <= 2 && Math.abs(p.top - q.top) <= 2; };
+  const next = (a, b) => b && (b.maxLength === 1 || (small(b) && alike(a, b)));
+  let row = [];
+  for (let i = 0; i < boxes.length && !row.length; i += 1) {
+    if (boxes[i].disabled || !(boxes[i].maxLength === 1 || small(boxes[i]) || /one-time-code/.test(boxes[i].autocomplete))) continue;
+    let n = 1;
+    while (next(boxes[i + n - 1], boxes[i + n])) n += 1;
+    if (n >= 4 && n <= 10) row = boxes.slice(i, i + n);
+  }
+  all.forEach((el) => el.removeAttribute("data-agent-auth-digit"));
+  row.forEach((el) => el.setAttribute("data-agent-auth-digit", ""));
+  return row.length;
+}"""
 # Run on a password box: marks the name box that goes with it and says whether there is one. Position
 # decides more than names do: many sites call it something no list has. The page may hold other boxes that
 # look just like one (a newsletter's e-mail box), so only the password's own form counts, or, with no
@@ -97,6 +122,10 @@ async def detect(page: Any) -> Challenge:
     try:
         if await page.evaluate(CAPTCHA_ASKS):
             return Challenge.CAPTCHA
+    except Exception:  # mid-navigation
+        pass
+    try:
+        await page.evaluate(MARK_DIGITS)
     except Exception:  # mid-navigation
         pass
     if await _visible(page, PASSWORD):

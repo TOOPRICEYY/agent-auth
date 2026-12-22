@@ -121,7 +121,7 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
 
 @mcp.tool()
 async def fill_in_my_browser(
-    ctx: Context, url: str, fill: str = "password", account: str | None = None, reason: str = "", browser: str | None = None
+    ctx: Context, url: str, fill: str = "login", account: str | None = None, reason: str = "", browser: str | None = None
 ) -> str:
     """Ask for a login to be filled into the user's own Chrome, in a tab on that site.
 
@@ -136,15 +136,24 @@ async def fill_in_my_browser(
     `url` is the page's address; only its site (scheme, host, port) is used.
     You do not choose a tab: a tab on that site is filled (the one in front
     if it is, else the one used last); it need not be in front.
-    `fill` is "password" (username and password, sent on at once; a sign-in
-    that asks for the name first gets both, step by step, from one approval),
-    "login" (the same, and the authenticator code too if one is stored and
-    the site asks for it straight after: one approval for the whole sign-in),
+    `fill` is "login" (the whole sign-in: username and password, sent on at
+    once, step by step where the name is asked for first, and the
+    authenticator code if one is stored), "password" (the same without the
+    stored code, which then needs an approval of its own),
     "code" (authenticator code), "phone_code" (a code the user types on
     their phone) or "passkey" (the agent's own passkey for the site: the
     extension presses the page's passkey button and answers the page's
-    passkey question; no secret enters the page). Ask for the code only once
-    the page asks for it.
+    passkey question; no secret enters the page). If the page asks for
+    a code right after the password, that is handled within this call: the
+    user's phone asks them for it (a texted code is typed there) and you wait,
+    up to several minutes. Ask for a code yourself only where a page asks for
+    one later. Never look for a code in the user's messages or mail, and never
+    press a page's "text me a code" yourself without asking the user, unless
+    the answer is text_me: then they chose it on their phone and it could not be
+    pressed for you. If a site asks afterwards whether to trust or remember this
+    browser, do not agree on the user's behalf: decline or skip it.
+    A login stored for another address of the same site can be used too: the
+    user's phone asks them to link the two addresses the first time.
     `account` is needed only when several are stored for the site.
     `browser` is the name of the Chrome you are driving, as in
     sign_in_my_browser.

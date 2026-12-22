@@ -55,7 +55,9 @@ def test_only_the_chrome_the_agent_drives_is_signed_in(tmp_path):
         for ask, answer in ((r.agent_signs_in, r.phone_answers_session), (r.agent_asks, r.phone_answers)):
             r.page.goto(f"{r.site.origin}/login")
             got = ask(browser="Agent")
-            answer()  # checks that the key in the request is this Chrome's, not the other's
+            first = answer()  # checks that the key in the request is this Chrome's, not the other's
+            if answer == r.phone_answers:
+                r.phone_answers_code(first, got)  # the page asks for a code: the same check, for the same Chrome
             until(lambda: got, 60, "the agent's answer")
             assert got["status"] in ("signed_in", "filled") and "(In “Agent " in got["detail"], got
             r.context.clear_cookies()

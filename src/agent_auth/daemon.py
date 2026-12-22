@@ -34,8 +34,10 @@ import sys
 import threading
 import time
 import weakref
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -405,8 +407,8 @@ def _web_url(url: str) -> str:
     return url.strip()
 
 
-async def _goto(page, url: str) -> None:
-    """Navigate, then make sure where the browser ended up is still a web page.
+async def _goto(page, url: str) -> int | None:
+    """Navigate, then make sure where the browser ended up is still a web page. Returns the HTTP status, if there was one.
 
     A connection that broke on the way is tried once more. A page that cannot
     be opened is PageUnavailable, in words the agent can pass on.
@@ -415,7 +417,7 @@ async def _goto(page, url: str) -> None:
     _seen(page)
     for last in (False, True):
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            answer = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
             break
         except PlaywrightTimeout:
             raise PageUnavailable(url, "it did not load within 45 seconds") from None
@@ -426,6 +428,7 @@ async def _goto(page, url: str) -> None:
                 continue
             raise PageUnavailable(url, why[1] if why else "agent-auth's browser closed or crashed") from None
     await _still_web(page)
+    return answer.status if answer is not None else None
 
 
 class PageUnavailable(HTTPException):
@@ -1235,8 +1238,8 @@ async def browser_fill(body: FillIn, request: Request):
 async def _browser_fill(body: FillIn):
     from pydantic import ValidationError
 
-    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, wire
-    from agent_auth.approvals.models import FillBrowser, Method
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, FillTextInstead, wire
+    from agent_auth.approvals.models import FillBrowser, Method, TextOffer
 
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
@@ -1262,10 +1265,17 @@ async def _browser_fill(body: FillIn):
     vault = broker.vault
     if not hasattr(vault, "ciphertexts"):
         return {"status": "refused", "detail": "this vault cannot be read from the browser"}
-    labels = {a.label: a for a in vault.accounts(origin)}
+    # A login stored for another address of this site: only as the broker itself noted it with the agent's request.
+    asked = broker.agent_fills.waiting(body.agent_request) if body.agent_request is not None else None
+    login_origin = asked.login_origin if asked is not None else ""
+    if login_origin and _refused_for(login_origin):
+        return {"status": "off", "detail": f"the agent may not use what is stored for {login_origin}"}
+    if login_origin and not all(broker.policy.for_origin(login_origin).allows(m) for m in methods):
+        return {"status": "refused", "detail": "policy does not allow filling that here"}
+    labels = {a.label: a for a in vault.accounts(login_origin or origin)}
     account = labels.get(body.account)
     stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
-    if not stored and not _code_may_be_asked(origin):
+    if not stored and not login_origin and not _code_may_be_asked(origin):
         return {"status": "refused", "detail": f"nothing is stored for {origin}"}
     if stored and (
         account is None
@@ -1289,11 +1299,18 @@ async def _browser_fill(body: FillIn):
         # The agent hears how its request ended from here when the phone said
         # no; after an approval, from the extension once it has filled.
         if wish is not None:
-            broker.agent_fills.finish(wish.id, status, detail)
+            said = f"The password was filled and the page now asks for a code, but {detail}" if wish.follows else detail
+            broker.agent_fills.finish(wish.id, status, said)
         return {"status": status, "detail": detail}
 
-    keys = vault.key_requests(origin, body.account, stored) if stored else []
-    items = vault.ciphertexts(origin, body.account, stored) if stored else []
+    keys = vault.key_requests(login_origin or origin, body.account, stored) if stored else []
+    items = vault.ciphertexts(login_origin or origin, body.account, stored) if stored else []
+    link = code_origins = None
+    if login_origin:
+        ready = broker.links.covers(login_origin, origin, password=Method.PASSWORD in methods)
+        link = broker.links.scope(login_origin, origin) if ready else "ask"
+    if wish is not None and Method.PASSWORD in methods and Method.TOTP in methods:
+        code_origins = [o for o in broker.links.code_addresses(login_origin or origin) if o != origin][:5] if broker.links else None
     try:
         signed, decision = await broker.fills.fill(
             origin=origin,
@@ -1304,7 +1321,19 @@ async def _browser_fill(body: FillIn):
             asked_by="agent" if wish else "person",
             reason=wish.reason if wish else "",
             tab_title=body.tab_title if wish else "",
+            login_origin=login_origin or None,
+            link=link,
+            code_origins=code_origins,
+            follows=bool(wish and wish.follows),
+            can_text=bool(wish and methods == [Method.OTP] and not wish.texted),
+            text_offer=TextOffer(**wish.offer) if wish and wish.offer and not wish.texted else None,
+            texted=bool(wish and wish.texted),
         )
+        if link == "ask":
+            broker.links.add(login_origin, origin, decision.link, decision.device_id)
+    except FillTextInstead:
+        wish.to_text = True  # the request goes on: the extension tells the site, then asks for the texted code
+        return {"status": "text_instead"}
     except FillDenied as e:
         return ended("denied", str(e))
     except FillRejected as e:
@@ -1325,6 +1354,57 @@ async def _browser_fill(body: FillIn):
 # site (in front or not), after the phone approves. What the
 # agent gets back is how it ended, in words. See approvals/agent_fill.py.
 
+@dataclass
+class _Login:
+    """Which stored login a fill on some address uses."""
+
+    account: str
+    origin: str = ""  # where it is stored, when that is another address of the site
+
+
+def _login_for(origin: str, have: str, asked: str | None, *, password: bool) -> _Login | str:
+    """The one login to use on `origin`, or why there is none, in words for the agent.
+
+    First one stored for that very address. Failing that, one stored for
+    another address of the same site: a linked one, or else one the phone will
+    ask the owner to link. `have` is what it must hold ("has_password", …);
+    `password` is whether its password is what will be filled.
+    """
+    from agent_auth.policy.same_site import same_site
+
+    broker = _broker()
+    holding = [a for a in broker.vault.accounts() if getattr(a, have)]
+    here = [a for a in holding if a.origin == origin]
+    if here:
+        labels = [a.label for a in here]
+        if asked is None and len(labels) == 1:
+            return _Login(labels[0])
+        if asked in labels:
+            return _Login(asked)
+        if asked is None:
+            return f"several accounts are stored for {origin}; name one of: {', '.join(labels)}"
+    if broker.links is None:
+        return f"nothing of that kind is stored for {origin}" + (f" [{asked}]" if asked else "")
+    near = [a for a in holding if a.origin != origin and same_site(a.origin, origin) and not _refused_for(a.origin)]
+    linked = [a for a in near if broker.links.covers(a.origin, origin, password=password)]
+    full = lambda a: f"{a.label} ({a.origin})"  # noqa: E731
+    for some in (linked, near):
+        fits = [a for a in some if asked is None or asked in (a.label, full(a))]
+        if len(fits) == 1:
+            return _Login(fits[0].label, fits[0].origin)
+        if fits:
+            return (f"nothing is stored for {origin} itself, but several logins are for other addresses of that site. "
+                    f"Ask the user which one, and give it as `account`: {'; '.join(full(a) for a in fits[:8])}")
+    return f"nothing of that kind is stored for {origin}" + (f" [{asked}]" if asked else "")
+
+
+def _refused_for(origin: str) -> bool:
+    """Whether the owner keeps logins of this address from the agent or from Chrome. A link does not get around that."""
+    broker = _broker()
+    site = broker.policy.for_origin(origin)
+    return site.blocked or not site.fill_in_browser or not site.agent_fill or broker.agent_fills.blocked(origin)
+
+
 _AGENT_FILL_KINDS = {"password": "password", "login": "password", "code": "totp", "phone_code": "otp"}
 
 def _stored_nearby(origin: str) -> str:
@@ -1341,11 +1421,11 @@ def _stored_nearby(origin: str) -> str:
     near = sorted({a.origin for a in _broker().vault.accounts() if a.origin.split("://")[1].split(":")[0].split(".")[-2:] == tail} - {origin})
     if not near:
         return ""
-    return (f". A login is stored for {', '.join(near[:3])}, but a login is only ever used on the exact address it was "
-            f"saved for. The user can save it for {origin} too. Do not retry; tell the user")
+    return (f". A login is stored for {', '.join(near[:3])}. On the page that shows the form in the user's Chrome, "
+            "fill_in_my_browser can use it: their phone then asks whether to link the two addresses")
 
 
-_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted"}
+_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted", "text_me"}
 
 
 class AgentFillIn(BaseModel):
@@ -1383,33 +1463,25 @@ async def _browser_agent_fill(body: AgentFillIn):
     method = Method(_AGENT_FILL_KINDS[body.fill])
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
-    if method is Method.OTP:
-        if not _code_may_be_asked(origin):
-            return {"status": "refused", "detail": f"nothing is stored for {origin}, so the phone is not asked for a code "
-                    f"there{_stored_nearby(origin)}"}
+    login_origin = ""
+    if method is Method.OTP and _code_may_be_asked(origin):
         labels = [a.label for a in broker.vault.accounts(origin)]
         account = body.account or (labels[0] if len(labels) == 1 else "code only")
     else:
-        have = "has_password" if method is Method.PASSWORD else "has_totp"
-        labels = [a.label for a in broker.vault.accounts(origin) if getattr(a, have)]
-        if body.account is not None and body.account not in labels:
-            return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]{_stored_nearby(origin)}"}
-        if body.account is None and len(labels) != 1:
-            return {
-                "status": "refused",
-                "detail": f"nothing of that kind is stored for {origin}{_stored_nearby(origin)}"
-                if not labels
-                else f"several accounts are stored for {origin}; name one of: {', '.join(labels)}",
-            }
-        account = body.account or labels[0]
+        login = _login_for(origin, {Method.PASSWORD: "has_password", Method.TOTP: "has_totp", Method.OTP: "has_password"}[method], body.account,
+                           password=method is Method.PASSWORD)
+        if isinstance(login, str):
+            return {"status": "refused", "detail": login}
+        account, login_origin = login.account, login.origin
     methods = [method.value]
     if body.fill == "login" and site.allows(Method.TOTP) and any(
-        a.label == account and a.has_totp for a in broker.vault.accounts(origin)
+        a.label == account and a.has_totp for a in broker.vault.accounts(login_origin or origin)
     ):
         methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
         return await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard
+            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard,
+            login_origin=login_origin,
         )
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
@@ -1532,9 +1604,7 @@ async def _browser_session(body: SessionIn):
     if not methods:
         return ended("refused", f"nothing agent-auth can sign in with is stored for {origin} [{wish.account}]")
     # Sign in inside a profile made for this and thrown away after, so the
-    # session ends up in one place: the Chrome it was approved for. The browser
-    # starts while the phone is being answered; it opens no page until the
-    # answer is yes.
+    # session ends up in one place: the Chrome it was approved for.
     name = "handover-" + _secrets.token_hex(6)
     starting = asyncio.create_task(_ctx_for(name, headless=True))
     try:
@@ -1547,6 +1617,22 @@ async def _browser_session(body: SessionIn):
 
 
 _tidying: set[asyncio.Task] = set()
+STALE_FORM_S = 120  # a sign-in page older than this is loaded again: its form's token may have run out
+REFUSALS = (401, 403, 429, 503)  # what sites answer a browser they do not want
+REFUSED = ("The site seems to turn agent-auth's own browser away, which it does not try to get around. Do not retry; use ")
+
+
+async def _what_it_saw(page, origin: str, status: int | None) -> str:
+    """The page agent-auth's own browser got, for an error message: its title and how the server answered."""
+    from agent_auth.policy.engine import origin_of
+
+    said = f"HTTP {status}" if status else ""
+    try:
+        title = " ".join("".join(c for c in await page.title() if c.isprintable()).split())[:80] if origin_of(page.url) == origin else ""
+    except Exception:  # closed, or on its way somewhere
+        title = ""
+    parts = [f"“{title}”" if title else "", said]
+    return f" (it was shown {', '.join(p for p in parts if p)})" if any(parts) else ""
 
 
 async def _throw_away(name: str, starting: asyncio.Task) -> None:
@@ -1558,6 +1644,62 @@ async def _throw_away(name: str, starting: asyncio.Task) -> None:
 
 
 async def _hand_over(body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, starting, ended) -> dict:
+    # Look first, ring second: an approval for a page that cannot be signed in on is wasted. But a browser that
+    # is slow to start (the first time after an install) starts while the person answers.
+    looking = asyncio.create_task(_look_at_sign_in(broker, origin, account, _sign_in_page(origin, wish.url), starting))
+    try:
+        await asyncio.wait({looking}, timeout=LOOK_FIRST_S)
+        if looking.done() and (trouble := looking.result().trouble):
+            return ended("failed", f"{trouble} The phone was not asked.")
+        return await _hand_over_after_look(body, broker, wish, origin, account, methods, browser, name, looking, ended)
+    finally:
+        looking.cancel()
+        await asyncio.gather(looking, return_exceptions=True)
+
+
+LOOK_FIRST_S = 15  # how long the phone waits for that look
+
+
+@dataclass
+class _Look:
+    """The sign-in page as agent-auth's own browser got it, or why it is no use."""
+
+    ctx: Any = None
+    page: Any = None
+    url: str = ""
+    status: int | None = None
+    trouble: str = ""
+    at: float = field(default_factory=time.monotonic)
+
+
+async def _look_at_sign_in(broker, origin: str, account, url: str, starting) -> _Look:
+    """Open the page where the sign-in would start, in the empty profile made for it, and see that it can.
+
+    Done before the phone has said yes, as `login` does. It gives an agent
+    nothing it could not have: one page of a site with a stored login, with
+    nobody signed in and nothing typed, which it can open itself.
+    """
+    try:
+        ctx = await asyncio.shield(starting)
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        status = await _goto(page, url)
+        obstacle = await broker.orchestrator.obstacle(page, account)
+        if obstacle is None:
+            return _Look(ctx, page, url, status)
+        saw = await _what_it_saw(page, origin, status)
+        broker.audit.append("handover.no_form", origin=origin, account=account.label, why=obstacle, http=status)
+        advice = REFUSED if status in REFUSALS else "Give the address of the sign-in page itself, or use "
+        return _Look(trouble=f"agent-auth cannot sign in at that address in its own browser: {obstacle}{saw}. {advice}"
+                     "fill_in_my_browser on the page that shows the form.")
+    except HTTPException as e:  # also: no browser to sign in with
+        return _Look(trouble=f"agent-auth could not open that page in its own browser: {str(e.detail).rstrip('.')}.")
+    except Exception as e:  # the browser, the network, the site
+        return _Look(trouble=f"agent-auth could not open that page in its own browser ({type(e).__name__}).")
+
+
+async def _hand_over_after_look(
+    body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, looking: asyncio.Task, ended
+) -> dict:
     from agent_auth.approvals import handover
     from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
     from agent_auth.approvals.models import AgentInfo
@@ -1586,9 +1728,12 @@ async def _hand_over(body: SessionIn, broker, wish, origin: str, account, method
         return {"status": "unavailable", "detail": "the browser that asked has closed"}
 
     try:
-        ctx = await asyncio.shield(starting)
-        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        await _goto(page, _sign_in_page(origin, wish.url))
+        look = await looking
+        if look.trouble:
+            return ended("failed", look.trouble)
+        ctx, page, status = look.ctx, look.page, look.status
+        if time.monotonic() - look.at > STALE_FORM_S:
+            status = await _goto(page, look.url)  # its form may no longer be accepted
         outcome = await broker.orchestrator.login(
             session=name,
             page=page,
@@ -1601,7 +1746,8 @@ async def _hand_over(body: SessionIn, broker, wish, origin: str, account, method
             # A profile made a moment ago is signed in nowhere. "Nothing asks for a login" means the
             # form was not found (in a frame, or at another address), and there is no session to give.
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="no_form")
-            return ended("failed", "agent-auth found no sign-in form at that address in its own browser. Give the "
+            saw = await _what_it_saw(page, origin, status)
+            return ended("failed", f"agent-auth found no sign-in form at that address in its own browser{saw}. Give the "
                          "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form")
         if outcome.status != "signed_in":
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
@@ -1766,6 +1912,51 @@ async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener
     if isinstance(wish, dict):
         wish = None  # that Chrome has closed; whatever this answers, nobody reads it
     return {"status": "ok", "wish": wish.public() if wish else None}
+
+
+class AgentFillStep(BaseModel):
+    id: str
+    url: str
+    offer: dict | None = None  # the site can text a code: its button for that, and what it says beside it
+
+
+@app.post("/browser/agent-fill/step")
+async def browser_agent_fill_step(body: AgentFillStep):
+    """The password is in and the page, maybe on another address of the site, asks for a code: go on with that.
+
+    So that the person is asked at once, and the agent does not have to look
+    at the page in between and ask again. Answers with what to ask the phone
+    for: the stored authenticator code, or one typed there (a texted one).
+    Called again once the site was told to text a code, if that was the owner's answer.
+    """
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+    from agent_auth.policy.same_site import same_site
+
+    _refuse_blocked(body.url)
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    wish = broker.agent_fills.waiting(body.id)
+    if wish is None:
+        return {"status": "refused", "detail": "no such request from the agent is waiting"}
+    stored_for = wish.login_origin or wish.origin
+    if origin != wish.origin and not same_site(stored_for, origin):
+        return {"status": "refused", "detail": f"{origin} is another site than the login's"}
+    if _refused_for(origin):
+        return {"status": "off", "detail": f"the agent may not ask for fills on {origin}"}
+    offer = None
+    if body.offer is not None:
+        offer = {k: " ".join(str(body.offer.get(k) or "").split())[:most] for k, most in (("button", 80), ("says", 500))}
+    has_seed = not wish.to_text and any(a.label == wish.account and a.has_totp for a in broker.vault.accounts(stored_for))
+    home = broker.policy.for_origin(stored_for)
+    method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
+    if method is None or (origin != stored_for and broker.links is None):
+        return {"status": "refused", "detail": f"policy does not allow codes on {origin}"}
+    try:
+        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "", offer)
+    except AgentFillRefused as e:
+        return {"status": e.status, "detail": str(e)}
+    return {"status": "ok", "methods": [method.value]}
 
 
 class AgentFillLost(BaseModel):

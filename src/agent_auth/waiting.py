@@ -17,8 +17,9 @@ from dataclasses import dataclass, field
 from agent_auth.policy.budget import MAX_ANSWER_WITHIN_S
 
 # No caller of the daemon may give up before the daemon does: the longest the
-# owner can let a request wait, then a sign-in and a look at how it went.
-LONGEST_S = MAX_ANSWER_WITHIN_S + 400.0
+# owner can let a request wait, up to four times (the login, a code the page
+# asks for, "text me instead", the texted code), with the page's steps between.
+LONGEST_S = 4 * MAX_ANSWER_WITHIN_S + 800.0
 
 HOLD_S = 50.0  # under the shortest limit in common use, 60 s
 # Claude Code lets a silent call to a local server run for 30 minutes, and

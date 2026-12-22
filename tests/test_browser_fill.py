@@ -19,8 +19,9 @@ from fastapi.testclient import TestClient
 import agent_auth
 from agent_auth import PORT, native_host, sealed
 from agent_auth.approvals import fill, signing
-from agent_auth.approvals.canonical import b64u_decode, b64u_encode
+from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_bytes, sha256_b64u
 from agent_auth.approvals.fill import BrowserFills, FillDenied, FillRejected, FillUnavailable
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import (
     FillBrowser,
     Method,
@@ -124,6 +125,55 @@ def test_an_approved_fill_reaches_the_extension_and_nobody_else_can_read_it(devi
                 sealed.SealedBox(epk=decision.keys[0].epk, ct=decision.keys[0].ct),
                 sealed.fill_key_info(signed.request.id, decision.keys[0].item),
             )
+
+
+def test_only_the_owner_links_two_addresses_and_only_after_seeing_both(devices, phone, vault, extension):
+    from conftest import add_approver
+
+    elsewhere = "https://code.app.example.com"
+    linking = fill.build_request(
+        broker_id="brk_test", key=BROKER_KEY, origin=elsewhere, account="work", methods=[Method.PASSWORD], browser=extension.ask(),
+        keys=vault.key_requests(ORIGIN, "work", [Method.PASSWORD]), login_origin=ORIGIN, link="ask",
+    )
+    say = lambda who=phone, **kw: phone_decide_fill(who, linking, extension.pin, **kw)  # noqa: E731
+    assert fill.accept(linking, say(), devices, ANYONE).link == "all"
+    with pytest.raises(FillRejected, match="link"):  # a link for codes does not release a password
+        fill.accept(linking, say(link="code"), devices, ANYONE)
+    with pytest.raises(FillRejected, match="too old"):
+        fill.accept(linking, say(unlinkable=True), devices, ANYONE)
+    # An approver the policy does not accept for the address the login is stored for does not get around that here.
+    with pytest.raises(FillRejected, match="policy"):
+        fill.accept(linking, say(), devices, lambda device, origin: origin != ORIGIN)
+    second = Phone("dev_second", "Second phone")
+    add_approver(devices, phone, second)
+    coded = fill.build_request(  # a typed code needs no keys, so only the rule itself can stop the second phone
+        broker_id="brk_test", key=BROKER_KEY, origin=elsewhere, account="work", methods=[Method.OTP], browser=extension.ask(),
+        keys=[], login_origin=ORIGIN, link="ask",
+    )
+    with pytest.raises(FillRejected, match="first approver"):
+        fill.accept(coded, phone_decide_fill(second, coded, extension.pin, otp="123456"), devices, ANYONE)
+    assert fill.accept(coded, phone_decide_fill(phone, coded, extension.pin, otp="123456"), devices, ANYONE).link == "code"
+
+
+def test_text_me_instead_is_a_signed_no_that_releases_nothing(devices, phone, vault, extension):
+    from agent_auth.approvals.fill import FillTextInstead
+    from agent_auth.approvals.models import TextOffer
+
+    offered = ask(vault, extension, [Method.OTP], asked_by="agent", can_text=True)
+    answer = phone_decide_fill(phone, offered, extension.pin, text_instead=True)
+    assert answer.decision.keys == [] and answer.decision.otp is None and answer.decision.verdict is Verdict.DENY
+    with pytest.raises(FillTextInstead):
+        fill.accept(offered, answer, devices, ANYONE)
+    # Where it was not offered, it is a plain no.
+    plain = ask(vault, extension, [Method.OTP], asked_by="agent")
+    forged = phone_decide_fill(phone, offered, extension.pin, text_instead=True).decision.model_copy(
+        update={"request_id": plain.request.id, "request_hash": sha256_b64u(canonical_bytes(plain.request.model_dump(mode="json")))})
+    with pytest.raises(FillDenied):
+        fill.accept(plain, SignedFillDecision(decision=forged, sig=signing.sign(phone.key, fill.wire(forged))), devices, ANYONE)
+    # Nor can a code be approved before there is one.
+    shown = ask(vault, extension, [Method.OTP], asked_by="agent", can_text=True, text_offer=TextOffer(button="Text me", says="••12"))
+    with pytest.raises(FillRejected, match="not sent a code yet"):
+        fill.accept(shown, phone_decide_fill(phone, shown, extension.pin, otp="123456"), devices, ANYONE)
 
 
 def test_a_code_typed_on_the_phone_is_sealed_to_the_extension(devices, phone, vault, extension):
@@ -338,7 +388,8 @@ def daemon_client(tmp_path, monkeypatch, devices, audit, phone, vault, extension
     policy = PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = true\n'))
     channel = Channel(lambda signed: phone_decide_fill(phone, signed, extension.pin))
     broker = SimpleNamespace(
-        policy=policy, vault=vault, fills=desk(devices, audit, channel), audit=audit, devices=devices
+        policy=policy, vault=vault, fills=desk(devices, audit, channel), audit=audit, devices=devices,
+        links=Links(tmp_path / "links.json", audit),
     )
     monkeypatch.setattr(daemon, "_broker", lambda: broker)
     # Every call here is one the extension makes, so the extension's token.

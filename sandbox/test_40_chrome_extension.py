@@ -127,23 +127,20 @@ def test_agent_fill_password_then_code(world, chrome):
     chrome.page.goto(f"{site.origin}/login")
     tab = chrome.tab(chrome.page)
     before = len(phone.prompts())
-    pending = world.agent.call_async("fill_in_my_browser", url=f"{site.origin}/login", reason="Reading your invoices.")
+    pending = world.agent.call_async("fill_in_my_browser", url=f"{site.origin}/login", fill="password", reason="Reading your invoices.")
     item = phone.wait_for("fill", origin=site.origin)
     assert item["asked_by"] == "agent" and item["reason"].endswith("Reading your invoices."), item
     # The digits the phone shows are the ones on Chrome's toolbar button.
     assert w.until(lambda: chrome.badge(tab), 20, "the digits on the toolbar") == item["code"]
     phone.decide(item["id"], "approve")
+    # The page then asks for a code: the phone is asked for that at once, with the agent still waiting.
+    first = item["id"]
+    w.until(lambda: phone.wait_for("fill", origin=site.origin)["id"] != first, 20, "the request for the code")
+    phone.decide(phone.wait_for("fill", origin=site.origin)["id"], "approve")
     answer = w.Agent.text(pending)
     assert "filled" in answer.lower() and PASSWORD not in answer and USERNAME not in answer, answer
-    chrome.page.wait_for_url("**/login/totp", timeout=20000)
-    assert [p for p, _ in site.posts] == ["/login"]
-
-    pending = world.agent.call_async("fill_in_my_browser", url=f"{site.origin}/login/totp", fill="code", reason="the code")
-    item = phone.wait_for("fill", origin=site.origin)
-    phone.decide(item["id"], "approve")
-    answer = w.Agent.text(pending)
-    assert "filled" in answer.lower(), answer
     chrome.page.wait_for_url("**/home", timeout=20000)
+    assert [p for p, _ in site.posts] == ["/login", "/login/totp"]
     assert len(phone.prompts()) - before == 2  # one Face ID per approval
     chrome.context.clear_cookies()
 

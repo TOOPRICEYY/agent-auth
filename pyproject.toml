@@ -40,7 +40,7 @@ agent-auth = "agent_auth.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-agent_auth = ["chrome_extension/*", "chrome_extension/vendor/*"]
+agent_auth = ["chrome_extension/*", "chrome_extension/vendor/*", "policy/*.dat"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

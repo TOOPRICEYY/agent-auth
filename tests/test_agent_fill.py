@@ -17,6 +17,7 @@ from agent_auth import PORT, native_host
 from agent_auth.approvals import agent_fill, fill
 from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Method, SignedFillDecision, SignedFillRequest, Verdict
 from agent_auth.policy.engine import PolicyEngine
 from agent_auth.vault.base import PasswordLogin, Secret
@@ -171,6 +172,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
         r.broker = SimpleNamespace(
             policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
             fills=fills_desk(devices, audit, r.channel, on_never=r.wishes.block), agent_fills=r.wishes,
+            links=Links(tmp_path / "links.json", audit),
         )
 
     r.load = load
@@ -242,13 +244,12 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     assert await rig.collect() is None  # and nothing was left for the extension either
 
 
-@pytest.mark.parametrize("ask", ["/browser/agent-fill", "/browser/agent-session"])
-async def test_a_login_stored_under_a_neighbouring_address_is_named_and_not_used(rig, vault, ask):
+async def test_a_login_stored_under_a_neighbouring_address_is_named_and_not_used_for_a_hand_over(rig, vault):
     vault.set_password("https://amazon.example", "work", PasswordLogin("gabriel", Secret("pw")))
     rig.load('[site."https://www.amazon.example"]\nfill_in_browser = true\n')
-    answer = (await rig.http.post(ask, json={"url": "https://www.amazon.example/ap/signin", "reason": REASON})).json()
+    answer = (await rig.http.post("/browser/agent-session", json={"url": "https://www.amazon.example/ap/signin", "reason": REASON})).json()
     assert answer["status"] == "refused"
-    assert "stored for https://amazon.example" in answer["detail"] and "save it for https://www.amazon.example" in answer["detail"]
+    assert "stored for https://amazon.example" in answer["detail"] and "link the two addresses" in answer["detail"]
     assert rig.channel.delivered == [] and await rig.collect() is None
 
 

@@ -107,9 +107,9 @@ phone does not ring; the agent is told at once to ask you for it.
 
 What happens when it asks:
 
-1. The agent names a site, what to fill (`password`, `code` for an
-   authenticator code, or `phone_code` for one you type on the phone) and a
-   reason. It does not name a tab, a frame or an address to open.
+1. The agent names a site, what to fill (`login` for the whole sign-in,
+   `password`, `code` for an authenticator code, or `phone_code` for one you
+   type on the phone) and a reason. It does not name a tab, a frame or an address to open.
 2. The extension picks **a tab on the site named**, by Chrome's own record of
    each tab's address: the tab in front if it is on that site, otherwise the
    one used most recently. It need not be in front, so the agent can work in a
@@ -162,8 +162,50 @@ told at once. It asks again when Chrome is back.
 With `fill="login"` one approval covers the whole sign-in: the password and,
 if one is stored and the site asks for it straight after, the authenticator
 code. The phone names both. The code goes only where the page asks for one,
-and only once the password field is gone. With `fill="password"` a code on the next page is
-a new request and a new approval.
+and only once the password field is gone. With `fill="password"` a code on the next page has
+an approval of its own.
+
+### Codes the site sends to you
+
+When the page asks for a code right after the password and the approval did
+not cover one, the extension asks your phone for it at once. The agent hears
+nothing in between and has nothing to do. If an authenticator key is stored
+you approve; otherwise you type the code you were sent, or paste the message.
+It is sealed on the phone to that Chrome, put into the page and sent on. This
+happens once per request. Codes asked for in one-digit boxes are typed into
+them one by one.
+
+Where the page wants an authenticator code you have not stored, answer **Text
+me instead** on the phone. The extension opens the site's text option and
+stops before anything is sent. Your phone then shows the masked number and what
+the site says you agree to, in the site's own words, and only your **Text me**
+there has it sent. The phone is then asked for the texted code, all within the
+agent's one request. If the option is not plain (it is not found, or there are
+two numbers), nothing is sent: the agent is told to choose it, and may ask for
+the code again at once. Whether the site should trust the browser afterwards is
+never answered by the extension.
+
+agent-auth does not read your messages. An agent that can read Messages or
+mail on your computer can read a texted code there by itself, whatever
+agent-auth does: do not give it that access if codes are to be kept from it.
+
+### Sites that sign in on more than one address
+
+A login belongs to the exact address it was saved for. Some sites take the
+password on one address and the code on another (eBay: `signin.ebay.com`, then
+`accounts.ebay.com`), or were saved under `www.` while the form is elsewhere.
+agent-auth never decides by itself that two addresses belong together. The
+first time, your phone shows both and asks you to link them, for codes only or
+for the password too. After that the login is used there with the usual
+approval, and one approval can cover the password on one address and the code
+on the other.
+
+Only addresses under the same registered name can be linked, such as two under
+`ebay.com`, going by the [Public Suffix List](https://publicsuffix.org), and
+only by the phone that owns the settings. If you turned the agent or the fill
+off for either address, that stands. A phone app from before this cannot show
+both addresses, and its approval is refused. `agent-auth chrome links` lists
+the links and `agent-auth chrome unlink LOGIN ADDRESS` takes one back.
 
 Ways to say no:
 
@@ -397,9 +439,8 @@ What it does not cover:
 - **Sign-in forms inside a frame from another site** are not filled. The agent
   is told the frame's address, to open in a tab of its own. A frame from the
   same site is filled, but the hand-over does not look inside frames.
-- **A login works only on the exact address it was saved for.** One saved for
-  `www.shop.example` is not used on `signin.shop.example`. The agent is told
-  where it is stored; save it for the sign-in address too.
+- **A login works only on the exact address it was saved for, and on ones you
+  link to it.** See [above](#sites-that-sign-in-on-more-than-one-address).
 
 ## Where things are
 

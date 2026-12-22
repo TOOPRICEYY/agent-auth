@@ -23,7 +23,7 @@ class Browser:
     """Tabs, each with a document that may be marked and may hold a password."""
 
     def __init__(self, *urls: str):
-        self.tabs = {i + 1: {"url": u, "marked": False, "holds": False} for i, u in enumerate(urls)}
+        self.tabs = {i + 1: {"url": u, "marked": False, "holds": False, "code": False} for i, u in enumerate(urls)}
         self.calls: list[tuple[str, dict]] = []
         self.deaf: set[int] = set()  # tabs that answer nothing
         self.unclosable = False
@@ -39,7 +39,7 @@ class Browser:
         elif name == "wait_for" and self.slow:
             await self.slow.wait()
         elif name == "new_page":
-            self.tabs[max(self.tabs, default=0) + 1] = {"url": arguments["url"], "marked": False, "holds": False}
+            self.tabs[max(self.tabs, default=0) + 1] = {"url": arguments["url"], "marked": False, "holds": False, "code": False}
         elif name == "close_page":
             if not self.unclosable:
                 del self.tabs[arguments["pageId"]]
@@ -52,9 +52,9 @@ class Browser:
                 page["marked"] = True
                 said = "```json\ntrue\n```"
             else:
-                said = f"```json\n{json.dumps({'marked': page['marked'], 'holds': page['holds'], 'href': page['url']})}\n```"
+                said = f"```json\n{json.dumps({'marked': page['marked'], 'holds': page['holds'], 'code': page.get('code', False), 'href': page['url']})}\n```"
         elif name == "navigate_page":
-            page.update(url=arguments["url"], marked=False, holds=False)
+            page.update(url=arguments["url"], marked=False, holds=False, code=False)
         return types.CallToolResult(content=[types.TextContent(type="text", text=said)], structured_content=data, is_error=error)
 
 
@@ -158,6 +158,22 @@ async def test_a_new_page_that_was_given_the_password_back_is_cleared():
 
     assert "loaded afresh" in await fill(guard(b, during=during))
     assert not b.tabs[1]["holds"]
+
+
+@pytest.mark.parametrize("ended, cleared", [
+    ("filled: Filled the password and pressed on. The page then asked for a code. Filled the code and pressed on.", True),
+    ("filled: Filled the password and pressed on. The page no longer asks for it.", False),  # what looks like a code is the page's own
+])
+async def test_a_code_still_shown_on_the_page_that_followed_is_cleared(ended, cleared):
+    code_page = "https://accounts.shop.example/code"
+    b = Browser(LOGIN)
+
+    async def during(g):
+        b.tabs[1].update(url=code_page, marked=False, code=True)
+
+    status, detail = ended.split(": ", 1)
+    answer = await fill(guard(b, {"status": status, "detail": detail}, during))
+    assert b.tabs[1]["code"] is not cleared and ("loaded afresh" in answer) is cleared
 
 
 async def test_a_page_that_stops_answering_is_closed():

@@ -20,7 +20,7 @@ from enum import Enum
 from typing import Any, Protocol
 
 from agent_auth.approvals.models import Grant, Method
-from agent_auth.policy.engine import PolicyEngine
+from agent_auth.policy.engine import PolicyEngine, origin_of
 from agent_auth.vault.base import Account, Unlocked, Vault
 
 
@@ -68,6 +68,13 @@ class AuthContext:
     approvals: Any = None  # ApprovalService
     agent: Any = None  # AgentInfo
     reason: str = ""
+    # Other addresses of the site where the owner lets a code for this login be typed (approvals/links.py).
+    code_origins: tuple[str, ...] = ()
+
+    def check_code(self) -> None:
+        """Raise unless the page is on an address where a code for this login may be typed."""
+        where = origin_of(self.page.url)
+        self.policy.check_fill(page_url=self.page.url, account_origin=where if where in self.code_origins else self.origin)
 
 
 class AuthMethod(Protocol):

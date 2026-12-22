@@ -24,6 +24,7 @@ the extension collecting it. It never holds a secret.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import time
@@ -67,6 +68,11 @@ class Wish:
     claimed: bool = False
     gone: asyncio.Event = field(default_factory=asyncio.Event)  # the browser that took it on is no longer there
     browser: str = ""  # the one Chrome it is for, by name; "" only while no Chrome has said its name
+    login_origin: str = ""  # where the login is stored, when that is not `origin`
+    follows: bool = False  # this is its second question: the code, after the password was approved
+    to_text: bool = False  # the owner chose a texted code; the extension is choosing that on the page
+    offer: dict | None = None  # the site's button for that and the words beside it, which the owner sees before it is pressed
+    texted: bool = False  # it has: this question is for the texted code
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
     taken_by: str = ""  # the name of the Chrome that took it
@@ -241,6 +247,7 @@ class AgentFills:
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
         room_s: float = WISH_ROOM_S, button: str = "", browser: str | None = None, guard: str = "",
+        login_origin: str = "",
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now, ttl_s = self._clock(), self._answer_within_s() + room_s
@@ -252,7 +259,7 @@ class AgentFills:
             raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
-        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80])
+        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80], login_origin=login_origin)
         wish.guard = guard
         wish.browser = self._guarded.get(guard, ("", 0))[0] if guard else self._for(browser)
         wish.named = bool(browser)
@@ -275,8 +282,9 @@ class AgentFills:
                     return self._end(wish, "unavailable", f"the agent-auth extension in {f'“{wish.browser}”' if wish.browser else 'Chrome'} is not connected. "
                                      "The user must have it installed, linked to their phone, and Chrome open. If agent-auth was just installed or "
                                      "updated, they must also reload the extension by hand in chrome://extensions. Tell them; do not reload it for them.")
-                return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), ttl_s))
-            except asyncio.TimeoutError:
+                while (left := wish.expires_at - self._clock()) > 0:  # a second question makes it later
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), left))
                 return self._end(wish, "unavailable", "nothing came back from the browser in time")
             except asyncio.CancelledError:
                 # The agent has gone. A request still on the phone comes off it (daemon.py, _while_chrome_waits).
@@ -365,6 +373,33 @@ class AgentFills:
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.claimed = True
+        return wish
+
+    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str, offer: dict | None = None) -> Wish:
+        """The password was approved and filled, and the site now asks for a code. The same request goes on with that.
+
+        Also when the owner answered a question for a code with "text me instead": with `offer`, to show them what
+        the site says about that; without, when it has been told to.
+        Each once: whatever the page asks for after this, the agent has to ask for again.
+        """
+        wish = self._wish
+        if (
+            wish is None
+            or wish.id != wish_id
+            or not wish.claimed
+            or wish.outcome.done()
+            or self._clock() >= wish.expires_at
+            or wish.kind != "fill"
+            or (offer is not None and (wish.offer is not None or not wish.to_text))
+            or not (wish.to_text or (not wish.follows and "password" in wish.methods))
+        ):
+            raise AgentFillRefused("no such request from the agent is waiting")
+        wish.follows, wish.claimed = wish.follows or "password" in wish.methods, False
+        wish.origin, wish.methods, wish.login_origin = origin, methods, login_origin
+        wish.texted, wish.to_text = wish.to_text and offer is None, False
+        wish.offer = offer or wish.offer
+        wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
+        self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish
 
     def claim_kind(self, wish_id: str, origin: str, kind: str) -> Wish:

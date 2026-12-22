@@ -336,6 +336,7 @@ test("sets only cookies a browser would send to the approved site", () => {
 test("a code about to run out is not typed; the next one is waited for", () => {
   const codes = [{ until: 30_000, code: "1" }, { until: 60_000, code: "2" }];
   assert.equal(waitForNextCode(codes, 10_000), 0);
+  assert.equal(waitForNextCode(codes, 24_000), 6_100); // the page may take seconds to send it
   assert.equal(waitForNextCode(codes, 29_000), 1_100);
   assert.equal(waitForNextCode(codes, 30_100), 0); // the next one, fresh
   assert.equal(waitForNextCode(undefined, 5), 0); // nothing of the kind

@@ -204,6 +204,10 @@ def main(argv: list[str] | None = None) -> None:
     csub.add_parser("list", help="the linked Chromes heard from in the last week, by name")
     cforget = csub.add_parser("forget", help="remove a Chrome you no longer use, so that the agent is not asked which one it means")
     cforget.add_argument("name", help="its name, or the start of it, as `agent-auth chrome list` shows it")
+    csub.add_parser("links", help="addresses you linked on your phone, where a login of another address may be used too")
+    cunlink = csub.add_parser("unlink", help="take such a link back; your phone asks again the next time")
+    cunlink.add_argument("login", help="the address the login is stored for, e.g. https://signin.example.com")
+    cunlink.add_argument("address", help="the other address, as `agent-auth chrome links` shows it")
     relay = sub.add_parser("relay", help="the relay on this computer: install it as a service, or check it")
     relay_sub = relay.add_subparsers(dest="relay_cmd", required=True)
     relay_install = relay_sub.add_parser("install", help="run the relay at login, with HTTPS through Tailscale")
@@ -244,7 +248,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.chrome_cmd == "path":
             print(folder)
             return
-        if args.chrome_cmd in ("agent", "list", "forget"):
+        if args.chrome_cmd in ("agent", "list", "forget", "links", "unlink"):
             from agent_auth import separate
 
             installed = separate.load()
@@ -259,6 +263,19 @@ def main(argv: list[str] | None = None) -> None:
 
             home = ensure_home()
             desk = AgentFills(home / "agent-fill-blocked.json", AuditLog(home / "audit.jsonl"))
+            if args.chrome_cmd in ("links", "unlink"):
+                from agent_auth.approvals.links import Links
+
+                links = Links(home / "links.json", AuditLog(home / "audit.jsonl"))
+                if args.chrome_cmd == "unlink":
+                    gone = links.remove(args.login.rstrip("/"), args.address.rstrip("/"), by="this computer")
+                    print("Unlinked." if gone else "Those two are not linked. `agent-auth chrome links` shows what is.")
+                    sys.exit(0 if gone else 1)
+                rows = links.all()
+                print("A login stored for one address may be used on the other:" if rows else "No addresses are linked.")
+                for r in rows:
+                    print(f"  {r['login']} -> {r['address']}    ({'codes only' if r['scope'] == 'code' else 'password and codes'})")
+                return
             if args.chrome_cmd == "list":
                 names = [name for name, _ in desk.browsers()]
                 print("\n".join(names) if names else "No linked Chrome has been heard from in the last week.")

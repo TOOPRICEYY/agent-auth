@@ -75,7 +75,9 @@ class Orchestrator:
         approvals: ApprovalService,
         audit: AuditLog,
         methods: list[AuthMethod] | None = None,
+        links=None,  # approvals/links.py: other addresses the owner linked
     ):
+        self.links = links
         self.vault = vault
         self.policy = policy
         self.approvals = approvals
@@ -152,6 +154,26 @@ class Orchestrator:
             keys=self.vault.key_requests(ctx.origin, ctx.account.label, methods),
         )
 
+    async def obstacle(self, page: Any, account: Account) -> str | None:
+        """Why a sign-in for this account cannot start on the page as it is, or None if it can. Types nothing."""
+        ctx = AuthContext(
+            session="", page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
+        )
+        try:
+            challenge = await detect_settled(page)
+        except PlaywrightError as e:
+            return _browser_trouble(e)
+        if origin_of(page.url) != account.origin:
+            return f"it was sent on to {origin_of(page.url)}, which is not this account's address"
+        if challenge is Challenge.NONE:
+            return "it found no sign-in form there"
+        if challenge is Challenge.CAPTCHA:
+            return "that page wants a captcha solved first"
+        method = self._method_for(challenge, ctx)
+        if method is None or method.method in (Method.HUMAN, Method.PUSH_2FA):
+            return "it found nothing there that it can fill in for this account"
+        return None
+
     async def login(
         self,
         *,
@@ -166,6 +188,7 @@ class Orchestrator:
         ctx = AuthContext(
             session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
         )
+        ctx.code_origins = tuple(self.links.code_addresses(account.origin)) if self.links else ()
         site = self.policy.for_origin(ctx.origin)
         steps: list[str] = []
         mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
@@ -189,7 +212,9 @@ class Orchestrator:
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
 
-                if origin_of(page.url) != ctx.origin:
+                # The code may be asked for on another address of the site, if the owner linked the two.
+                linked = bool(steps) and challenge in (Challenge.TOTP, Challenge.OTP) and origin_of(page.url) in ctx.code_origins
+                if origin_of(page.url) != ctx.origin and not linked:
                     # Federated logins (Google, Okta) legitimately move to another
                     # origin. Until accounts can be linked to an identity provider,
                     # that is a human step rather than a guess.

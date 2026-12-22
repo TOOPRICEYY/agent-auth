@@ -125,6 +125,8 @@ def handle(message: dict, http: httpx.Client) -> dict:
             r = http.post("/browser/passkey", json=body, timeout=LONGEST_S)
         elif kind == "agent_next":
             r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80], "guard": guard_id()}, timeout=40.0)
+        elif kind == "agent_step":
+            r = http.post("/browser/agent-fill/step", json={"id": str(message.get("request", "")), "url": str(message.get("url", "")), "offer": message.get("offer")})
         elif kind == "agent_done":
             body = {"id": str(message.get("request", "")), "status": str(message.get("status", "")),
                     "detail": str(message.get("detail") or "")[:600]}
