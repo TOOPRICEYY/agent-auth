@@ -28,6 +28,7 @@ USERNAME = (
         for word in ("user-name", "user_name", "userid", "user-id", "user_id", "loginid", "login-id", "login_id", "username")
         for attr in ("name", "id")
     )
+    + ', input[id="email" i]:visible, input[name="account" i]:visible'  # zoom.us has both, and nothing else to go by
     + ', input[placeholder*="username" i]:visible, input[aria-label*="username" i]:visible'
 )
 ONE_TIME_CODE = (
@@ -59,7 +60,16 @@ NAME_FOR = r"""(password) => {
   name?.setAttribute("data-agent-auth-name", "");
   return Boolean(name);
 }"""
-CAPTCHA_FRAMES = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"]'
+# Something for a person to do: a box to tick or a puzzle, in sight. Many sites load the same frames only
+# to watch (reCAPTCHA's badge in the corner says size=invisible) and let an ordinary sign-in through. Should
+# one of those then ask after all, its puzzle comes into sight and the next look finds it.
+CAPTCHA_ASKS = """() => [...document.querySelectorAll(
+  'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"]')].some((el) => {
+  const b = el.getBoundingClientRect();
+  return !/[?&#]size=invisible(&|$)/.test(el.src) && b.width >= 100 && b.height >= 50
+    && b.right + scrollX > 0 && b.bottom + scrollY > 0
+    && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+})"""
 
 _SENT_CODE = re.compile(r"(text message|sms|we (sent|emailed|texted)|sent (you )?a code|check your (email|inbox))", re.I)
 _AUTH_APP = re.compile(r"(authenticator|authentication (app|code)|two-factor (app|code)|2fa code|totp)", re.I)
@@ -80,8 +90,11 @@ async def _visible(page: Any, selector: str) -> bool:
 
 
 async def detect(page: Any) -> Challenge:
-    if await _visible(page, CAPTCHA_FRAMES):
-        return Challenge.CAPTCHA
+    try:
+        if await page.evaluate(CAPTCHA_ASKS):
+            return Challenge.CAPTCHA
+    except Exception:  # mid-navigation
+        pass
     if await _visible(page, PASSWORD):
         return Challenge.PASSWORD
 

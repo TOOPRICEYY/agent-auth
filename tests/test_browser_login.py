@@ -67,6 +67,29 @@ async def test_detection(site, page):
         assert await detect(page) is expected
 
 
+ZOOM = ('<form><input type=text name=account id=email autocomplete=off placeholder="Enter email, Zoom Mail or phone number">'
+        "<button>Next</button></form>")
+FRAME = '<div style="{wrap}"><iframe src="https://www.google.com/recaptcha/enterprise/{src}" style="width:{w}px;height:{h}px;border:0"></iframe></div>'
+BADGE = FRAME.format(wrap="position:fixed;right:-186px;bottom:14px;width:256px", src="anchor?k=x&size=invisible&cb=1", w=256, h=60)
+PUZZLE = {"src": "bframe?k=x", "w": 400, "h": 580}
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ("", Challenge.PASSWORD),
+    # Only watching: the badge, and the puzzle kept ready out of sight, in the ways it is hidden.
+    (BADGE + FRAME.format(wrap="visibility:hidden;position:absolute;top:-10000px", **PUZZLE), Challenge.PASSWORD),
+    (FRAME.format(wrap="opacity:0", **PUZZLE), Challenge.PASSWORD),
+    (FRAME.format(wrap="", src="bframe?k=x", w=0, h=0), Challenge.PASSWORD),
+    # Asking: a box to tick, and the puzzle itself, with the badge still there.
+    (FRAME.format(wrap="", src="anchor?k=x&size=normal", w=304, h=78), Challenge.CAPTCHA),
+    (BADGE + FRAME.format(wrap="position:absolute;top:10px", **PUZZLE), Challenge.CAPTCHA),
+])
+async def test_only_a_captcha_in_sight_needs_a_person(page, extra, expected):
+    await page.route("**/*", lambda r: r.fulfill(body="<!doctype html>" + (ZOOM + extra if "recaptcha" not in r.request.url else ""), content_type="text/html"))
+    await page.goto("https://zoom.example/signin")
+    assert await detect(page) is expected
+
+
 async def test_password_then_totp_with_one_approval(site, page, devices, audit, phone):
     vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
     await page.goto(site.origin + "/login")

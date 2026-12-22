@@ -1077,6 +1077,8 @@ async def login(name: str, body: LoginIn):
             if urlsplit(page.url).scheme in ("https", "http"):
                 _touch(name, page.url)
     result = outcome.as_dict()
+    if outcome.status != "signed_in" and not candidates and (near := _stored_nearby(origin)):
+        result["detail"] = f"{(result.get('detail') or 'nothing is stored for this address').rstrip('.')}{near}."
     if outcome.status == "needs_human" and _windows_unavailable():
         # sign_in will not open a window here; it sends the page to the approver app.
         result["detail"] = (

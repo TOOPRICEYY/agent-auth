@@ -55,6 +55,10 @@ PAGES = {
     "name already given and locked": ('<form method=post action=/a><input name=u value="g@x.io" readonly><input type=password name=p><button>Log in</button></form>', LOGIN, "/a u=g@x.io p=pw-123"),
     "the next step's password folded away": ('<h1>Sign in</h1><form method=post action=/a><input name=email autocomplete=username><div style="height:0;overflow:hidden"><input type=password name=password></div>'
                                              '<button>Continue</button></form>', LOGIN, "/a email=g@x.io password="),
+    "zoom": ('<form method=post action=/a><input type=text name=account id=email autocomplete=off placeholder="Enter email, Zoom Mail or phone number"><input type=password name=password id=password>'
+             '<button>Sign In</button></form>', LOGIN, "/a account=g@x.io password=pw-123"),
+    "zoom name": ('<h1>Sign in</h1><form method=post action=/a><input type=text name=account id=email autocomplete=off placeholder="Enter email, Zoom Mail or phone number">'
+                  '<button>Next</button></form>', NAME, "/a account=g@x.io"),
     "a newsletter under it": ('<h1>Sign in to Acme</h1><form method=post action=/a><input name=login><button>Continue</button></form><form method=post action=/s><input type=email name=mail '
                               'placeholder="Your email"><button>Sign up</button></form>', NAME, "/a login=g@x.io"),
 }

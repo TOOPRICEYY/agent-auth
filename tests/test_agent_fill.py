@@ -17,6 +17,7 @@ from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected
 from agent_auth.approvals.models import Method, SignedFillDecision, SignedFillRequest, Verdict
 from agent_auth.policy.engine import PolicyEngine
+from agent_auth.vault.base import PasswordLogin, Secret
 from conftest import both_roles, phone_decide_fill
 from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, Extension, _policy, ask, extension, vault  # noqa: F401
 
@@ -234,6 +235,16 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     assert (await rig.agent(url="http://example.com/")).status_code == 400
     assert rig.channel.delivered == []
     assert await rig.collect() is None  # and nothing was left for the extension either
+
+
+@pytest.mark.parametrize("ask", ["/browser/agent-fill", "/browser/agent-session"])
+async def test_a_login_stored_under_a_neighbouring_address_is_named_and_not_used(rig, vault, ask):
+    vault.set_password("https://amazon.example", "work", PasswordLogin("gabriel", Secret("pw")))
+    rig.load('[site."https://www.amazon.example"]\nfill_in_browser = true\n')
+    answer = (await rig.http.post(ask, json={"url": "https://www.amazon.example/ap/signin", "reason": REASON})).json()
+    assert answer["status"] == "refused"
+    assert "stored for https://amazon.example" in answer["detail"] and "save it for https://www.amazon.example" in answer["detail"]
+    assert rig.channel.delivered == [] and await rig.collect() is None
 
 
 async def test_the_wrong_tab_in_front_ends_it_without_the_phone(rig):
