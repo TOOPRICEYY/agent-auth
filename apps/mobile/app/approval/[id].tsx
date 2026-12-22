@@ -21,6 +21,7 @@ import {
   FromComputer,
   GoneView,
   Loading,
+  NoKeysCard,
   SendingLabel,
   OtpInput,
   SentView,
@@ -197,14 +198,7 @@ export default function ApprovalScreen() {
         </Card>
       ) : null}
 
-      {keyless ? (
-        <Card tone="warn">
-          <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
-            This phone cannot unlock this login, so it cannot approve it. Answer on the device that can. To let this
-            phone do it too, confirm it there: open the computer, then Devices, and choose this phone.
-          </Text>
-        </Card>
-      ) : null}
+      {keyless ? <NoKeysCard /> : null}
 
       {request.wants_otp && !keyless ? <OtpInput value={otp} onChange={setOtp} /> : null}
 

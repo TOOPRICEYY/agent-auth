@@ -2,6 +2,7 @@ import * as Crypto from "expo-crypto";
 import { useEffect, useState } from "react";
 import { ScrollView, Text } from "react-native";
 
+import { lacksKeys } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { relayFor } from "@/approvals/inbox";
 import { useRequest } from "@/approvals/useRequest";
@@ -19,6 +20,7 @@ import {
   FromComputer,
   GoneView,
   Loading,
+  NoKeysCard,
   SendingLabel,
   OtpInput,
   ScanButton,
@@ -116,7 +118,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         title="Denied"
         body={
           sent.never
-            ? "The agent will not be able to ask on this site again. To undo that, on the computer: agent-auth chrome agent"
+            ? `The agent cannot ask on this site again. To undo that, on the computer: agent-auth chrome agent --allow ${ready?.request.origin ?? "SITE"}`
             : undefined
         }
       />
@@ -133,6 +135,8 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const agent = mode === "fill" ? askedByAgent(request as FillRequest) : request.asked_by === "agent";
   const wantsCode = mode === "fill" && (request as FillRequest).wants_otp;
   const needsCode = wantsCode && !isCode(otp);
+  // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
+  const keyless = lacksKeys(request, state.pairing.deviceId);
 
   return (
     <ScrollView contentContainerStyle={rs.scroll} keyboardShouldPersistTaps="handled">
@@ -204,7 +208,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         )}
       </Card>
 
-      {mismatch ? (
+      {keyless ? (
+        <NoKeysCard />
+      ) : mismatch ? (
         <Card tone="warn">
           <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
             The Chrome you scanned is not the one asking. Nothing was shared. This should not happen by accident: deny
@@ -222,13 +228,13 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </>
       ) : null}
 
-      {wantsCode && pinned ? <OtpInput value={otp} onChange={setOtp} /> : null}
+      {wantsCode && pinned && !keyless ? <OtpInput value={otp} onChange={setOtp} /> : null}
 
       <ErrorText text={error} />
       <SendingLabel id={id} />
       <ExpiryLabel secondsLeft={secondsLeft} />
 
-      {pinned && !mismatch ? (
+      {pinned && !mismatch && !keyless ? (
         <ActionButton
           color={theme.approve}
           label={mode === "fill" ? "Fill in Chrome" : "Sign in Chrome"}

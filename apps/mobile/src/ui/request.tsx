@@ -174,6 +174,19 @@ export function Card({ children, tone }: { children: ReactNode; tone?: "plain" |
   return <View style={[rs.card, { backgroundColor: tone === "warn" ? theme.warnBg : theme.card, borderColor: border }]}>{children}</View>;
 }
 
+/** In place of Approve, on a phone that holds no key for this login (approvals/decide.ts, lacksKeys). */
+export function NoKeysCard() {
+  const theme = useTheme();
+  return (
+    <Card tone="warn">
+      <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
+        This phone cannot unlock this login, so it cannot approve it. Answer on the device that can. To let this phone
+        do it too, confirm it there: open the computer, then Devices, and choose this phone.
+      </Text>
+    </Card>
+  );
+}
+
 export const isCode = (otp: string) => /^\d{4,10}$/.test(otp);
 
 export function OtpInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
