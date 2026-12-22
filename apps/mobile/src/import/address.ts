@@ -1,9 +1,9 @@
 import { type Login, rpIdMatches, webOrigin } from "./export";
 
 /**
- * The address a login is saved under. The agent can use a login only at that
- * exact address, and other password managers are looser: they may hold
- * "amazon.com" for a page at www.amazon.com. The address is sealed into every
+ * The address a login is saved under. It is used only at that exact address,
+ * or at one the owner has linked to it, and other password managers are
+ * looser: they may hold "amazon.com" for a page at www.amazon.com. The address is sealed into every
  * item, so it is put right here, before encrypting, and only ever by the
  * owner: these are suggestions, never applied by themselves.
  */

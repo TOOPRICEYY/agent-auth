@@ -316,8 +316,9 @@ function Addresses(props: {
         contentContainerStyle={styles.screen}
         ListHeaderComponent={
           <Text style={{ color: theme.text, fontSize: 16 }}>
-            Check the addresses. The agent can use a login only at the exact address of the sign-in page, and your password manager may have
-            saved another one: amazon.com, say, when the page is at www.amazon.com. Tap one to change it.
+            Check the addresses. A login is saved for the exact address of its sign-in page, and your password manager may have another one:
+            amazon.com, say, when the page is at www.amazon.com. Put it right here, so the sign-in works without linking the two later. Tap
+            one to change it.
           </Text>
         }
         renderItem={({ item: { login, from }, index: i }) => {

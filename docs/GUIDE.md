@@ -234,10 +234,11 @@ a computer's Accounts, *Import from a password manager…*.)
 
 1. **Pick the logins.** None are ticked to start with, because importing one
    lets the agent ask to use it. The rest are forgotten when you leave.
-2. **Check the addresses.** agent-auth offers a login only at the exact address
-   it is saved for. Your password manager is looser and may hold `amazon.com`
-   for a page at `www.amazon.com`, and that login would never be offered. Tap
-   an address to change it. It is never changed for you, and a passkey can
+2. **Check the addresses.** agent-auth saves a login for one exact address. Your
+   password manager is looser and may hold `amazon.com` for a page at
+   `www.amazon.com`. Put right here, the login works at once; otherwise the two
+   addresses have to be linked on the phone before it can be used there. Tap an
+   address to change it. It is never changed for you, and a passkey can
    only move within the site it was made for.
 3. **Import with Face ID.** The phone encrypts each item to the approvers that
    site accepts, then sends it. The computer never holds the plain text.
