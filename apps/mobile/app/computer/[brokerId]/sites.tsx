@@ -1,9 +1,9 @@
 import { useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { Alert, RefreshControl, ScrollView, Text, View } from "react-native";
 
 import { OWNER_ONLY, explain, mayLoosen, useComputer, useRead, useWrite } from "@/admin/hooks";
-import type { PolicyView, SitePolicyRow, SiteView } from "@/admin/types";
+import type { LinkRow, PolicyView, SitePolicyRow, SiteView, Status } from "@/admin/types";
 import { Banner, Button, Field, Heading, LinkText, Row, Toggle, duration, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -44,6 +44,9 @@ export default function Sites() {
   // Only the sites with rules of their own. Every other site follows the
   // defaults; one of those is looked up when it is asked for by address.
   const policy = useRead<PolicyView>(client, "policy.get", { custom_only: true });
+  // Only a computer that can link addresses lists the operation.
+  const status = useRead<Status>(client, "status.get");
+  const links = useRead<{ links: LinkRow[] }>(client, "links.list", undefined, !!status.data?.ops.includes("links.list"));
   const write = useWrite(client);
   const owner = mayLoosen(client);
   const [open, setOpen] = useState<SiteView | null>(null);
@@ -103,6 +106,19 @@ export default function Sites() {
       setOpen((now) => (now && now.origin === origin ? { ...now, effective: { ...now.effective, blocked: false } } : now));
       void policy.reload();
     }
+  }
+
+  function unlink({ login, address }: LinkRow) {
+    const words = `Stop using the login for ${bare(login)} on ${bare(address)}`;
+    Alert.alert("Remove this link?", `The login saved for ${bare(login)} is then no longer used on ${bare(address)}. Your phone asks again the next time it is wanted there.`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Remove",
+        style: "destructive",
+        onPress: () =>
+          void write.run(words, "links.remove", { login, address }, { done: `${bare(login)} and ${bare(address)} are no longer linked.` }).then((out) => out && links.reload()),
+      },
+    ]);
   }
 
   async function reset(origin: string) {
@@ -227,6 +243,24 @@ export default function Sites() {
       {custom.map((s) => (
         <Row key={s.origin} title={bare(s.origin)} detail={summary(s.effective)} onPress={() => void show(s.origin)} />
       ))}
+
+      {links.data || links.error ? (
+        <>
+          <Heading>Linked addresses</Heading>
+          <Banner text={links.error} />
+          <Text style={{ color: theme.muted }}>
+            {links.data?.links.length ? "Where a login saved for one address may be used too. Tap one to remove it." : "None. Your phone asks before a login saved for one address is used on another."}
+          </Text>
+          {(links.data?.links ?? []).map((l) => (
+            <Row
+              key={`${l.login} ${l.address}`}
+              title={bare(l.address)}
+              detail={`Gets ${l.scope === "all" ? "the password and codes" : "codes"} of the login saved for ${bare(l.login)}`}
+              onPress={busy ? undefined : () => unlink(l)}
+            />
+          ))}
+        </>
+      ) : null}
 
       <Heading>Every other site</Heading>
       {policy.data ? <Text style={{ color: theme.muted }}>{summary(policy.data.default.effective)}. The defaults are changed in the Mac app or the policy file on the computer.</Text> : null}

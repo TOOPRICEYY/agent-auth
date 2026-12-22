@@ -259,7 +259,21 @@ export interface FillRequest {
   reason?: string;
   /** The tab's title as Chrome reports it. Written by the web page: show it as such. */
   tab_title?: string;
+  /**
+   * Where the login is saved, when the page asking is on another address.
+   * Vault keys are bound to this one. Always comes with `link`.
+   */
+  login_origin?: string;
+  /** "ask": the two addresses are not linked yet, and approving links them. Otherwise how far they are linked. */
+  link?: "ask" | LinkScope;
+  /** Other linked addresses where the code from this approval may also be used. */
+  code_origins?: string[];
+  /** The next step of a sign-in this phone just approved. */
+  follows?: boolean;
 }
+
+/** What a linked address may get from a login: only its codes, or the password too. */
+export type LinkScope = "code" | "all";
 
 export interface SignedFillRequest {
   request: FillRequest;
@@ -284,6 +298,10 @@ export interface FillDecision {
   asked_by?: "agent";
   /** With a deny of an agent's request: the agent may not ask on this site again. */
   never_for_agent?: boolean;
+  /** With an approval: this phone's signed word that its screen named the address the login is saved for. */
+  login_origin?: string;
+  /** With an approval of a "ask" link: how far to link the two addresses. */
+  link?: LinkScope;
 }
 
 export interface SignedFillDecision {

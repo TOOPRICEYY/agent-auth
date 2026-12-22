@@ -27,7 +27,7 @@ function describe(found: Found): { title: string; detail: string; urgent: boolea
     case "fill":
       return {
         title: found.signed.request.origin,
-        detail: `Fill in Chrome as ${found.signed.request.account} · Chrome shows ${found.signed.request.browser.code}`,
+        detail: `Fill in Chrome as ${found.signed.request.account}${found.signed.request.login_origin ? `, saved for ${found.signed.request.login_origin}` : ""} · Chrome shows ${found.signed.request.browser.code}`,
         urgent: false,
       };
     case "session":

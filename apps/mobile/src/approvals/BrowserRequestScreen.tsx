@@ -1,13 +1,13 @@
 import * as Crypto from "expo-crypto";
 import { useEffect, useState } from "react";
-import { ScrollView, Text } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 
 import { lacksKeys } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { relayFor } from "@/approvals/inbox";
 import { useRequest } from "@/approvals/useRequest";
-import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, fillWhat, parseBrowserCard } from "@/fill/fill";
-import type { FillRequest, SessionRequest, Verdict } from "@/protocol/types";
+import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
+import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
 import { buildSessionDecision, sessionWith } from "@/session/session";
 import { findBrowser, pinBrowser } from "@/storage/browserStore";
 import { loadIdentity } from "@/storage/identity";
@@ -31,6 +31,7 @@ import {
   rs,
   useScanner,
 } from "@/ui/request";
+import { Chip } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
 /**
@@ -56,9 +57,14 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const [pinned, setPinned] = useState<BrowserCard | null | undefined>(undefined);
   const [mismatch, setMismatch] = useState(false);
   const [otp, setOtp] = useState("");
+  const [linkAs, setLinkAs] = useState<LinkScope | null>(null);
   const [sent, setSent] = useState<{ verdict: Verdict; never: boolean } | null>(null);
 
   const ready = state.kind === "ready" ? state : null;
+  const fill = mode === "fill" && ready ? (ready.request as FillRequest) : null;
+  // The narrower link unless the person picks the wider one, or the request needs it.
+  const scopes = fill ? linkChoices(fill) : [];
+  const scope = linkAs ?? scopes[0];
   const browserKey = ready?.request.browser.enc_public_key;
   useEffect(() => {
     if (!browserKey) return;
@@ -89,14 +95,14 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         verdict === "deny"
           ? `Deny Chrome sign-in to ${where}`
           : mode === "fill"
-            ? `Fill ${request.origin} in Chrome on ${computerLabel(pairing)}`
+            ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in Chrome on ${computerLabel(pairing)}`
             : `Sign Chrome in to ${where}`;
       const now = Math.floor(Date.now() / 1000);
       const signed = await identity.key.unlock(prompt, (k) => {
         const releaser = { open: k.open, random: Crypto.getRandomBytes };
         const decision =
           mode === "fill"
-            ? buildFillDecision(request as FillRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, otp, never)
+            ? buildFillDecision(request as FillRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, otp, never, scope)
             : buildSessionDecision(request as SessionRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, never);
         return { decision, sig: k.sign(decision) } as Parameters<ReturnType<typeof relayFor>["decide"]>[1];
       });
@@ -165,12 +171,23 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           ) : null}
         </Card>
       ) : null}
+      {fill?.follows ? (
+        <Text style={[rs.small, { color: theme.muted }]}>The next step of the sign-in you just approved.</Text>
+      ) : null}
       <Text style={[rs.label, { color: theme.muted }]}>
         {mode === "session" ? `Sign in ${chrome ?? "your Chrome"} to` : agent ? `The agent asked ${chrome ?? "Chrome"} to fill` : `Started from the extension menu in ${chrome ?? "Chrome"}`}
       </Text>
       <Text style={[rs.origin, { color: theme.text }]} selectable>
         {request.origin}
       </Text>
+      {fill?.login_origin ? (
+        <>
+          <Text style={[rs.label, { color: theme.muted }]}>With the login saved for</Text>
+          <Text style={[rs.origin, { color: theme.text }]} selectable>
+            {fill.login_origin}
+          </Text>
+        </>
+      ) : null}
       <Text style={[rs.body, rs.left, { color: theme.text }]}>
         as <Text style={rs.bold}>{request.account}</Text>
       </Text>
@@ -190,7 +207,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         {mode === "fill" ? (
           <>
             <Text style={[rs.body, rs.left, { color: theme.text }]}>
-              Chrome will get {fillWhat(request as FillRequest)} for this site, and fill it into that page only
+              Chrome will get {fillWhat(request as FillRequest)} for this site, and fill it into that page{(request as FillRequest).code_origins?.length ? "" : " only"}
               {agent ? ", then submit the form at once." : "."}
             </Text>
             <Text style={[rs.small, { color: theme.muted }]}>
@@ -210,6 +227,35 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           </>
         )}
       </Card>
+
+      {fill?.code_origins?.length ? (
+        <Card>
+          <Text style={[rs.body, rs.left, { color: theme.text }]}>The code may also be used on these linked addresses:</Text>
+          {fill.code_origins.map((o) => (
+            <Text key={o} style={[rs.body, rs.left, { color: theme.text }]} selectable>
+              {o}
+            </Text>
+          ))}
+        </Card>
+      ) : null}
+
+      {fill && scopes.length > 0 ? (
+        <Card tone="warn">
+          <Text style={[rs.body, rs.left, rs.bold, { color: theme.warnText }]}>{scopes.length === 1 ? "These two addresses do not share the password yet." : "These two addresses are not linked yet."}</Text>
+          <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
+            Approving links them. From then on, pages on {fill.origin} can ask for{" "}
+            {scope === "all" ? "the password and codes" : "codes"} of the login saved for {fill.login_origin}, and
+            this phone still asks you each time. Approve only if you know both belong to the same company. If not, deny: this is how a fake page would ask.
+          </Text>
+          {scopes.length > 1 ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Chip label="Codes only" selected={scope === "code"} disabled={busy} onPress={() => setLinkAs("code")} />
+              <Chip label="Codes and password" selected={scope === "all"} disabled={busy} onPress={() => setLinkAs("all")} />
+            </View>
+          ) : null}
+          <Text style={[rs.small, { color: theme.warnText }]}>Only the first approver paired with this computer can link addresses.</Text>
+        </Card>
+      ) : null}
 
       {keyless ? (
         <NoKeysCard />
@@ -240,7 +286,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       {pinned && !mismatch && !keyless ? (
         <ActionButton
           color={theme.approve}
-          label={`${mode === "fill" ? "Fill in" : "Sign in"} ${pinned?.name.trim() || "Chrome"}`}
+          label={`${scopes.length > 0 ? "Link and fill in" : mode === "fill" ? "Fill in" : "Sign in"} ${pinned?.name.trim() || "Chrome"}`}
           busy={busy}
           disabled={busy || needsCode}
           onPress={() => void answer("approve")}

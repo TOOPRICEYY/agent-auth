@@ -6,7 +6,7 @@ import { verifyObject } from "../crypto/p256";
 import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
-import type { FillDecision, FillRequest, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
+import type { FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
 
 /**
  * Filling a login into the person's own Chrome. Twin of
@@ -70,7 +70,28 @@ export function checkFill(
   if (nowS >= request.expires_at) return "expired";
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
+  if (!linkMakesSense(request)) return "malformed";
   return null;
+}
+
+/**
+ * A login saved for one address, asked for by a page on another. The computer
+ * may only ask for that by naming both and saying how they are linked, and a
+ * link for codes never carries a password.
+ */
+function linkMakesSense(request: FillRequest): boolean {
+  const { login_origin, link, code_origins = [] } = request;
+  if (!Array.isArray(code_origins) || code_origins.some((o) => typeof o !== "string")) return false;
+  if (login_origin === undefined) return link === undefined;
+  if (typeof login_origin !== "string" || !login_origin || login_origin === request.origin) return false;
+  if (link === "code") return !request.methods.includes("password");
+  return link === "ask" || link === "all";
+}
+
+/** How far an approval may link the two addresses. A password in the request needs the wider link. */
+export function linkChoices(request: FillRequest): LinkScope[] {
+  if (request.link !== "ask") return [];
+  return request.methods.includes("password") ? ["all"] : ["code", "all"];
 }
 
 /** True when nobody at the browser asked: the agent did. Anything but "agent" is a person. */
@@ -111,6 +132,8 @@ export function buildFillDecision(
   otp?: string,
   /** With a deny of an agent's request: tell the broker the agent may not ask on this site again. */
   neverForAgent = false,
+  /** With an approval of a request to link two addresses: how far. */
+  link?: LinkScope,
 ): FillDecision {
   const approve = verdict === "approve";
   const keys: ReleasedKey[] = [];
@@ -118,11 +141,14 @@ export function buildFillDecision(
   if (approve) {
     if (!pinned || !releaser) throw new Error("Scan the code in Chrome's agent-auth extension first.");
     if (!browserMatches(request, pinned)) throw new FillMismatch();
+    const choices = linkChoices(request);
+    if (choices.length > 0 && (!link || !choices.includes(link))) throw new Error("Choose what the two addresses share first.");
     if (request.wants_otp && !otp?.trim()) throw new Error("Type the code first.");
     for (const k of request.keys.filter((k) => k.device_id === deviceId)) {
       // Opened under the site and account on screen, as for any sign-in, so
-      // a request that shows one site cannot carry another site's key.
-      const key = releaser.open({ epk: k.epk, ct: k.ct }, vaultKeyInfo(request.origin, request.account, k.item));
+      // a request that shows one site cannot carry another site's key. When
+      // the login is saved for another address, that one is on screen too.
+      const key = releaser.open({ epk: k.epk, ct: k.ct }, vaultKeyInfo(request.login_origin ?? request.origin, request.account, k.item));
       try {
         // Sealed to the pinned key, not the one in the request. They are equal
         // (checked above); using the pin makes that structural.
@@ -148,6 +174,8 @@ export function buildFillDecision(
     // Only for a request the agent started, so answers to everything else
     // are byte for byte what they were before the agent could ask.
     ...(askedByAgent(request) ? { asked_by: "agent" as const, never_for_agent: !approve && neverForAgent } : {}),
+    ...(approve && request.login_origin !== undefined ? { login_origin: request.login_origin } : {}),
+    ...(approve && request.link === "ask" ? { link } : {}),
   };
   const mac = pinned ? b64uEncode(hmac(sha256, b64uDecode(pinned.pin), macInput(body))) : "";
   return { ...body, browser_mac: mac };
