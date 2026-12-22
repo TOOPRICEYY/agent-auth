@@ -61,13 +61,15 @@ toolbar button. Approving is all you do. Then:
    made for this and deleted after, using the password, authenticator code or
    passkey your approval released. This is the same sign-in it does for any
    login, and it never shows the agent that page.
-2. It takes the cookies that browser would send to that one site, and seals
-   them to the extension's key from a one-time key named in the request you
-   approved.
+2. It takes the cookies that browser would send to that one site, and what the
+   site stored in that browser's localStorage (some sites keep the session
+   there), and seals them to the extension's key from a one-time key named in
+   the request you approved.
 3. The extension checks your phone's MAC and that the session came from that
-   request, sets the cookies in Chrome, and sends the tab to where the sign-in
-   ended up.
-4. If the page still asks for a password, the site did not take the session.
+   request, sets the cookies and stored values in Chrome, and sends the tab to
+   where the sign-in ended up. Older cookies of the same names on that site are
+   removed first: a signed-out one left behind can win over the new one.
+4. If the page still asks to sign in, the site did not take the session.
    Some sites tie a session to the browser that made it. The agent is told
    so, and is told to use `fill_in_my_browser` instead.
 
@@ -90,7 +92,8 @@ reason)`. You still approve each one on your phone, and that is all you do.
 It is **on by default wherever `fill_in_browser = true`**, and needs one thing
 from you first: on the extension's options page, under **Let the agent ask**,
 choose the sites (or every site). Chrome lets an extension touch a page nobody
-clicked on only with that grant, so without it the agent cannot ask at all.
+clicked on only with that grant. Without it no page is looked at and your
+phone does not ring; the agent is told at once to ask you for it.
 
 What happens when it asks:
 
@@ -101,17 +104,27 @@ What happens when it asks:
    each tab's address: the tab in front if it is on that site, otherwise the
    one used most recently. It need not be in front, so the agent can work in a
    background tab. If no tab is open on the site, it stops: your phone is not
-   asked and the agent is told "wrong tab". The same if the page has no field
-   to fill, or its password field is not inside a form. After you approve, the
-   tab is checked again and filled only if it is still on that site.
+   asked and the agent is told "wrong tab". The same if the page has no
+   sign-in field after five seconds, is for signing up, or has a password
+   field with neither a form nor a sign-in button. After you approve, the tab
+   is checked again and filled only if it is still on that site.
 3. Your phone shows **Requested by the agent, not by you**, the site and
    account, the agent's reason marked as unverified, the page's title, and four
    digits. The same digits are on the extension's toolbar button.
-4. On Approve, the extension fills the fields and **submits the form in the
-   same step**. Nothing is kept afterwards: a code asked for on the next page
-   is a new request and a new approval.
-5. The agent is told how it ended, in words: filled, denied, wrong tab. Never a
+4. On Approve, the extension fills the fields and **sends them on in the same
+   step**, by pressing the page's own sign-in button or, where there is none,
+   submitting the form. A sign-in that asks for the name first and the
+   password next gets both from the one approval, if the second step shows
+   within 20 seconds on the same site. A password the page did not take is
+   wiped from the field after six seconds. Each value is sent once.
+5. The agent is told how it ended, in words, and what the page did next: it
+   moved on, it asks for a code, or it still asks (`not_accepted`). Never a
    value.
+
+With `fill="login"` one approval covers the whole sign-in: the password and,
+if one is stored and the site asks for it straight after, the authenticator
+code. The phone names both. With `fill="password"` a code on the next page is
+a new request and a new approval.
 
 Ways to say no:
 
@@ -143,7 +156,13 @@ Chrome in with a passkey stored for the agent (`agent-auth passkey add`).
 1. As for a fill, the extension picks a tab on the site named, in front or not.
 2. It wraps the page's `navigator.credentials.get` for that one question,
    then presses the page's passkey button (the same button rule as
-   `passkey_button` in policy) unless the page asked by itself already.
+   `passkey_button` in policy) unless the page asks by itself. Many pages ask
+   only while loading, before anything could listen (passkeys offered in the
+   name field's autofill). So if there is no button, the tab is loaded once
+   more with the wrapper in place from the page's first moment. The wrapper is
+   registered for that load only and does nothing in other tabs. While it is
+   there the page is told a passkey can be used, also on a computer without
+   Touch ID: the passkey is the broker's, and your phone does the asking.
 3. The page's question (its challenge, its relying-party id and the passkeys it
    will take) goes to the broker. A relying-party id that is not the tab's own
    host or one of its parent domains is refused before your phone is asked.
@@ -215,8 +234,9 @@ The points that carry the security:
   off per site with `agent_fill = false`). The phone still decides, and
   nothing in Chrome can approve.
 - **The extension asks for little.** No access to any site until you click
-  its button (`activeTab`), no content scripts, no network access of its own,
-  and no page can send it a message.
+  its button (`activeTab`), no standing content scripts (one is registered for
+  a single page load when a passkey page needs it), no network access of its
+  own, and no page can send it a message.
 
 What is kept, and for how long: nothing once filled. If part of an approved
 login had no field yet (the password on a username-first sign-in, or the
@@ -247,8 +267,12 @@ storage or logged.
 - **An agent you let ask can read what it had filled.** See "Letting the
   agent ask" above. The phone approval decides whether; it cannot make the
   page unreadable to what drives the browser.
-- **Sign-in forms inside a frame from another site** are not filled.
-- **Codes split across several boxes** (one digit each) are not filled yet.
+- **Sign-in forms inside a frame from another site** are not filled. The agent
+  is told the frame's address, to open in a tab of its own. A frame from the
+  same site is filled, but the hand-over does not look inside frames.
+- **A login works only on the exact address it was saved for.** One saved for
+  `www.shop.example` is not used on `signin.shop.example`. The agent is told
+  where it is stored; save it for the sign-in address too.
 
 ## Where things are
 
@@ -267,7 +291,9 @@ connect, and a launcher at `~/.agent-auth/chrome-native-host`.
 
 ## Testing it
 
-`tests/test_extension_e2e.py` drives a real browser with the extension, the
+`tests/test_extension_e2e.py` and `tests/test_extension_real_pages.py` (pages
+shaped like real sites: single-page apps, sign-ins over several steps, web
+components, frames, codes split over boxes, passkeys on load) drive a real browser with the extension, the
 native host, the daemon, a relay and a stand-in phone. It needs Chromium or
 Chrome for Testing: Google's own build of Chrome (137 and later) ignores the
 `--load-extension` switch, so the test skips there and says why. In Google
