@@ -38,6 +38,14 @@ export interface PromptRules {
   answer_max_s?: number;
 }
 
+/** `links.list`: an address where the login stored for another one may be used too. */
+export interface LinkRow {
+  login: string;
+  address: string;
+  scope: "code" | "all";
+  at: number;
+}
+
 export interface DeviceRow {
   device_id: string;
   name: string;

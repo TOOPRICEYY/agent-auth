@@ -16,11 +16,12 @@ import {
   buildFillDecision,
   checkFill,
   fillWhat,
+  linkChoices,
   macInput,
   parseBrowserCard,
   isBrowserCard,
 } from "../fill/fill";
-import { extractCode } from "../otp/capture";
+import { codeFrom, extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, canonicalString, sha256B64u } from "../protocol/canonical";
@@ -318,6 +319,11 @@ describe("helpers", () => {
   it("finds the code in an SMS", () => {
     expect(extractCode("Your GitHub code is 482913. Don't share it.")).toBe("482913");
     expect(extractCode("Call 18005551234 now")).toBeNull();
+    expect(extractCode("eBay 2026: your code is below.\n\n@ebay.com #482913")).toBe("482913");
+    // The code field takes a whole pasted message as well as typed digits.
+    expect(codeFrom("48 29-13")).toBe("482913");
+    expect(codeFrom("G-482913 is your code")).toBe("482913");
+    expect(codeFrom("12345678901")).toBe("1234567890");
   });
 });
 
@@ -369,6 +375,59 @@ describe("a fill the agent asked for", () => {
     // An answer to a person's request is exactly what it was before the agent could ask.
     const mine = buildFillDecision(fill.request, "dev_test", "deny", LIVE, undefined, undefined, undefined, true);
     expect("asked_by" in mine || "never_for_agent" in mine).toBe(false);
+  });
+});
+
+describe("a login saved for another address", () => {
+  const SAVED = "https://www.ebay.example";
+  const signedAs = (change: Partial<FillRequest>) => {
+    const request = { ...fill.request, ...change };
+    return { request, sig: signObject(REPLY_SK, request) };
+  };
+  const check = (change: Partial<FillRequest>) => {
+    const { request, sig } = signedAs(change);
+    return checkFill({ request, sig }, { ...brokerKey, publicKey: publicKeyOf(REPLY_SK) }, LIVE);
+  };
+
+  it("must say how the two are linked, and a link for codes never carries a password", () => {
+    expect(check({ login_origin: SAVED, link: "ask" })).toBeNull();
+    expect(check({ login_origin: SAVED, link: "all" })).toBeNull();
+    expect(check({ login_origin: SAVED, link: "code", methods: ["totp"] })).toBeNull();
+    expect(check({ login_origin: SAVED, link: "code" })).toBe("malformed");
+    expect(check({ login_origin: SAVED })).toBe("malformed");
+    expect(check({ link: "ask" })).toBe("malformed");
+    expect(check({ login_origin: fill.request.origin, link: "all" })).toBe("malformed");
+    expect(check({ login_origin: SAVED, link: "wide" as "all" })).toBe("malformed");
+    expect(check({ code_origins: "https://x.example" as unknown as string[] })).toBe("malformed");
+  });
+
+  it("opens the key only under the address on screen that it is saved for", () => {
+    // The vector's box is bound to the original origin: name that as the saved one, and ask from elsewhere.
+    const request: FillRequest = { ...fill.request, origin: "https://signin.example", login_origin: fill.request.origin, link: "all" };
+    const decision = buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser());
+    expect(b64uEncode(openBox(CHROME_SK, decision.keys[0], fillKeyInfo(request.id, "itm_test")))).toBe(broker.item_key);
+    expect(decision.login_origin).toBe(fill.request.origin);
+    expect("link" in decision).toBe(false);
+    const wrong = { ...request, login_origin: SAVED };
+    expect(() => buildFillDecision(wrong, "dev_test", "approve", LIVE, chrome, releaser())).toThrow(OpenError);
+  });
+
+  it("links only as far as the person chose, and needs the wide link for a password", () => {
+    const base: FillRequest = { ...fill.request, origin: "https://signin.example", login_origin: fill.request.origin, link: "ask" };
+    const build = (r: FillRequest, link?: "code" | "all") =>
+      buildFillDecision(r, "dev_test", "approve", LIVE, chrome, releaser(), undefined, false, link);
+    expect(linkChoices(base)).toEqual(["all"]);
+    expect(() => build(base)).toThrow(/share/);
+    expect(() => build(base, "code")).toThrow(/share/);
+    expect(build(base, "all").link).toBe("all");
+    const codes: FillRequest = { ...base, methods: ["totp"] };
+    expect(linkChoices(codes)).toEqual(["code", "all"]);
+    expect(build(codes, "code").link).toBe("code");
+    // A deny links nothing, and an ordinary fill is what it always was.
+    const deny = buildFillDecision(base, "dev_test", "deny", LIVE, undefined, undefined, undefined, false, "all");
+    expect("link" in deny || "login_origin" in deny).toBe(false);
+    const plain = build(fill.request, "all");
+    expect("link" in plain || "login_origin" in plain).toBe(false);
   });
 });
 

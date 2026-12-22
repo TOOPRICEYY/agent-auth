@@ -6,6 +6,7 @@ import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, Vie
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
+import { codeFrom } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
 import { ago } from "./controls";
@@ -198,16 +199,18 @@ export function OtpInput({ value, onChange }: { value: string; onChange: (v: str
       <Text style={[rs.label, { color: theme.muted }]}>Code the site sent you</Text>
       <TextInput
         value={value}
-        onChangeText={(t) => onChange(t.replace(/\D/g, ""))}
+        onChangeText={(t) => onChange(codeFrom(t))}
         keyboardType="number-pad"
         textContentType="oneTimeCode"
         autoComplete="sms-otp"
-        maxLength={10}
         placeholder="123456"
         placeholderTextColor={theme.muted}
         accessibilityLabel="Code the site sent you"
         style={[rs.otp, { color: theme.text, borderColor: theme.border }]}
       />
+      <Text style={[rs.small, { color: theme.muted }]}>
+        If the keyboard does not offer it, copy the whole message and paste it here. iPhone keeps some codes for the site&apos;s own page.
+      </Text>
     </Card>
   );
 }

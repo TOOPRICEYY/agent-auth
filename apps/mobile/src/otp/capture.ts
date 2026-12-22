@@ -4,9 +4,11 @@
  * STUB: today the user types or pastes the code. What each platform allows:
  *
  *  - iOS: apps cannot read SMS. Setting `textContentType="oneTimeCode"` and
- *    `autoComplete="sms-otp"` on the input (done in app/approval/[id].tsx)
+ *    `autoComplete="sms-otp"` on the input (done in src/ui/request.tsx)
  *    makes the keyboard offer the code from Messages as a one-tap suggestion.
- *    That is as good as iOS gets.
+ *    Not for a text tied to a website ("@ebay.com #123456" at its end): iOS
+ *    offers that code only on that website and in its own app. So the whole
+ *    message can be pasted, and the code is picked out of it here.
  *  - Android: the SMS User Consent API shows a system sheet for the single
  *    matching message and returns its text after one tap, with no SMS
  *    permission. Needs a small native module; `startSmsConsent` is its shape.
@@ -14,8 +16,17 @@
 
 /** Pull the code out of a message like "Your code is 482913". */
 export function extractCode(message: string): string | null {
+  const tied = message.match(/^@\S+ #(\d{4,10})\b/m);
+  if (tied) return tied[1];
   const match = message.match(/(?<!\d)(\d{4,8})(?!\d)/);
   return match ? match[1] : null;
+}
+
+/** What the code field holds after typing or pasting: digits as typed, or the code found in a pasted message. */
+export function codeFrom(input: string): string {
+  const typed = input.replace(/[\s-]/g, "");
+  const digits = /^\d*$/.test(typed) ? typed : (extractCode(input) ?? input.replace(/\D/g, ""));
+  return digits.slice(0, 10);
 }
 
 export async function startSmsConsent(): Promise<string | null> {
