@@ -70,13 +70,22 @@ class DefaultAccounts:
         return self.all().get(origin, {}).get("label") == label
 
     def set(self, origin: str, label: str | None, *, by: str, device_id: str = "") -> bool:
-        """Make `label` the default for `origin`, or with None have none. False if nothing changed."""
+        """Make `label` the default for `origin`, or with None have none. False if the default was that already.
+
+        The owner choosing what the agent had set makes it the owner's choice: the row then says so, and since
+        when. The agent repeating a choice changes nothing, so it cannot put its name on one of the owner's.
+        """
         if label is not None and label not in [a.label for a in self._accounts(origin)]:
             raise UnknownAccount(f"no account called {label!r} is stored for {origin}")
         with locked(self._path):
             rows = self.all()
             before = rows.get(origin, {}).get("label")
             if before == label:
+                if label is None or by == "agent" or rows[origin]["by"] != "agent":
+                    return False
+                rows[origin].update(by=by, device_id=device_id, at=int(self._clock()))
+                write_private(self._path, json.dumps(rows, indent=2))
+                self._audit.append("account.default_kept", origin=origin, account=label, by=by, device_id=device_id)
                 return False
             if label is None:
                 del rows[origin]

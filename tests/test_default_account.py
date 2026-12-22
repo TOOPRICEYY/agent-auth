@@ -48,6 +48,16 @@ def test_a_default_is_one_of_the_stored_accounts_and_every_change_says_who(defau
     assert changes == [("home", None, "app"), ("work", "home", "agent")]
 
 
+def test_the_owner_can_keep_what_the_agent_chose_and_the_agent_cannot_claim_it_back(defaults):
+    defaults.set(SHOP, "home", by="app", device_id="dev_1")
+    defaults.set(SHOP, "work", by="agent")
+    assert not defaults.set(SHOP, "work", by="app", device_id="dev_2")
+    kept = {"label": "work", "by": "app", "device_id": "dev_2", "at": 1000, "before": "home"}
+    assert defaults.all()[SHOP] == kept
+    assert not defaults.set(SHOP, "work", by="agent") and defaults.all()[SHOP] == kept
+    assert [e["event"] for e in defaults._audit.tail(9)] == ["account.default_changed"] * 2 + ["account.default_kept"]
+
+
 def test_a_default_belongs_to_the_address_its_login_is_stored_for(defaults, stored):
     defaults.set(SHOP, "work", by="app")
     # The other address has an account of the same name; it is not the default of anything.
