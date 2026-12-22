@@ -32,12 +32,13 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, wait_counted
+from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     FILL_TTL_S,
@@ -226,12 +227,16 @@ class BrowserFills:
     def _channels(self) -> list[ApprovalChannel]:
         return [c for c in self._channel_source() if c.signed]
 
-    def _counts(self, answer) -> bool:
-        """Signed by an approver that counts? An answer from anything else is passed over, not obeyed."""
+    def _counts(self, request, answer) -> bool:
+        """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
         decision = answer.decision
         device = self._devices.get(decision.device_id)
         if device is not None and signing.verify(device.public_key, wire(decision), answer.sig):
-            return True
+            why = cannot_serve(request, decision, self._devices)
+            if why is None:
+                return True
+            self._audit.append("fill.ignored", request_id=decision.request_id, device=decision.device_id, why=why)
+            return False
         self._audit.append("fill.ignored", request_id=decision.request_id, device=decision.device_id,
                            why="not an approver" if device is None else "bad signature")
         return False
@@ -298,7 +303,7 @@ class BrowserFills:
                     self._budget.refund()  # nothing rang
                 raise
             waits = [
-                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedFillDecision, admit=self._counts))
+                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedFillDecision, admit=partial(self._counts, request)))
                 for c in self._channels
             ]
             try:
