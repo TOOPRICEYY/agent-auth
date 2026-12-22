@@ -125,6 +125,10 @@ What happens when it asks:
    moved on, it asks for a code, or it still asks (`not_accepted`). Never a
    value.
 
+If Chrome closes or restarts before that, the request is taken off the phone,
+a sign-in under way in the broker's own browser is stopped, and the agent is
+told at once. It asks again when Chrome is back.
+
 With `fill="login"` one approval covers the whole sign-in: the password and,
 if one is stored and the site asks for it straight after, the authenticator
 code. The phone names both. The code goes only where the page asks for one,

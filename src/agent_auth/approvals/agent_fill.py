@@ -42,6 +42,10 @@ COLLECT_S = 30  # an extension that is listening collects within its poll; longe
 SILENT_S = 90
 COLLECT_SILENT_S = 3
 DENY_COOLDOWN_S = 60
+CHROME_CLOSED = (
+    "Chrome, or the agent-auth extension in it, closed before this finished. A request still on the phone was taken "
+    "down, and nothing more will come of it. Once Chrome is open again, look at the page, then ask again if needed."
+)
 
 
 @dataclass
@@ -57,6 +61,7 @@ class Wish:
     button: str = ""  # passkey: the site's own wording for its passkey button (policy passkey_button), if set
     collected: bool = False
     claimed: bool = False
+    gone: asyncio.Event = field(default_factory=asyncio.Event)  # the browser that took it on is no longer there
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
     def public(self) -> dict:
@@ -220,6 +225,22 @@ class AgentFills:
 
     def claim_session(self, wish_id: str, origin: str) -> Wish:
         return self.claim_kind(wish_id, origin, "session")
+
+    def waiting(self, wish_id: str) -> Wish | None:
+        return self._wish if self._wish is not None and self._wish.id == wish_id else None
+
+    def put_back(self, wish: Wish) -> None:
+        """It was handed to a poll nobody was listening to any more: the next one may have it."""
+        wish.collected = False
+        self._arrived.set()
+
+    def lost(self, wish_id: str) -> bool:
+        """The browser acting on this wish has closed. Ends it now, and whatever is under way for it."""
+        wish = self._wish
+        if wish is None or wish.id != wish_id:
+            return False
+        wish.gone.set()
+        return self.finish(wish_id, "unavailable", CHROME_CLOSED)
 
     def finish(self, wish_id: str, status: str, detail: str) -> bool:
         wish = self._wish

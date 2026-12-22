@@ -184,6 +184,12 @@ class Rig:
             )
         )
         self._pw = sync_playwright().start()
+        self.profile, self._ext, self._env = profile, ext, env
+        self.open_chrome()
+
+    def open_chrome(self):
+        """Start the browser, or start it again after it was closed. Same profile, so the same linked extension."""
+        profile, ext, env = self.profile, self._ext, self._env
         self.context = self._pw.chromium.launch_persistent_context(
             str(profile),
             executable_path=CHROMIUM,

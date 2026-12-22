@@ -1142,8 +1142,52 @@ class FillIn(BaseModel):
     tab_title: str = ""
 
 
+async def _hung_up(request: Request) -> None:
+    """Returns once the caller has dropped the connection.
+
+    Not `request.is_disconnected()`: behind a middleware such as _guard that
+    always says no. The body has been read, so the next message is the end.
+    """
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _while_chrome_waits(request: Request, wish_id: str | None, work, late=None):
+    """Run `work` for as long as the Chrome that asked is there to receive the result.
+
+    Chrome can close, or restart, while the phone is asked. Cancelling the
+    work takes the request off the phone and stops a sign-in in the broker's
+    own browser; the agent is told at once instead of at the end of its wait.
+    `late` gets a result that came in the same moment as the end.
+    """
+    wish = _broker().agent_fills.waiting(wish_id) if wish_id else None
+    task = asyncio.create_task(work)
+    ends = [asyncio.create_task(_hung_up(request))]
+    if wish is not None:
+        ends.append(asyncio.create_task(wish.gone.wait()))
+    try:
+        await asyncio.wait({task, *ends}, return_when=asyncio.FIRST_COMPLETED)
+        if not any(e.done() for e in ends):
+            return task.result()
+        if wish is not None:
+            _broker().agent_fills.lost(wish.id)
+        if task.done() and late is not None:
+            late(task.result())
+        return {"status": "unavailable", "detail": "the browser that asked has closed"}
+    finally:
+        for end in ends:
+            end.cancel()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 @app.post("/browser/fill")
-async def browser_fill(body: FillIn):
+async def browser_fill(body: FillIn, request: Request):
+    return await _while_chrome_waits(request, body.agent_request, _browser_fill(body))
+
+
+async def _browser_fill(body: FillIn):
     from pydantic import ValidationError
 
     from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, wire
@@ -1385,7 +1429,11 @@ class SessionIn(BaseModel):
 
 
 @app.post("/browser/session")
-async def browser_session(body: SessionIn):
+async def browser_session(body: SessionIn, request: Request):
+    return await _while_chrome_waits(request, body.agent_request, _browser_session(body))
+
+
+async def _browser_session(body: SessionIn):
     """The extension collecting a hand-over: phone approval, sign-in in the broker's own browser, sealed session back."""
     import secrets as _secrets
 
@@ -1434,6 +1482,11 @@ async def browser_session(body: SessionIn):
         return ended("rejected", str(e))
     except FillError as e:
         return ended("unavailable", str(e))
+
+    if wish.gone.is_set():
+        # Closed in the last moment before the answer: nobody could receive the session.
+        grant.keys.clear()
+        return {"status": "unavailable", "detail": "the browser that asked has closed"}
 
     # Approved. Sign in inside a profile made for this and thrown away after,
     # so the session ends up in one place: the Chrome it was approved for.
@@ -1539,7 +1592,11 @@ class PasskeyAskIn(BaseModel):
 
 
 @app.post("/browser/passkey")
-async def browser_passkey(body: PasskeyAskIn):
+async def browser_passkey(body: PasskeyAskIn, request: Request):
+    return await _while_chrome_waits(request, body.agent_request, _browser_passkey(body))
+
+
+async def _browser_passkey(body: PasskeyAskIn):
     """The extension bringing the page's passkey question. Answers with a signed assertion, or why not."""
     from agent_auth.approvals.agent_fill import AgentFillRefused
     from agent_auth.approvals.models import AgentInfo, Method
@@ -1608,10 +1665,25 @@ async def browser_passkey(body: PasskeyAskIn):
 
 
 @app.get("/browser/agent-fill/next")
-async def browser_agent_fill_next(wait: float = 25.0):
+async def browser_agent_fill_next(request: Request, wait: float = 25.0):
     """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
-    wish = await _broker().agent_fills.next(max(0.0, min(wait, 25.0)))
+    fills = _broker().agent_fills
+    wish = await _while_chrome_waits(
+        request, None, fills.next(max(0.0, min(wait, 25.0))), late=lambda w: w and fills.put_back(w)
+    )
+    if isinstance(wish, dict):
+        wish = None  # that Chrome has closed; whatever this answers, nobody reads it
     return {"status": "ok", "wish": wish.public() if wish else None}
+
+
+class AgentFillLost(BaseModel):
+    id: str
+
+
+@app.post("/browser/agent-fill/lost")
+async def browser_agent_fill_lost(body: AgentFillLost):
+    """The native host saying that the Chrome which took on this request has closed."""
+    return {"status": "ok", "known": _broker().agent_fills.lost(body.id)}
 
 
 class AgentFillDone(BaseModel):

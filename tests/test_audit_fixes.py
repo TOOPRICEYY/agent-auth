@@ -204,6 +204,7 @@ def test_the_agents_token_does_not_make_the_extensions_calls(client):
         ("POST", "/browser/passkey"),
         ("GET", "/browser/agent-fill/next?wait=0"),
         ("POST", "/browser/agent-fill/done"),
+        ("POST", "/browser/agent-fill/lost"),
     ):
         assert client.request(method, path, headers=agent, json={}).status_code == 401, path
         assert client.request(method, path, headers=extension, json={}).status_code != 401, path
