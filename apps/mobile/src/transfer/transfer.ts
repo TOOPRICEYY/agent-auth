@@ -1,5 +1,5 @@
 import { verifyObject } from "../crypto/p256";
-import { seal, vaultKeyInfo } from "../crypto/sealed";
+import { codeKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import type { Releaser } from "../approvals/decide";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
@@ -141,7 +141,11 @@ export function buildTransferDecision(
     for (const item of request.items) {
       // Same context going out as coming in: on the new phone this is an
       // ordinary vault key, bound to the same site, account and item.
-      const info = vaultKeyInfo(item.origin, item.account, item.item);
+      if (item.code && scanned.kind !== "phone") {
+        skipped += 1; // a seed kept on phones stays on phones, whatever the computer asks for
+        continue;
+      }
+      const info = (item.code ? codeKeyInfo : vaultKeyInfo)(item.origin, item.account, item.item);
       let key: Uint8Array;
       try {
         key = releaser.open({ epk: item.epk, ct: item.ct }, info);

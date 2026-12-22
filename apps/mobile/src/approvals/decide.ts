@@ -2,6 +2,7 @@ import { verifyObject } from "../crypto/p256";
 import { type Random, type SealedBox, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
+import { hasPhoneCode, phoneCode } from "./phoneCode";
 import type {
   ApprovalRequest,
   Decision,
@@ -42,6 +43,7 @@ export interface Choice {
   verdict: Verdict;
   scope?: GrantScope;
   ttlS?: number;
+  /** Typed by the owner. Left out, a phone that holds the login's seed works the code out. */
   otp?: string;
 }
 
@@ -95,8 +97,10 @@ export function buildDecision(
   const approve = choice.verdict === "approve";
   if (approve && request.webauthn && !webauthn) throw new Error("approving this request needs the passkey result");
   const timed = approve && choice.scope === "timed";
-  const needsSealing = approve && (request.keys.some((k) => k.device_id === deviceId) || !!choice.otp);
+  const computes = approve && !choice.otp && hasPhoneCode(request, deviceId);
+  const needsSealing = approve && (request.keys.some((k) => k.device_id === deviceId) || !!choice.otp || computes);
   if (needsSealing && !releaser) throw new Error("approving this request needs the device key");
+  const otp = computes && releaser ? phoneCode(request, deviceId, releaser, nowS) : choice.otp;
   const decision: Decision = {
     v: 1,
     request_id: request.id,
@@ -111,8 +115,8 @@ export function buildDecision(
     keys: approve && releaser ? releaseKeys(request, deviceId, releaser) : [],
     // Sealed so the relay, which carries this decision, cannot read the code.
     otp:
-      approve && choice.otp && releaser
-        ? seal(request.reply_key, utf8(choice.otp), otpInfo(request.id), releaser.random)
+      approve && otp && releaser
+        ? seal(request.reply_key, utf8(otp), otpInfo(request.id), releaser.random)
         : null,
   };
   // Only present when there is one: older brokers sign and hash without it.

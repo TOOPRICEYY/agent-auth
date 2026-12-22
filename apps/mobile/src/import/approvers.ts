@@ -30,11 +30,16 @@ export interface Me {
   encPublicKey: string;
 }
 
-/** Device id → encryption key, for this phone and every approver it vouches for, directly or through another. */
-export function trustedApprovers(records: ApproverRecord[], me: Me): Map<string, string> {
+export interface Trusted {
+  encPublicKey: string;
+  kind: "phone" | "mac";
+}
+
+/** Device id → key and kind, for this phone and every approver it vouches for, directly or through another. Both are what was signed. */
+export function trustedApprovers(records: ApproverRecord[], me: Me): Map<string, Trusted> {
   // This phone's own keys come from its keychain, never from the list.
   const signing = new Map([[me.deviceId, me.publicKey]]);
-  const trusted = new Map([[me.deviceId, me.encPublicKey]]);
+  const trusted = new Map<string, Trusted>([[me.deviceId, { encPublicKey: me.encPublicKey, kind: "phone" }]]);
   for (let grew = true; grew; ) {
     grew = false;
     for (const r of records) {
@@ -54,7 +59,7 @@ export function trustedApprovers(records: ApproverRecord[], me: Me): Map<string,
       };
       if (!verifyObject(endorser, signed, r.endorsement_sig)) continue;
       signing.set(r.device_id, r.public_key);
-      trusted.set(r.device_id, r.enc_public_key);
+      trusted.set(r.device_id, { encPublicKey: r.enc_public_key, kind: r.kind });
       grew = true;
     }
   }

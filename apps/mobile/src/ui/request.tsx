@@ -219,6 +219,23 @@ export function OtpInput({ value, onChange }: { value: string; onChange: (v: str
   );
 }
 
+/** The code a request asks for: worked out by this phone if it holds the login's seed, with typing one as the way out. */
+export function CodeCard(props: { own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void }) {
+  const theme = useTheme();
+  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} />;
+  return (
+    <Card>
+      <Text style={[rs.label, { color: theme.muted }]}>Authenticator code</Text>
+      <Text style={[rs.body, rs.left, { color: theme.text }]}>
+        This phone works out the code when you approve, and sends that one code. What makes the codes stays here.
+      </Text>
+      <Pressable accessibilityRole="button" onPress={props.onType} hitSlop={10}>
+        <Text style={[rs.small, { color: theme.accent }]}>Type a code instead</Text>
+      </Pressable>
+    </Card>
+  );
+}
+
 /**
  * A QR scan as one step of a request screen: asks for the camera, says what to
  * do when the camera was refused for good, and hands each code to `onScan`

@@ -399,9 +399,18 @@ the extension changes:
 - **The site's own second factor.** If a site pushes to its own authenticator
   app (Duo, Microsoft), you approve that prompt yourself; agent-auth does not
   automate it.
-- **Stored TOTP seeds.** Holding the seed is holding the factor. It stays a
-  second factor only because each use needs your approval. For accounts where
-  that is not enough, do not store the seed.
+- **Stored TOTP seeds.** Holding the seed is holding the factor. Seeds saved
+  from the iPhone app open on phones only: a computer that is taken over gets
+  the one code you approve, and can use that code where it likes for its half
+  minute, but cannot make another. Seeds saved on the computer (`vault add
+  --totp`, a file import, the Mac app) are released to it with an approval, and
+  one that has been taken over by then can keep them. In both cases password and
+  code sit behind the same phone, so whoever can unlock agent-auth there has
+  both. For accounts where that is not enough, do not store the seed.
+- **The QR codes and backup files you import from.** They hold the seeds in the
+  clear or behind a password. The app reads them in memory, deletes its own
+  copies and clears a pasted picture from the clipboard. It cannot delete your
+  screenshot or the file.
 - **Stored passkeys.** In the default vault mode the agent's passkey is a
   software key. It needs the same approval as a password, but it is not bound
   to hardware, and during an approved sign-in it is in the broker's memory and
@@ -451,7 +460,8 @@ that session can. And the approver must be reachable for every sign-in.
    anything that can reset other accounts.
 5. Set `approvers = ["phone"]` for sites that matter, and leave
    `same_machine` off.
-6. Do not store TOTP seeds for accounts whose second factor you rely on.
+6. Do not store TOTP seeds for accounts whose second factor you rely on. If you
+   do store one, do it from the phone, so that the computer never holds it.
    Give the agent an enclave-mode passkey (`passkey add --enclave`) rather
    than a vault one where the site supports passkeys.
 7. Pin the version you run to a commit you reviewed.

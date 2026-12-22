@@ -203,11 +203,21 @@ agent-auth vault remove https://github.com --label work               # or --kin
   An approver that the site's policy does not accept (for example a Mac
   approver where `approvers = ["phone"]`) does not get a copy.
 
-**About TOTP.** Storing the authenticator seed means the broker can produce
-codes. That is still a second factor in practice only because each use needs
-your phone's approval. If you would rather keep the seed only in your own
-authenticator app, do not use `--totp`; the login stops at the code prompt and
-hands the window to you.
+**About TOTP.** An authenticator app makes its codes from a secret, the *seed*:
+whoever has the seed can make every future code. It can be kept in two ways.
+
+- **On your phones only.** This is how the iPhone app stores codes (see
+  [Codes from an authenticator app](#codes-from-an-authenticator-app)). When a
+  site asks for a code, your phone asks you, works out that one code and sends
+  it. The computer never has the seed, not even after an approval. The price is
+  a second approval in a sign-in, one for the password and one for the code.
+- **Released to the computer.** `vault add --totp`, the Mac app and imports
+  from a file store the seed this way. One approval covers password and code,
+  and the computer has the seed in memory while it signs in. If something has
+  taken over the computer at that moment, it can keep it.
+
+If you want neither, keep the seed in your own authenticator app: the login
+stops at the code prompt, and you type the code on your phone.
 
 ## Import from a password manager
 
@@ -249,6 +259,35 @@ and named: its key would be only the computer's word. Give it the logins
 afterwards with `agent-auth devices --grant <device>`.
 
 The Android app cannot receive these; use a file on the computer.
+
+### Codes from an authenticator app
+
+In the iPhone app: a computer's Accounts, *Import from an authenticator app…*.
+
+| From | How |
+|---|---|
+| Google Authenticator | Menu, Transfer accounts, Export accounts. Scan the QR code from another screen, or on the same phone take a screenshot, choose *Copy and Delete*, and paste it. Long lists come as several codes; the app counts them |
+| 2FAS, Aegis | Export a backup with a password and open the file. Delete it afterwards |
+| Ente Auth, and other apps that show a QR code | One code at a time: show it there, scan or paste it here. Ente's encrypted file needs up to a gigabyte of memory to open, by design, which this app does not have |
+| Microsoft Authenticator, Authy, Duo | They do not let codes out. Set up two-step sign-in again at the site and scan its QR code with your old app and here |
+| A site's setup page | Scan its QR code |
+
+Then say which login each code is for. The app suggests logins by the name in
+the QR code but picks none itself, because that name is only what somebody
+wrote there. It shows the current digits: they should match your old app.
+Codes that count instead of using the time, and Steam's, are left out and named.
+
+The phone encrypts each seed to itself and your other phones, never to a Mac or
+the computer. **Keep the old app, or each site's recovery codes**: if this is
+your only paired phone and you lose it, the codes here are gone.
+
+Codes saved before this existed can be moved: *Codes saved earlier* on the same
+screen. The computer's readable copy is deleted from its vault. A backup of
+that vault still has it, encrypted to your approvers; to be rid of it for good,
+set up two-step sign-in again at the site.
+
+Update agent-auth on **every** linked computer before importing codes this way.
+A computer with an older version refuses to sync a vault that holds them.
 
 ### On the computer, from an export file
 

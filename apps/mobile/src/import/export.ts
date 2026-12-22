@@ -1,5 +1,6 @@
 import { p256 } from "@noble/curves/nist.js";
 
+import { type TotpSeed, base32, usableSeed } from "../otp/totp";
 import { b64uDecode } from "../protocol/base64url";
 
 /**
@@ -21,13 +22,6 @@ export interface ExportedData {
   /** The app it came from, as that app names itself. */
   exporter: string;
   items: { urls: string[]; credentials: ExportedCredential[] }[];
-}
-
-export interface TotpSeed {
-  secret: string; // base32
-  digits: number;
-  period: number;
-  algorithm: string;
 }
 
 export interface Passkey {
@@ -99,24 +93,6 @@ const clean = (text: string) => text.replace(/[\x00-\x1f\x7f]/g, "").trim();
 const cut = (text: string, n: number) => [...text].slice(0, n).join("").trim();
 const labelFrom = (username: string) => cut(clean(username), MAX_LABEL) || "default";
 
-const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-
-function base32(bytes: Uint8Array): string {
-  let out = "";
-  let buffer = 0;
-  let bits = 0;
-  for (const byte of bytes) {
-    buffer = (buffer << 8) | byte;
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      out += B32[(buffer >> bits) & 31];
-    }
-    buffer &= (1 << bits) - 1;
-  }
-  return bits ? out + B32[(buffer << (5 - bits)) & 31] : out;
-}
-
 /**
  * Apple's type for the seed is plain bytes, and does not say whether they are
  * the key or its base32 text. Text is recognisable: 16 random bytes all
@@ -129,18 +105,14 @@ export function seedFrom(raw: Uint8Array): string {
 }
 
 function totpFrom(c: Extract<ExportedCredential, { type: "totp" }>): TotpSeed {
-  const secret = seedFrom(b64uDecode(c.secret));
-  const algorithm = c.algorithm.toUpperCase().replace("-", "");
-  const ok =
-    Math.floor((secret.length * 5) / 8) >= 10 &&
-    ![1, 3, 6].includes(secret.length % 8) && // no whole number of bytes: not base32
-    ["SHA1", "SHA256", "SHA512"].includes(algorithm) &&
-    [6, 7, 8].includes(c.digits) &&
-    Number.isInteger(c.period) &&
-    c.period >= 15 &&
-    c.period <= 120;
-  if (!ok) throw new Error("authenticator seed not understood (only time-based codes of 6 to 8 digits are supported)");
-  return { secret, digits: c.digits, period: c.period, algorithm };
+  const seed = {
+    secret: seedFrom(b64uDecode(c.secret)),
+    digits: c.digits,
+    period: c.period,
+    algorithm: c.algorithm.toUpperCase().replace("-", ""),
+  };
+  if (!usableSeed(seed)) throw new Error("authenticator seed not understood (only time-based codes of 6 to 8 digits are supported)");
+  return seed;
 }
 
 /** Reads one DER value: its tag, its content, and what follows it. */

@@ -8,6 +8,7 @@ stricter than `vault.import`, where the broker parses the export.
 
   vault.import_targets   which approvers each chosen site's keys go to
   vault.import_sealed    store the finished items
+  vault.saved_codes      seeds stored the older way, for the phone to seal again as its own
 
 What the broker says about approvers is not taken on trust by the phone: it
 gets each approver's record with its endorsement, and seals only to itself and
@@ -68,6 +69,7 @@ def vault_import_targets(broker, args: dict, ctx: Ctx) -> dict:
             kinds = stored.setdefault(account["origin"], {}).setdefault(account["label"], set())
             kinds.update(i["kind"] for i in account["items"])
     return {
+        "phone_codes": True,  # seeds only a phone can open are understood here
         "approvers": [
             {
                 "device_id": d.device_id,
@@ -122,6 +124,25 @@ def _check(eligible: Callable[[str], set[str]], phones: set[str], item: dict) ->
         raise AdminError("approvers_changed", f"the approvers {origin} accepts have changed; start the import again")
     if item["kind"] == PHONE_CODE and not set(item["keys"]) <= phones:
         raise AdminError("bad_args", "a code that stays on the phone can be sealed to phones only")
+
+
+MAX_SAVED = 100  # per vault.saved_codes call; about a third of what the relay carries
+
+
+@op("vault.saved_codes", Scope.READ, summary="Authenticator seeds this phone can open and the computer can ask for, still encrypted")
+def vault_saved_codes(broker, args: dict, ctx: Ctx) -> dict:
+    """For moving them to `phone_totp`: the phone opens each, seals it for phones only, and sends it back with `replace`.
+
+    Ciphertext, and keys sealed to the phone that asks: nothing it could not get with a sign-in request.
+    """
+    after = _text(args, "after", required=False, limit=80)
+    rows = [
+        {"item": item_id, "origin": i["origin"], "account": i["label"], "data": i["ct"], **i["keys"][ctx.device_id]}
+        for item_id, i in sorted(broker.vault.export()["items"].items())
+        if i["kind"] == "totp" and ctx.device_id in i["keys"] and is_secure_origin(i["origin"]) and i["label"] == i["label"].strip() != ""
+    ]
+    page = [r for r in rows if r["item"] > after][:MAX_SAVED]
+    return {"codes": page, "total": len(rows), "more": bool(page) and page[-1]["item"] != rows[-1]["item"]}
 
 
 @op("vault.import_sealed", Scope.WRITE, summary="Store logins the phone has already encrypted")

@@ -32,6 +32,8 @@ export interface ApprovalRequest {
   keys: WrappedKey[];
   /** Enclave mode only: a passkey ceremony this approver performs itself. Absent otherwise, never null. */
   webauthn?: WebAuthnRequest;
+  /** With wants_otp: seeds this phone can compute the code from. */
+  codes?: SealedCode[];
 }
 
 /** A passkey ceremony for the approver holding the key. See passkeys/ceremony.ts for the checks. */
@@ -63,6 +65,12 @@ export interface WrappedKey {
   device_id: string;
   epk: string;
   ct: string;
+}
+
+/** An authenticator seed only this phone can open. Answered with a code, never with the key. See approvals/phoneCode.ts. */
+export interface SealedCode extends WrappedKey {
+  /** base64url nonce || ciphertext of the seed, as the vault stores it. */
+  data: string;
 }
 
 /** The same key on its way back, re-sealed to the request's reply key. */
@@ -125,6 +133,8 @@ export interface TransferItem {
   account: string;
   epk: string;
   ct: string;
+  /** An authenticator seed that stays on phones: opened and sealed under `codeKeyInfo`, and never for a Mac. */
+  code?: boolean;
 }
 
 export interface TransferRequest {
@@ -268,6 +278,8 @@ export interface FillRequest {
   link?: "ask" | LinkScope;
   /** Other linked addresses where the code from this approval may also be used. */
   code_origins?: string[];
+  /** With wants_otp: seeds this phone can compute the code from. Bound to the login's address. */
+  codes?: SealedCode[];
   /** The next step of a sign-in this phone just approved. */
   follows?: boolean;
   /** The site can text a code instead. A deny with `instead: "text"` asks for that. */

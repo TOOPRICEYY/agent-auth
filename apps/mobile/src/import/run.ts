@@ -1,5 +1,5 @@
 import type { Random } from "../crypto/sealed";
-import { type ApproverRecord, type Me, trustedApprovers } from "./approvers";
+import { type ApproverRecord, type Me, type Trusted, trustedApprovers } from "./approvers";
 import type { Login } from "./export";
 import { type VaultItem, TooLong, sealLogin, sealersFor } from "./seal";
 
@@ -19,14 +19,20 @@ interface Site {
 interface Targets {
   approvers: ApproverRecord[];
   sites: Record<string, Site>;
+  /** The computer can keep seeds that only phones open. Absent from one that is too old to. */
+  phone_codes?: boolean;
 }
 
 export interface Plan {
   /** What can be stored, with the approvers each goes to. */
   ready: { login: Login; approvers: string[] }[];
-  approverKeys: Map<string, string>;
+  approvers: Map<string, Trusted>;
   /** Sites none of the approvers this phone can vouch for may unlock. */
   unsealable: string[];
+  /** Authenticator codes left out because the computer's agent-auth is too old to keep them on the phone. */
+  codesTooOld: number;
+  /** Sites whose codes are left out because the owner's rules accept no phone there. */
+  codesNoPhone: string[];
   /** Approvers a chosen site accepts that this phone cannot vouch for, who could be given the keys later. */
   leftOut: { id: string; name: string }[];
   /** Passwords and seeds the computer already has for the same site and account. */
@@ -41,16 +47,19 @@ export async function planImport(client: ImportClient, me: Me, logins: Login[]):
   const origins = [...new Set(logins.map((l) => l.origin))].sort();
   const sites = new Map<string, Site>();
   const records = new Map<string, ApproverRecord>();
+  let keepsCodes = true;
   for (let i = 0; i < origins.length; i += SITES_PER_READ) {
     const got = await client.read<Targets>("vault.import_targets", { origins: origins.slice(i, i + SITES_PER_READ) }, true);
     for (const [origin, site] of Object.entries(got.sites)) sites.set(origin, site);
     for (const r of got.approvers) records.set(r.device_id, r);
+    keepsCodes &&= got.phone_codes === true;
   }
   const trusted = trustedApprovers([...records.values()], me);
-  const plan: Plan = { ready: [], approverKeys: trusted, unsealable: [], leftOut: [], alreadyStored: 0, blocked: [] };
+  const plan: Plan = { ready: [], approvers: trusted, unsealable: [], codesTooOld: 0, codesNoPhone: [], leftOut: [], alreadyStored: 0, blocked: [] };
   const leftOut = new Map<string, string>();
   const unsealable = new Set<string>();
-  for (const login of logins) {
+  for (const given of logins) {
+    let login = given;
     const site = sites.get(login.origin);
     const accepted = site?.approvers ?? [];
     for (const id of accepted) if (!trusted.has(id)) leftOut.set(id, records.get(id)?.label ?? "another device");
@@ -58,6 +67,12 @@ export async function planImport(client: ImportClient, me: Me, logins: Login[]):
     if (!approvers.length) {
       unsealable.add(login.origin);
       continue;
+    }
+    if (login.totp && !(keepsCodes && approvers.some((id) => trusted.get(id)?.kind === "phone"))) {
+      if (keepsCodes) plan.codesNoPhone.push(login.origin);
+      else plan.codesTooOld += 1;
+      login = { ...login, totp: undefined };
+      if (!login.password && !login.passkeys.length) continue;
     }
     const kinds = site?.stored.find((s) => s.label === login.label)?.kinds ?? [];
     plan.alreadyStored += Number(!!login.password && kinds.includes("password")) + Number(!!login.totp && kinds.includes("totp"));
@@ -113,10 +128,11 @@ export async function sealPlan(
 ): Promise<{ batches: Record<string, VaultItem>[]; tooLong: string[] }> {
   const items: [string, VaultItem][] = [];
   const tooLong: string[] = [];
-  const all = sealersFor(plan.approverKeys, random);
+  const all = sealersFor(new Map([...plan.approvers].map(([id, a]) => [id, a.encPublicKey])), random);
+  const phones = new Set([...plan.approvers].filter(([, a]) => a.kind === "phone").map(([id]) => id));
   for (const [i, { login, approvers }] of plan.ready.entries()) {
     try {
-      items.push(...sealLogin(login, new Map(approvers.map((id) => [id, all.get(id)!])), nowS, random));
+      items.push(...sealLogin(login, new Map(approvers.map((id) => [id, all.get(id)!])), phones, nowS, random));
     } catch (e) {
       if (!(e instanceof TooLong)) throw e;
       tooLong.push(login.origin);

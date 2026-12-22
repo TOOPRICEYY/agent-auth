@@ -242,6 +242,21 @@ key. A tampered computer can therefore leave an approver out, but cannot slip
 in a key of its own. Code: `apps/mobile/src/import/` and
 `src/agent_auth/admin_api/import_ops.py`.
 
+**Authenticator seeds that stay on phones.** An item of kind `phone_totp` holds
+a TOTP seed like any other, but its key is sealed to phones only, under a
+context of its own (`agent-auth/phone-code-key/v1`). A request that wants a code
+carries the item's ciphertext and that sealed key in `codes`. The phone opens
+both, works out the current code and returns it in the `otp` field that also
+carries typed codes. No message returns the seed's key: the phone opens an
+ordinary `keys` entry under the ordinary context, where this one does not open.
+So a broker that lies about what it is asking for still gets one code per
+approval. An app from before this ignores `codes` and shows the field for typing
+one. Such a code always has an approval of its own (`PhoneCodeMethod` in
+`src/agent_auth/auth/totp.py`), asked for when the site wants the code, because
+one sent along with the password could be stale by then. Phone side:
+`apps/mobile/src/approvals/phoneCode.ts`; importing from authenticator apps:
+`apps/mobile/src/import/codes.ts`.
+
 The file keeps items immutable and remembers deletions, so two copies merge
 without conflicts. Sync between machines is built on that.
 
@@ -400,6 +415,7 @@ the challenge on screen, answer it or say a human is needed.
 | `session` | Reuse the session's own profile while it is still signed in | none | Needs no approval; the profile is the agent's, not yours |
 | `password` | Type username and password into the pinned origin | password | Handles identifier-first flows |
 | `totp` | Compute the authenticator code (RFC 6238) and type it | TOTP seed | Holding the seed *is* holding the factor; approval is what keeps it a second factor |
+| `totp`, seed on the phone | The phone computes the code after its own approval; the broker types it | none, one code at a time | How the iPhone app stores codes. Policy calls it `totp` too |
 | `otp` | Site sends an SMS/email code; you enter it in the app; it returns encrypted inside the signed decision | none | A relay, since the code does not exist until the site sends it |
 | `passkey` | The agent's own passkey, presented through Chrome's virtual authenticator (default), or signed on an approver's Secure Enclave (enclave mode, opt-in) | passkey private key (default); none (enclave mode) | See below |
 | `push_2fa` | The site pushes to *its* app (Duo, Google); we tell you why your phone is buzzing and wait | none | Stub |

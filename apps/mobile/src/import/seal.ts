@@ -1,7 +1,7 @@
 import { gcm } from "@noble/ciphers/aes.js";
 import { p256 } from "@noble/curves/nist.js";
 
-import { type Random, type SealedBox, boxesFor, itemInfo, vaultKeyInfo } from "../crypto/sealed";
+import { type Random, type SealedBox, boxesFor, codeKeyInfo, itemInfo, vaultKeyInfo } from "../crypto/sealed";
 import { b64uEncode, utf8 } from "../protocol/base64url";
 import type { Login, Passkey } from "./export";
 
@@ -14,7 +14,8 @@ import type { Login, Passkey } from "./export";
 export interface VaultItem {
   origin: string;
   label: string;
-  kind: "password" | "totp" | "passkey";
+  /** "phone_totp": an authenticator seed only phones can open (approvals/phoneCode.ts). */
+  kind: "password" | "phone_totp" | "passkey";
   created: number;
   meta: Record<string, string | number>;
   ct: string;
@@ -67,7 +68,7 @@ function item(
     ct.set(body, 12);
     const text = b64uEncode(ct);
     if (text.length > MAX_CT) throw new TooLong(`the ${kind} for ${origin} is too long to store`);
-    const info = vaultKeyInfo(origin, label, id);
+    const info = (kind === "phone_totp" ? codeKeyInfo : vaultKeyInfo)(origin, label, id);
     const keys = Object.fromEntries([...sealers].map(([device, seal]) => [device, seal(key, info)]));
     return [id, { origin, label, kind, created: nowS, meta, ct: text, keys }];
   } finally {
@@ -85,14 +86,20 @@ const passkeySecret = (p: Passkey) => {
   }
 };
 
-/** Every item for one login, as [item id, item]. `sealers` are the approvers this site accepts. */
-export function sealLogin(login: Login, sealers: Sealers, nowS: number, random: Random): [string, VaultItem][] {
+/**
+ * Every item for one login, as [item id, item]. `sealers` are the approvers
+ * this site accepts, `phones` the ones among them that are phones: an
+ * authenticator seed goes to those only, and never to a computer.
+ */
+export function sealLogin(login: Login, sealers: Sealers, phones: ReadonlySet<string>, nowS: number, random: Random): [string, VaultItem][] {
   if (!sealers.size) throw new Error("no approver to seal to");
-  const make = (kind: VaultItem["kind"], secret: object, meta: VaultItem["meta"] = {}) =>
-    item(login, kind, secret, meta, sealers, nowS, random);
+  const toPhones = new Map([...sealers].filter(([id]) => phones.has(id)));
+  if (login.totp && !toPhones.size) throw new Error("no phone to seal the authenticator code to");
+  const make = (kind: VaultItem["kind"], secret: object, meta: VaultItem["meta"] = {}, to = sealers) =>
+    item(login, kind, secret, meta, to, nowS, random);
   return [
     ...(login.password ? [make("password", login.password)] : []),
-    ...(login.totp ? [make("totp", login.totp)] : []),
+    ...(login.totp ? [make("phone_totp", login.totp, {}, toPhones)] : []),
     // The format carries no use counter. Synced passkeys always report 0, and a site must accept that.
     ...login.passkeys.map((p) => make("passkey", passkeySecret(p), { rp_id: p.rpId, credential_id: p.credentialId, sign_count: 0 })),
   ];

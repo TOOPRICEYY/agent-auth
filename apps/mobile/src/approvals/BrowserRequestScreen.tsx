@@ -6,6 +6,7 @@ import { ScrollView, Text, View } from "react-native";
 import { lacksKeys } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { fetchInbox, relayFor } from "@/approvals/inbox";
+import { hasPhoneCode } from "@/approvals/phoneCode";
 import { useRequest } from "@/approvals/useRequest";
 import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildTextInstead, continuesTexting, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
@@ -23,7 +24,7 @@ import {
   Loading,
   NoKeysCard,
   SendingLabel,
-  OtpInput,
+  CodeCard,
   ScanButton,
   ScannerView,
   SentView,
@@ -104,6 +105,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const [pinned, setPinned] = useState<BrowserCard | null | undefined>(undefined);
   const [mismatch, setMismatch] = useState(false);
   const [otp, setOtp] = useState("");
+  const [typing, setTyping] = useState(false);
   const [linkAs, setLinkAs] = useState<LinkScope | null>(null);
   const [sent, setSent] = useState<{ verdict: Verdict | "text"; never: boolean } | null>(null);
 
@@ -153,7 +155,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           verdict === "text"
             ? buildTextInstead(request as FillRequest, pairing.deviceId, now)
             : mode === "fill"
-              ? buildFillDecision(request as FillRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, otp, never, scope)
+              ? buildFillDecision(request as FillRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, otp || undefined, never, scope)
               : buildSessionDecision(request as SessionRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, never);
         return { decision, sig: k.sign(decision) } as Parameters<ReturnType<typeof relayFor>["decide"]>[1];
       });
@@ -197,7 +199,8 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   // The site's text option is open in Chrome and nothing is texted yet: a yes or no, with nothing to fill in.
   const offer = fill?.text_offer;
   const wantsCode = mode === "fill" && (request as FillRequest).wants_otp && !offer;
-  const needsCode = wantsCode && !isCode(otp);
+  const ownCode = !!fill && hasPhoneCode(fill, state.pairing.deviceId);
+  const needsCode = wantsCode && !(ownCode && !typing) && !isCode(otp);
   // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
   const keyless = lacksKeys(request, state.pairing.deviceId);
 
@@ -277,7 +280,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           {mode === "fill" ? (
             <>
               <Text style={[rs.body, rs.left, { color: theme.text }]}>
-                Chrome will get {fillWhat(request as FillRequest)} for this site, and fill it into that page{(request as FillRequest).code_origins?.length ? "" : " only"}
+                Chrome will get {fillWhat(request as FillRequest, ownCode && !typing)} for this site, and fill it into that page{(request as FillRequest).code_origins?.length ? "" : " only"}
                 {agent ? ", then submit the form at once." : "."}
               </Text>
               <Text style={[rs.small, { color: theme.muted }]}>
@@ -348,7 +351,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </>
       ) : null}
 
-      {wantsCode && pinned && !keyless ? <OtpInput value={otp} onChange={setOtp} /> : null}
+      {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} /> : null}
 
       <ErrorText text={error} />
       <SendingLabel id={id} />

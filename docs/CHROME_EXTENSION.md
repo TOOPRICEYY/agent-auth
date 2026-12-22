@@ -160,8 +160,9 @@ a sign-in under way in the broker's own browser is stopped, and the agent is
 told at once. It asks again when Chrome is back.
 
 With `fill="login"` one approval covers the whole sign-in: the password and,
-if one is stored and the site asks for it straight after, the authenticator
-code. The phone names both. The code goes only where the page asks for one,
+if its seed is stored on the computer and the site asks for it straight after,
+the authenticator code. The phone names both. A code whose seed stays on the
+phone has an approval of its own, and Chrome gets that one code, never the seed. The code goes only where the page asks for one,
 and only once the password field is gone. With `fill="password"` a code on the next page has
 an approval of its own.
 

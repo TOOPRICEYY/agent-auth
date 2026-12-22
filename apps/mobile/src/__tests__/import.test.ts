@@ -189,7 +189,7 @@ describe("who an import is encrypted to", () => {
     const forged = macRecord({ device_id: "dev_x" }, key(161));
     const orphan = macRecord({ device_id: "dev_y", endorser_id: "dev_unknown" });
     const all = trustedApprovers([mine, swapped, forged, orphan], me);
-    expect([...all]).toEqual([["dev_phone", me.encPublicKey]]);
+    expect([...all]).toEqual([["dev_phone", { encPublicKey: me.encPublicKey, kind: "phone" }]]);
   });
 });
 
@@ -197,10 +197,11 @@ describe("who an import is encrypted to", () => {
 class FakeComputer implements ImportClient {
   calls: Record<string, unknown>[] = [];
   failAt = -1;
+  phoneCodes: boolean | undefined = true;
   constructor(readonly sites: Record<string, { approvers: string[]; blocked?: boolean; stored?: { label: string; kinds: string[] }[] }>) {}
   async read<T>(_op: string, args: Record<string, unknown>): Promise<T> {
     const sites = Object.fromEntries((args.origins as string[]).map((o) => [o, { blocked: false, stored: [], ...this.sites[o] }]));
-    return { approvers: [macRecord(), macRecord({ device_id: "dev_other", endorser_id: "dev_gone" })], sites } as T;
+    return { phone_codes: this.phoneCodes, approvers: [macRecord(), macRecord({ device_id: "dev_other", endorser_id: "dev_gone" })], sites } as T;
   }
   async writeAll<T>(_p: string, _op: string, args: Record<string, unknown>[], onAnswer: (i: number, a: T) => void) {
     for (const [i, a] of args.entries()) {
@@ -237,6 +238,23 @@ describe("sending an import", () => {
     expect(plan.blocked).toEqual(["https://b.example"]);
     const sealed = await sealPlan(plan, NOW, counter());
     expect(Object.values(sealed.batches[0]).map((i) => Object.keys(i.keys))).toEqual([["dev_phone", "dev_mac"], ["dev_phone"]]);
+  });
+
+  it("sends an authenticator code to phones only, or not at all", async () => {
+    const both = readExport(data([["https://a.example"], password("x", "pw"), totp()], [["https://b.example"], totp({ username: "y" })])).logins;
+    const computer = new FakeComputer({
+      "https://a.example": { approvers: ["dev_phone", "dev_mac"] },
+      "https://b.example": { approvers: ["dev_mac"] },
+    });
+    const plan = await planImport(computer, me, both);
+    expect(plan.codesNoPhone).toEqual(["https://b.example"]);
+    const items = Object.values((await sealPlan(plan, NOW, counter())).batches[0]);
+    expect(items.map((i) => [i.kind, Object.keys(i.keys)])).toEqual([["password", ["dev_phone", "dev_mac"]], ["phone_totp", ["dev_phone"]]]);
+
+    computer.phoneCodes = undefined; // a computer from before this existed would only take a seed it can read later
+    const old = await planImport(computer, me, both);
+    expect(old.codesTooOld).toBe(2);
+    expect(old.ready.map((x) => [x.login.origin, x.login.totp])).toEqual([["https://a.example", undefined]]);
   });
 
   it("splits a large import to fit the relay, and resumes after a lost answer without re-encrypting", async () => {
@@ -303,9 +321,9 @@ describe("the vector the broker checks", () => {
       site_public_key: b64uEncode(p256.getPublicKey(SITE, false)),
       mac_record: macRecord(),
       origins: Object.fromEntries(urls.map((u) => [u, webOrigin(u).origin])),
-      items: Object.fromEntries(logins.flatMap((l) => sealLogin(l, sealers, NOW, random))),
+      items: Object.fromEntries(logins.flatMap((l) => sealLogin(l, sealers, new Set(["dev_phone"]), NOW, random))),
     };
-    expect(Object.values(vector.items).map((i) => i.kind)).toEqual(["password", "totp", "passkey"]);
+    expect(Object.values(vector.items).map((i) => i.kind)).toEqual(["password", "phone_totp", "passkey"]);
     expect(b64uDecode(vector.site_public_key)).toHaveLength(65);
     const path = new URL("../../../../protocol/testvectors/device-import-v1.json", import.meta.url);
     if (process.env.GEN_VECTORS === "1" || !existsSync(path)) writeFileSync(path, JSON.stringify(vector, null, 2) + "\n");

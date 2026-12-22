@@ -32,6 +32,11 @@ it are byte-for-byte what older apps sign and hash. The `webauthn` section of
 `broker-v1.json` holds a sign-in, a registration, the exact authenticator data
 an approver must build for each, and ceremonies every approver must refuse.
 
+`ApprovalRequest` and `FillRequest` may carry `codes`: authenticator seeds only
+the named phone can open. It answers with the current code in `otp`. Items in a
+`TransferRequest` that are such seeds carry `code: true` and are sealed under
+`code_key_info`. Both fields are absent when unused.
+
 The keys in the vectors are fixed and public. They exist only so each side can
 prove it reads what the other writes.
 

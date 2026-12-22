@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from agent_auth import sealed, state
 from agent_auth.admin_api import admin_for
@@ -21,7 +22,7 @@ from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
 from agent_auth.approvals.models import Method
 from agent_auth.policy.engine import PolicyEngine, SitePolicy, origin_of
-from agent_auth.vault.base import PasswordLogin, Secret
+from agent_auth.vault.base import PasswordLogin, Secret, TotpSeed
 from conftest import Phone
 from test_admin_mac_ops import MacApp, ok, refused
 
@@ -80,7 +81,7 @@ def test_what_the_phone_sealed_is_stored_and_opens_for_each_approver(rig):
     for device in (phone, mac):
         out = open_all(broker, device)
         assert (out.password.username, out.password.password.reveal()) == (LABEL, 'p"w\\ü😀')
-        assert (out.totp.secret.reveal(), out.totp.digits, out.totp.period, out.totp.algorithm) == ("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 6, 30, "SHA1")
+        assert out.totp is None  # no approval gives the computer the authenticator seed
         (passkey,) = out.passkeys
         assert passkey.rp_id == "github.com" and passkey.user_name == LABEL
         # Byte for byte the PKCS#8 this side writes, and the site's key.
@@ -91,6 +92,40 @@ def test_what_the_phone_sealed_is_stored_and_opens_for_each_approver(rig):
         assert key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()) == der
         point = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
         assert b64u_encode(point) == VECTOR["site_public_key"]
+
+
+def test_the_authenticator_seed_opens_on_the_phone_alone(rig):
+    broker, api, app, phone, mac = rig
+    ok(send(api, app, items()))
+    (c,) = broker.vault.phone_codes(SITE, LABEL)
+    assert c.device_id == phone.device_id
+    # Sealed by the app's code, opened with this side's: the two agree on the purpose and the context.
+    key = sealed.open_box(phone.enc_key, sealed.SealedBox(epk=c.epk, ct=c.ct), sealed.code_key_info(SITE, LABEL, c.item))
+    raw = b64u_decode(c.data)
+    seed = json.loads(AESGCM(key).decrypt(raw[:12], raw[12:], sealed.item_info(SITE, LABEL, c.item)))
+    assert seed == {"secret": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "digits": 6, "period": 30, "algorithm": "SHA1"}
+
+
+def test_a_seed_for_the_phone_is_not_taken_with_a_macs_key_on_it(rig):
+    broker, api, app, _, mac = rig
+    bad = items()
+    seed = next(v for v in bad.values() if v["kind"] == "phone_totp")
+    seed["keys"]["dev_mac"] = next(iter(seed["keys"].values()))
+    assert refused(send(api, app, bad)) == "bad_args" and broker.vault.export()["items"] == {}
+
+
+def test_codes_saved_the_older_way_can_be_taken_back_by_the_phone(rig):
+    broker, api, app, phone, mac = rig
+    broker.vault.set_totp(SITE, LABEL, TotpSeed(Secret("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")))
+    got = ok(app.ask(api, "vault.saved_codes", {}))
+    (row,) = got["codes"]
+    assert (row["origin"], row["account"], got["total"], got["more"]) == (SITE, LABEL, 1, False)
+    sealed.open_box(phone.enc_key, sealed.SealedBox(epk=row["epk"], ct=row["ct"]), sealed.vault_key_info(SITE, LABEL, row["item"]))
+    new = {i: v for i, v in items().items() if v["kind"] == "phone_totp"}
+    assert ok(send(api, app, new, replace=True))["counts"]["totp"] == 1
+    assert ok(app.ask(api, "vault.saved_codes", {}))["codes"] == []
+    (account,) = broker.vault.accounts()
+    assert account.has_phone_code and not account.has_totp and row["item"] not in broker.vault.export()["items"]
 
 
 def test_nothing_readable_is_kept_or_logged(rig):

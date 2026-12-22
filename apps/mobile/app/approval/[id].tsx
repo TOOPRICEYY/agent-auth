@@ -5,6 +5,7 @@ import { ScrollView, Text } from "react-native";
 
 import { buildDecision, grantChoices, lacksKeys, type Choice } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
+import { hasPhoneCode } from "@/approvals/phoneCode";
 import { useRequest } from "@/approvals/useRequest";
 import { RelayRefused } from "@/relay/client";
 import { type CeremonyPlan, type CeremonyProblem, PROBLEM_TEXT, planCeremony } from "@/passkeys/ceremony";
@@ -23,7 +24,7 @@ import {
   Loading,
   NoKeysCard,
   SendingLabel,
-  OtpInput,
+  CodeCard,
   SentView,
   UnreachableView,
   isCode,
@@ -59,6 +60,7 @@ export default function ApprovalScreen() {
   const { state, secondsLeft, busy, error, send, retry } = useRequest("approval", id, true);
   const [ceremony, setCeremony] = useState<Ceremony | undefined>(undefined);
   const [otp, setOtp] = useState("");
+  const [typing, setTyping] = useState(false);
   const [sent, setSent] = useState<"approve" | "deny" | null>(null);
 
   const ready = state.kind === "ready" ? state : null;
@@ -138,7 +140,8 @@ export default function ApprovalScreen() {
   if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
 
   const { request } = state;
-  const needsCode = request.wants_otp && !isCode(otp);
+  const ownCode = hasPhoneCode(request, state.pairing.deviceId);
+  const needsCode = request.wants_otp && !(ownCode && !typing) && !isCode(otp);
   // A passkey request this phone cannot carry out can only be denied. Until
   // the plan is known, approving waits for it.
   const planning = !!request.webauthn && ceremony === undefined;
@@ -162,7 +165,7 @@ export default function ApprovalScreen() {
         <Text style={[rs.label, { color: theme.muted }]}>If you approve, it will</Text>
         {request.methods.map((m) => (
           <Text key={m} style={[rs.body, rs.left, { color: theme.text }]}>
-            • {METHOD_TEXT[m] ?? m}
+            • {m === "otp" && ownCode && !typing ? "enter one authenticator code from this phone" : (METHOD_TEXT[m] ?? m)}
           </Text>
         ))}
         <Text style={[rs.small, { color: theme.muted }]}>
@@ -200,7 +203,7 @@ export default function ApprovalScreen() {
 
       {keyless ? <NoKeysCard /> : null}
 
-      {request.wants_otp && !keyless ? <OtpInput value={otp} onChange={setOtp} /> : null}
+      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} /> : null}
 
       <ErrorText text={error} />
       <SendingLabel id={id} />

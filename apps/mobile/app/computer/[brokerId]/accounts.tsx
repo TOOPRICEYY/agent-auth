@@ -180,6 +180,11 @@ export default function Accounts() {
             onPress={() => router.push({ pathname: "/import", params: { brokerId } })}
             disabled={write.busy}
           />
+          <Button
+            label="Import from an authenticator app…"
+            onPress={() => router.push({ pathname: "/codes", params: { brokerId } })}
+            disabled={write.busy}
+          />
           <Field value={typed} onChangeText={setTyped} placeholder="Search sites and account names" clearButtonMode="while-editing" returnKeyType="search" />
           <Heading>
             {accounts.data ? (query ? `${total} matching “${query}”` : `${total} saved account${total === 1 ? "" : "s"}`) : "Saved accounts"}

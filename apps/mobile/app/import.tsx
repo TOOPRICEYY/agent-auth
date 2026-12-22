@@ -1,22 +1,20 @@
-import * as Crypto from "expo-crypto";
 import { router, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { AdminClient, AdminRefused } from "@/admin/client";
+import { AdminClient } from "@/admin/client";
 import { explain } from "@/admin/hooks";
 import { elsewhere, otherAddresses, withAddress } from "@/import/address";
 import { type Login, type ParsedExport, readExport } from "@/import/export";
-import { type ImportCounts, type Plan, type Progress, planImport, sealPlan, sendImport } from "@/import/run";
-import type { VaultItem } from "@/import/seal";
+import { Review } from "@/import/Review";
+import { type Plan, planImport } from "@/import/run";
 import { loadIdentity } from "@/storage/identity";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
-import { Banner, Button, Field, Heading, LinkText, Row, Toggle, styles } from "@/ui/controls";
+import { Banner, Button, Field, Heading, LinkText, Row, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
 import { available, isPending, onExport, receive } from "../modules/credential-exchange";
 
-const random = (n: number) => Crypto.getRandomBytes(n);
 const bare = (origin: string) => origin.replace(/^https:\/\//, "");
 const some = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 interface Picked {
@@ -118,7 +116,7 @@ export default function ImportScreen() {
       </View>
     );
   }
-  if (!data) return <HowTo error={error} />;
+  if (!data) return <HowTo error={error} brokerId={brokerId} />;
   if (!pairings.length) {
     return (
       <View style={styles.screen}>
@@ -157,7 +155,7 @@ export default function ImportScreen() {
   );
 }
 
-function HowTo({ error }: { error: string | null }) {
+function HowTo({ error, brokerId }: { error: string | null; brokerId?: string }) {
   const theme = useTheme();
   return (
     <ScrollView contentContainerStyle={styles.screen}>
@@ -174,6 +172,10 @@ function HowTo({ error }: { error: string | null }) {
               <Text style={{ color: theme.text, fontSize: 16 }}>{m.steps}</Text>
             </View>
           ))}
+          <Heading>Authenticator apps</Heading>
+          <LinkText onPress={() => router.replace({ pathname: "/codes", params: brokerId ? { brokerId } : {} })}>
+            Import codes from Google Authenticator, 2FAS, Aegis or a site&apos;s QR code ›
+          </LinkText>
           <Heading>Good to know</Heading>
           <Text style={{ color: theme.muted }}>
             Your logins stay in the other app: this makes a copy. If you change a password later, export that login again. Any other
@@ -355,120 +357,6 @@ function Addresses(props: {
         <Button label="Back" onPress={props.onBack} />
       </View>
     </View>
-  );
-}
-
-function Review(props: { plan: Plan; client: AdminClient; computer: string; source: string; onBack: () => void }) {
-  const theme = useTheme();
-  const { plan, computer } = props;
-  const [replace, setReplace] = useState(false);
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [counts, setCounts] = useState<ImportCounts | null>(null);
-  const [tooLong, setTooLong] = useState<string[]>([]);
-  const [stale, setStale] = useState(false);
-  // Kept across tries: after a lost answer the same items go again, and the computer stores them once.
-  const sealed = useRef<Record<string, VaultItem>[] | null>(null);
-  const sent = useRef(new Map<number, ImportCounts>());
-  const [begun, setBegun] = useState(false);
-
-  const logins = plan.ready.map((r) => r.login);
-  const passkeys = logins.reduce((n, l) => n + l.passkeys.length, 0);
-
-  async function go() {
-    setError(null);
-    setBegun(true);
-    try {
-      if (!sealed.current) {
-        setProgress({ phase: "sealing", done: 0, total: plan.ready.length });
-        const out = await sealPlan(plan, Math.floor(Date.now() / 1000), random, setProgress);
-        sealed.current = out.batches;
-        setTooLong(out.tooLong);
-      }
-      const prompt = `Import ${some(logins.length, "login")} to ${computer}`;
-      setCounts(await sendImport(props.client, prompt, sealed.current, { replace, source: props.source }, sent.current, setProgress));
-    } catch (e) {
-      setStale(e instanceof AdminRefused && e.code === "approvers_changed");
-      setError(explain(e));
-    } finally {
-      setProgress(null);
-    }
-  }
-
-  if (counts) {
-    const stored = [
-      counts.password ? some(counts.password, "password") : "",
-      counts.totp ? some(counts.totp, "authenticator code") : "",
-      counts.passkey ? some(counts.passkey, "passkey") : "",
-    ].filter(Boolean);
-    return (
-      <ScrollView contentContainerStyle={styles.screen}>
-        <Banner tone="ok" text={stored.length ? `Saved ${stored.join(", ")} on ${computer}.` : `Nothing new to save on ${computer}.`} />
-        {counts.skipped ? <Text style={{ color: theme.muted }}>{some(counts.skipped, "item was", "items were")} already there and left as they were.</Text> : null}
-        {tooLong.length ? <Banner text={`Not saved, too long to store: ${tooLong.map(bare).join(", ")}.`} /> : null}
-        {plan.unsealable.length ? <Banner text={`Not saved, because this phone may not approve for them: ${plan.unsealable.map(bare).join(", ")}.`} /> : null}
-        {plan.leftOut.length ? <LeftOut names={plan.leftOut} /> : null}
-        <Button filled label="Done" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} />
-      </ScrollView>
-    );
-  }
-  return (
-    <ScrollView contentContainerStyle={styles.screen}>
-      <Heading>To {computer}</Heading>
-      <Text style={{ color: theme.text, fontSize: 16 }}>
-        {logins.length ? `${some(logins.length, "login")} on ${some(new Set(logins.map((l) => l.origin)).size, "site")}.` : "Nothing here can be imported."} They are
-        encrypted on this phone, and the computer cannot read them until you approve a sign-in.
-      </Text>
-      {passkeys ? (
-        <Banner
-          text={`${passkeys === 1 ? "One is a passkey, and it is" : `${passkeys} are passkeys, and they are`} a copy of your own. To take a passkey back from the agent you would have to delete it at the site, which ends yours too. If a site lets you have several, giving the agent its own is safer.`}
-        />
-      ) : null}
-      {plan.alreadyStored ? (
-        <Row
-          title={`Replace ${some(plan.alreadyStored, "password or code", "passwords or codes")} already saved`}
-          detail="Off: the ones on the computer are kept."
-          right={<Toggle label="Replace what is already saved" value={replace} onChange={setReplace} disabled={begun} />}
-        />
-      ) : null}
-      {plan.blocked.length ? (
-        <Text style={{ color: theme.muted }}>The agent stays blocked from {plan.blocked.map(bare).join(", ")}.</Text>
-      ) : null}
-      {plan.unsealable.length ? (
-        <Banner text={`Left out, because this phone may not approve for them: ${plan.unsealable.map(bare).join(", ")}.`} />
-      ) : null}
-      {plan.leftOut.length ? <LeftOut names={plan.leftOut} /> : null}
-      <Banner text={error} />
-      {error && sent.current.size ? (
-        <Banner text={`Only ${sent.current.size} of ${sealed.current?.length} parts are saved so far. Try again sends the rest.`} />
-      ) : null}
-      <Button
-        filled
-        label={progress ? "" : error ? "Try again" : "Import with Face ID"}
-        busy={!!progress}
-        disabled={!logins.length || stale}
-        onPress={() => void go()}
-      />
-      {progress ? (
-        <Text style={{ color: theme.muted }}>
-          {progress.phase === "sealing" ? `Encrypting ${progress.done} of ${progress.total}…` : `Sending part ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
-        </Text>
-      ) : (
-        <Button label="Back" onPress={props.onBack} />
-      )}
-    </ScrollView>
-  );
-}
-
-/** Approvers this phone cannot vouch for: another device confirmed them, so their keys are only the computer's word. */
-function LeftOut({ names }: { names: Plan["leftOut"] }) {
-  const theme = useTheme();
-  return (
-    <Text style={{ color: theme.muted }}>
-      {names.map((d) => d.name).join(" and ")} will not be able to approve these sign-ins, because this phone has never scanned{" "}
-      {names.length === 1 ? "its code" : "their codes"}. To share the keys afterwards, run{" "}
-      {names.map((d) => `“agent-auth devices --grant ${d.id}”`).join(" and ")} on the computer and scan the code with this phone.
-    </Text>
   );
 }
 

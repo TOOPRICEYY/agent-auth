@@ -69,6 +69,7 @@ export default function RootLayout() {
         <Stack.Screen name="fill/[id]" options={{ title: "Fill in Chrome" }} />
         <Stack.Screen name="session/[id]" options={{ title: "Sign in Chrome" }} />
         <Stack.Screen name="import" options={{ title: "Import logins" }} />
+        <Stack.Screen name="codes" options={{ title: "Authenticator codes" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
         <Stack.Screen name="computer/[brokerId]/index" options={{ title: "Computer" }} />
         <Stack.Screen name="computer/[brokerId]/history" options={{ title: "History" }} />

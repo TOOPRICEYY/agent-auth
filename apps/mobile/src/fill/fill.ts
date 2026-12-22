@@ -2,6 +2,7 @@ import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import type { Releaser } from "../approvals/decide";
+import { hasPhoneCode, phoneCode } from "../approvals/phoneCode";
 import { verifyObject } from "../crypto/p256";
 import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
@@ -119,11 +120,11 @@ export function linkChoices(request: FillRequest): LinkScope[] {
 export const askedByAgent = (request: FillRequest): boolean => request.asked_by === "agent";
 
 /** For the screen: what will be put into Chrome, in words. */
-export function fillWhat(request: FillRequest): string {
+export function fillWhat(request: FillRequest, fromThisPhone = false): string {
   const parts: string[] = [];
   if (request.methods.includes("password")) parts.push("your username and password");
   if (request.methods.includes("totp")) parts.push("an authenticator code");
-  if (request.methods.includes("otp")) parts.push("the code you type below");
+  if (request.methods.includes("otp")) parts.push(fromThisPhone ? "one authenticator code from this phone" : "the code you type below");
   return parts.join(" and ");
 }
 
@@ -169,6 +170,7 @@ export function buildFillDecision(
   /** The extension, as pinned by this phone's camera. Required to approve. */
   pinned?: BrowserCard,
   releaser?: Releaser,
+  /** Typed by the owner. Left out, a phone that holds the login's seed works the code out. */
   otp?: string,
   /** With a deny of an agent's request: tell the broker the agent may not ask on this site again. */
   neverForAgent = false,
@@ -184,7 +186,8 @@ export function buildFillDecision(
     if (!browserMatches(request, pinned)) throw new FillMismatch();
     const choices = linkChoices(request);
     if (choices.length > 0 && (!link || !choices.includes(link))) throw new Error("Choose what the two addresses share first.");
-    if (request.wants_otp && !otp?.trim()) throw new Error("Type the code first.");
+    const code = otp?.trim() || (hasPhoneCode(request, deviceId) ? phoneCode(request, deviceId, releaser, nowS) : "");
+    if (request.wants_otp && !code) throw new Error("Type the code first.");
     for (const k of request.keys.filter((k) => k.device_id === deviceId)) {
       // Opened under the site and account on screen, as for any sign-in, so
       // a request that shows one site cannot carry another site's key. When
@@ -198,8 +201,8 @@ export function buildFillDecision(
         key.fill(0);
       }
     }
-    if (request.wants_otp && otp) {
-      sealedOtp = seal(pinned.enc_public_key, utf8(otp.trim()), fillOtpInfo(request.id), releaser.random);
+    if (request.wants_otp && code) {
+      sealedOtp = seal(pinned.enc_public_key, utf8(code), fillOtpInfo(request.id), releaser.random);
     }
   }
   const body: Omit<FillDecision, "browser_mac"> = {

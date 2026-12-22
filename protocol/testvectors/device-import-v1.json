@@ -58,22 +58,18 @@
     "itm_MI2BaIkOrTxxLr-_": {
       "origin": "https://github.com",
       "label": "gábe “work”",
-      "kind": "totp",
+      "kind": "phone_totp",
       "created": 1800000000,
       "meta": {},
       "ct": "Af0-bu8_IvEjVAiKdmODvU_-61qC1-qT0k_hSuvevAz4PApOGhj5ilsPLRReu0xLuQji-MMBPnHmCSoCt1E2rdMjH_PtbrVi9V2027JPsaWCaNjnoswC_Ee4KKn0rGKnHovszHlBeOw13FlS2j2Vs_PwHg",
       "keys": {
         "dev_phone": {
           "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
-          "ct": "Lq7sbw_edASDvkplS66YMoDotUkp5AjS8QI6zLda6UtFLAp2gBXCtWiilWwMdfShPrGoKyBRJUi47rTS"
-        },
-        "dev_mac": {
-          "epk": "BCfTnyVWPWDcZoEQ_IuCTZXRBSvlL2PVIl6oRbSrwpm57Xg0ElzfXMQ7I-QrVXztDvmnjYI4660h7L-VJpRIDFg",
-          "ct": "kdz5nxsCMvCVz7G7MRN9qqzWYnUvDy0BhPz6oQ6Cw9e-Lp02NOUzTNkU5oXMlyawiNl3AUiJhVr7AsPH"
+          "ct": "Lq7sbw_edASDvkplMOZV-LiQYWCsgWi-AXMnf3WRxFLSvWOuSCG0YGv16HBHV67NI0vxThcyOrrv5ccK"
         }
       }
     },
-    "itm_KKg5DeiOXt7TkAFo": {
+    "itm_kdz5nxsCMvCVz7G7": {
       "origin": "https://github.com",
       "label": "gábe “work”",
       "kind": "passkey",
@@ -83,15 +79,15 @@
         "credential_id": "Y3JlZC0x",
         "sign_count": 0
       },
-      "ct": "VhhPcjqxEdb5tQibUdFZOgvBvAjHX0UU0Ay023j8sFVIVEa1puwkpmbYT4Di1o9XHn8Bl75U9fNQlZ4HZ52G9wTUhQ1xSBA0gcRkjriQ8Jb9SM2inb5niSIvYElHIkzfR1qYiluXev0zqB2si66qv8snrdFGRdtLWk1mg1zxO_bP6ZthJGU76jz7yCXSjiHA345TEXGXxFz-XZB1UO4QwIDdgoAEDtvEhiYzi_U29CP592b_2nIMX2S2kbSkJyeymwog6KdwTYl9vOtJiz8QhnSrQ2zFDERIp-aQLyOYO7YA07ROESQf3GRPRFzc8au7lhk6tVOV6caRzon3jDXOctGjrmSX9G-oeQYAiuLsTjyjz5WesX5rF2d4o4Wg7B1iyrkGyQ90nqaJWnRlN1gK__bKn6ep9AjsVMw8i9bV0w",
+      "ct": "12geuWqpziziw3Zr4wi7T7DqkbI1c6KRqxFtJmcfOn4-1UeREBJcYUqxBw9cvLPfbO9QRVHWXikE7bbyNPLzFnVZSORAORrO6E2yYSZTrcxbkGEilrr-wxfJ3rOWQv_TRQfZ3TvY-NvnSBmmeVFM6EDl7VAvrZVo7Vw1jMD_S010iWRP7HbjeqdOrzVCtMLFFZk8yDvM99R-SKu87lcb-PglDyroav_ULK00LOUdJnK6QayG26fKvkgLbXbFhIn0O3u0YLsQvNxQMoYoNpL55tmX2-fZ-hrjLOTY7AYzCcYpwXWO1C0wXcrgCxbx9Un-1zKhzh0tZMY3YKqhPxoCWoC08Hyfp8O-31hlNA1liceD2-UpQpl7_8qilmJdlSawqgfR7d3h4B_ZZT2SYV_hEXPPmwxNrEFZ5fQ3ec8zRw",
       "keys": {
         "dev_phone": {
           "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
-          "ct": "3SzJW1omzl0Damd9BAOQq9KfVhTYb0tE-HePNmiTf-AeZDE8WlkdC30oNIO7_PUeUc_sWvQjQAzN1nTD"
+          "ct": "VhhPcjqxEdb5tQibAqMqFXsIg2T3Pdtx6C8tn1mlUgKR3WlxM1r8Av0imUY2qyqIJYtOsCnzQkAj0N4U"
         },
         "dev_mac": {
           "epk": "BCfTnyVWPWDcZoEQ_IuCTZXRBSvlL2PVIl6oRbSrwpm57Xg0ElzfXMQ7I-QrVXztDvmnjYI4660h7L-VJpRIDFg",
-          "ct": "1lC0E495mTE8cOjeb0rg9RiAvzkXgUNnMEph44TQDpJGKNQMQIRGk15jc1X1_eiWunlzGShKMw46-KdS"
+          "ct": "3SzJW1omzl0Damd9wzNwxQHSwcJJNkMzEvDarmbNtfnlblOHau4X2zi6ldUL6xINBPUyrvarp2rS1EL1"
         }
       }
     }

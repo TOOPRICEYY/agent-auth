@@ -111,6 +111,10 @@ export function openBox(secretKey: Uint8Array, box: SealedBox, info: Uint8Array)
 export const vaultKeyInfo = (origin: string, account: string, item: string): Uint8Array =>
   canonicalBytes({ purpose: "agent-auth/vault-key/v1", origin, account, item });
 
+/** For the key of a seed that only phones may use. A purpose of its own, so it cannot be asked for as a vault key. */
+export const codeKeyInfo = (origin: string, account: string, item: string): Uint8Array =>
+  canonicalBytes({ purpose: "agent-auth/phone-code-key/v1", origin, account, item });
+
 /** What the item's own ciphertext is bound to, so items cannot be swapped between accounts. */
 export const itemInfo = (origin: string, account: string, item: string): Uint8Array =>
   canonicalBytes({ purpose: "agent-auth/vault-item/v1", origin, account, item });

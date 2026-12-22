@@ -100,8 +100,9 @@ paired later, is an approver; it is not a second administrator.
 | `prompts.get` | read | | `unanswered_wait_s` (how long a site waits after a request nobody answered), `default_s` (30), `min_s` (0), `max_s` (600) |
 | `prompts.set` | write | `unanswered_wait_s` (whole seconds, 0 to 600) | as `prompts.get`. Applies at once, also to sites already waiting. The wait after a Deny and the limit on prompts are not settable |
 | `chrome.status` | read | | `available`, and when set up: `native_host`, `browsers`, `extensions_allowed` |
-| `vault.import_targets` | read | `origins` (1 to 500) | who an import would be encrypted to: `approvers[]` (each with its keys and the endorsement that vouches for it) and `sites`, by origin: `approvers`, `blocked`, `stored[]` (labels and kinds already there) |
+| `vault.import_targets` | read | `origins` (1 to 500) | who an import would be encrypted to: `approvers[]` (each with its keys and the endorsement that vouches for it) and `sites`, by origin: `approvers`, `blocked`, `stored[]` (labels and kinds already there); `phone_codes: true` where items of kind `phone_totp` are understood (a seed sealed to phones only; without it the phone leaves codes out) |
 | `vault.import_sealed` | write | `items` (1 to 500, by item id, as in `vault.json`), `replace`, `source` | `counts`: `password`, `totp`, `passkey`, `skipped`. The phone has already encrypted the items, so the broker never sees a secret. All or nothing per call; sending the same items again changes nothing. Errors: `no_approver`, `approvers_changed` |
+| `vault.saved_codes` | read | `after` (item id, optional) | `codes[]` (at most 100): authenticator seeds of kind `totp` that the asking device has a key for, as ciphertext with that key still sealed to it; `total`, `more`. The phone seals them again as `phone_totp` and sends them with `vault.import_sealed` and `replace` |
 | other vault.*, policy.*, devices.pair_start, devices.grant_keys | | | see `mac_ops.py` |
 
 A caller behind a relay should page: a full `vault.list` or `policy.get` for a
