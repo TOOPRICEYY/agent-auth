@@ -5,6 +5,8 @@ import { ActivityIndicator, AppState, FlatList, Linking, Pressable, RefreshContr
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { type Found, type Inbox, emptyInbox, fetchInbox } from "@/approvals/inbox";
+import { useOutbox } from "@/approvals/deliverAnswer";
+import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { routeFor } from "@/approvals/useRequest";
 import { transferSummary } from "@/transfer/transfer";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
@@ -58,6 +60,7 @@ export default function InboxScreen() {
   const [inbox, setInbox] = useState<Inbox | undefined>(undefined);
   const [pulling, setPulling] = useState(false);
   const [pushOff, setPushOff] = useState(false);
+  const answers = useOutbox();
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   // Only the newest refresh may write: a slow older one must not overwrite it.
   const latest = useRef(0);
@@ -102,6 +105,14 @@ export default function InboxScreen() {
     }, [refresh]),
   );
 
+  // An answer that arrived after its screen was left: its card goes now, not at the next poll.
+  const inFlight = answers.length;
+  const before = useRef(inFlight);
+  useEffect(() => {
+    if (inFlight < before.current) void refresh();
+    before.current = inFlight;
+  }, [inFlight, refresh]);
+
   // The countdown on each card, and dropping cards whose time ran out.
   useEffect(() => {
     const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
@@ -140,7 +151,8 @@ export default function InboxScreen() {
     );
   }
 
-  const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now) : [];
+  const sending = new Set(answers.filter((a) => a.state === "sending").map((a) => a.id));
+  const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now && !sending.has(f.signed.request.id)) : [];
   const several = pairings.length > 1;
   // Not said of a computer that cannot be reached: that is the bigger news, and stands above.
   const silent = pairings.filter((p) => p.push === false && !inbox?.unreachableComputers.some((u) => u.brokerId === p.brokerId));
@@ -155,6 +167,23 @@ export default function InboxScreen() {
       ListHeaderComponent={
         <View style={styles.gap}>
           <Stack.Screen options={{ headerRight: () => settings }} />
+          {answers.map((a) =>
+            a.state === "sending" ? (
+              <Banner key={a.id} text={`Sending your answer about ${a.subject} to ${a.computer}…`} />
+            ) : (
+              <Pressable
+                key={a.id}
+                accessibilityRole="button"
+                accessibilityHint={a.expiresAt > now ? "Opens the request" : "Dismisses this message"}
+                onPress={() => {
+                  if (a.expiresAt > now) router.push({ pathname: "/approval/[id]", params: { id: a.id } });
+                  else dismissAnswer(a.id);
+                }}
+              >
+                <Banner text={outcomeText(a, now) + (a.expiresAt > now ? "" : " Tap to dismiss.")} />
+              </Pressable>
+            ),
+          )}
           {inbox && inbox.unreachableComputers.length > 0 ? (
             <Banner
               text={`Can't reach ${inbox.unreachableComputers.map(computerLabel).join(" or ")}. Requests from there will not show. Check this phone's connection, and that Tailscale is on if you use it.`}

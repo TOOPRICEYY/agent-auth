@@ -2,6 +2,7 @@ import * as Crypto from "expo-crypto";
 import { useEffect, useState } from "react";
 import { ScrollView, Text } from "react-native";
 
+import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { relayFor } from "@/approvals/inbox";
 import { useRequest } from "@/approvals/useRequest";
 import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, fillWhat, parseBrowserCard } from "@/fill/fill";
@@ -18,6 +19,7 @@ import {
   FromComputer,
   GoneView,
   Loading,
+  SendingLabel,
   OtpInput,
   ScanButton,
   ScannerView,
@@ -96,7 +98,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
             : buildSessionDecision(request as SessionRequest, pairing.deviceId, verdict, now, pinned ?? undefined, releaser, never);
         return { decision, sig: k.sign(decision) } as Parameters<ReturnType<typeof relayFor>["decide"]>[1];
       });
-      await relayFor(pairing).decide(request.id, signed);
+      await deliverAnswer(pairing, request, request.origin, verdict, signed);
     });
     if (ok) setSent({ verdict, never });
   }
@@ -122,7 +124,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   }
   if (state.kind === "loading" || (ready && pinned === undefined)) return <Loading />;
   if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
-  if (state.kind === "gone") return <GoneView why={state.why} />;
+  if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
   if (scanner.scanning) {
     return <ScannerView scanner={scanner} hint="In Chrome: the agent-auth extension's menu, then “Link your phone”." />;
   }
@@ -223,6 +225,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       {wantsCode && pinned ? <OtpInput value={otp} onChange={setOtp} /> : null}
 
       <ErrorText text={error} />
+      <SendingLabel id={id} />
       <ExpiryLabel secondsLeft={secondsLeft} />
 
       {pinned && !mismatch ? (

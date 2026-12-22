@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ScrollView, Text } from "react-native";
 
 import { buildDecision, grantChoices, lacksKeys, type Choice } from "@/approvals/decide";
-import { relayFor } from "@/approvals/inbox";
+import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { useRequest } from "@/approvals/useRequest";
 import { RelayRefused } from "@/relay/client";
 import { type CeremonyPlan, type CeremonyProblem, PROBLEM_TEXT, planCeremony } from "@/passkeys/ceremony";
@@ -21,6 +21,7 @@ import {
   FromComputer,
   GoneView,
   Loading,
+  SendingLabel,
   OtpInput,
   SentView,
   UnreachableView,
@@ -111,7 +112,7 @@ export default function ApprovalScreen() {
         // a passkey whose private key no longer exists.
         undo = async () => {};
         try {
-          await relayFor(pairing).decide(request.id, signed);
+          await deliverAnswer(pairing, request, request.origin, choice.verdict, signed);
         } catch (e) {
           if (e instanceof RelayRefused && e.status >= 400 && e.status < 500) await sending().catch(() => {});
           throw e;
@@ -133,7 +134,7 @@ export default function ApprovalScreen() {
   }
   if (state.kind === "loading") return <Loading />;
   if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
-  if (state.kind === "gone") return <GoneView why={state.why} />;
+  if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
 
   const { request } = state;
   const needsCode = request.wants_otp && !isCode(otp);
@@ -208,6 +209,7 @@ export default function ApprovalScreen() {
       {request.wants_otp && !keyless ? <OtpInput value={otp} onChange={setOtp} /> : null}
 
       <ErrorText text={error} />
+      <SendingLabel id={id} />
       <ExpiryLabel secondsLeft={secondsLeft} />
 
       <ActionButton
