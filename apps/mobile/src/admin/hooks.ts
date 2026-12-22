@@ -53,6 +53,14 @@ export function explain(e: unknown): string {
 const answers = new Map<string, unknown>();
 const cacheKey = (client: AdminClient, op: string, args: string) => `${client.pairing.brokerId}\n${op}\n${args}`;
 
+/** Every answer still remembered for one read on one computer, with the arguments it was asked with. */
+export function remembered<T>(brokerId: string, op: string): { args: Record<string, unknown>; answer: T }[] {
+  const start = `${brokerId}\n${op}\n`;
+  return [...answers]
+    .filter(([key]) => key.startsWith(start))
+    .map(([key, answer]) => ({ args: JSON.parse(key.slice(start.length)) as Record<string, unknown>, answer: answer as T }));
+}
+
 /** Drop what is remembered about one computer (after unpairing it). */
 export function forgetAnswers(brokerId: string): void {
   for (const key of answers.keys()) if (key.startsWith(`${brokerId}\n`)) answers.delete(key);

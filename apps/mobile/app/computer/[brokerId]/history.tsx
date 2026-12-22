@@ -26,6 +26,7 @@ const OUTCOMES: Record<string, { word: string; tone: "ok" | "bad" | "plain" }> =
   "approval.denied": { word: "Denied", tone: "bad" },
   "approval.timeout": { word: "No answer", tone: "bad" },
   "approval.rejected": { word: "Refused by the computer", tone: "bad" },
+  "approval.switched": { word: "Changed to another account", tone: "plain" },
 };
 
 function describe(e: AuditEntry, outcome?: AuditEntry): { title: string; detail: string; tone: "ok" | "bad" | "plain" } {

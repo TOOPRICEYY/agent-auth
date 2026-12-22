@@ -298,6 +298,9 @@ struct VaultSection: View {
         } else if control.accounts.isEmpty {
             Text("The vault is empty.").foregroundColor(.secondary)
         }
+        ForEach(Array(control.agentDefaults.enumerated()), id: \.offset) { _, row in
+            AgentDefaultRow(row: row)
+        }
         if control.accounts.count > 8 {
             let shownCount = matching.count
             TextField("Filter \(control.accounts.count) accounts by site or name", text: $filter)
@@ -311,6 +314,30 @@ struct VaultSection: View {
             ForEach(Array(matching.enumerated()), id: \.offset) { _, account in
                 AccountRow(account: account)
             }
+        }
+    }
+}
+
+/// A default login the agent chose, with a way back.
+struct AgentDefaultRow: View {
+    @EnvironmentObject var control: ControlModel
+    let row: JSON
+
+    var body: some View {
+        let origin = row["origin"]?.stringValue ?? ""
+        let label = row["label"]?.stringValue ?? ""
+        let before = row["before"]?.stringValue
+        VStack(alignment: .leading, spacing: 4) {
+            Text(
+                verbatim: "Default changed by the agent, \(when(row["at"])): \(origin) now uses \(label)"
+                    + (before.map { ", not \($0)" } ?? "") + ". You still approve each sign-in."
+            )
+            .foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(before.map { "Go back to \($0)…" } ?? "Remove this default…") { control.setDefault(origin: origin, label: before) }
+                Button("Keep \(label)…") { control.setDefault(origin: origin, label: label) }
+            }
+            .disabled(control.busy)
         }
     }
 }
@@ -346,7 +373,14 @@ struct AccountRow: View {
                 Text(verbatim: origin).bold()
                 Text(verbatim: "[\(label)]").foregroundColor(.secondary)
                 if account["blocked"]?.boolValue == true { Text("blocked").foregroundColor(.orange) }
+                if account["default"]?.boolValue == true { Text("used by default").foregroundColor(.secondary) }
                 Spacer()
+                if let isDefault = account["default"]?.boolValue {
+                    Button(isDefault ? "Stop using by default…" : "Use by default…") {
+                        control.setDefault(origin: origin, label: isDefault ? nil : label)
+                    }
+                    .disabled(control.busy)
+                }
                 Menu("Remove") {
                     ForEach((account["methods"]?.arrayValue ?? []).compactMap(\.stringValue), id: \.self) { kind in
                         Button("The \(kind)…") { control.removeFromVault(origin: origin, label: label, kind: kind) }

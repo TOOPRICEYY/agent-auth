@@ -168,6 +168,7 @@ struct RequestCard: View {
     let item: PendingRequest
     @State private var ttl: Int64 = 0
     @State private var code = ""
+    @State private var others: [String]?
 
     private var request: ApprovalRequest { item.request }
 
@@ -279,6 +280,7 @@ struct RequestCard: View {
                 }
             }
             .disabled(model.busy)
+            otherAccount.disabled(model.busy)
             if model.answering == item.id {
                 HStack {
                     ProgressView().controlSize(.small)
@@ -289,6 +291,23 @@ struct RequestCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.4)))
+    }
+
+    @ViewBuilder private var otherAccount: some View {
+        if let others {
+            if others.isEmpty {
+                Text("No other account can be used here.").font(.callout).foregroundColor(.secondary)
+            } else {
+                Text("The computer asks again for the account you pick. Nothing is approved until you approve that.")
+                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(others, id: \.self) { label in
+                    Button("Use \(plain(label, limit: 60))…") { Task { await model.switchAccount(item, to: label) } }
+                }
+            }
+        } else {
+            Button("Use another account…") { Task { others = await model.otherAccounts(for: item) } }
+                .buttonStyle(.link)
+        }
     }
 
     private func row(_ label: String, _ value: String) -> some View {

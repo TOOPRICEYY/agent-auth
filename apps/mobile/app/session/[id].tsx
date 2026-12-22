@@ -4,5 +4,5 @@ import { BrowserRequestScreen } from "@/approvals/BrowserRequestScreen";
 
 export default function Screen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  return <BrowserRequestScreen mode="session" id={id} />;
+  return <BrowserRequestScreen key={id} mode="session" id={id} />;
 }
