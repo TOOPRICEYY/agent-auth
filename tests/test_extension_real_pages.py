@@ -52,14 +52,19 @@ def leftovers(page) -> list[str]:
     )
 
 
-def ask(rig, path: str, **body) -> dict:
-    """Open the page, have the agent ask, approve on the phone once, and return what the agent was told."""
+def ask(rig, path: str, then_code: bool = False, **body) -> dict:
+    """Open the page, have the agent ask, approve on the phone, and return what the agent was told.
+
+    `then_code`: the page asks for a code after the password, so the phone is asked a second time.
+    """
     if path:
         rig.page.goto(f"{rig.site.origin}{path}")
     answer = rig.agent_asks(**body)
     until(lambda: answer or rig.pending(), what="the phone or an answer")
     if not answer:
-        rig.phone_answers()
+        first = rig.phone_answers()
+        if then_code:
+            assert rig.phone_answers_code(first, answer).request.methods == ["totp"]
     until(lambda: answer, 60, "the agent's answer")
     assert rig.pending() == []
     rig.send({"type": "seen", "tabId": rig.tab()})
@@ -68,12 +73,8 @@ def ask(rig, path: str, **body) -> dict:
 
 @pytest.mark.parametrize("path", ["/steps", "/r/invoices", "/framed", "/busy", "/sauce", "/outside", "/shadow", "/shadow-closed", "/token"])
 def test_one_approval_signs_in(rig, path):
-    answer = ask(rig, path)
+    answer = ask(rig, path, then_code=path == "/r/invoices")
     assert answer["status"] == "filled", answer
-    if path == "/r/invoices":
-        rig.page.wait_for_url("**/r/code")
-        answer = ask(rig, "", fill="code")
-        assert answer["status"] == "filled", answer
     rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
     assert len(rig.site.attempts()) == (2 if path == "/r/invoices" else 1), rig.site.posts
     assert PASSWORD not in str(answer) and USERNAME not in str(answer)
@@ -101,12 +102,9 @@ def test_a_code_goes_into_one_box_per_digit(rig, kind):
 
 
 def test_a_single_page_app_with_no_form_and_six_code_boxes(rig):
-    answer = ask(rig, "/spa")
+    answer = ask(rig, "/spa", then_code=True)
     assert answer["status"] == "filled", answer
-    rig.page.get_by_text("Two-step verification").wait_for(timeout=5000)
     assert leftovers(rig.page) == []
-    answer = ask(rig, "", fill="code")
-    assert answer["status"] == "filled", answer
     rig.page.get_by_text("Welcome back").wait_for(timeout=5000)
     assert rig.site.attempts() == ["/api/login", "/api/code"]  # each once
 
@@ -232,9 +230,8 @@ def test_a_login_saved_for_a_neighbouring_address_is_pointed_out_and_not_used(ri
     from agent_auth.vault.base import PasswordLogin, Secret
 
     rig.vault.set_password("https://www.shop.example", "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
-    for route in ("agent-fill", "agent-session"):
-        r = rig.daemon.post(f"/browser/{route}", json={"url": "https://signin.shop.example/", "reason": "R"}, timeout=10).json()
-        assert r["status"] == "refused" and "https://www.shop.example" in r["detail"], r
+    r = rig.daemon.post("/browser/agent-session", json={"url": "https://signin.shop.example/", "reason": "R"}, timeout=10).json()
+    assert r["status"] == "refused" and "https://www.shop.example" in r["detail"], r
     assert rig.pending() == []
 
 

@@ -258,6 +258,12 @@ class Rig:
         assert r.status_code == 202
         return signed
 
+    def phone_answers_code(self, first: SignedFillRequest, answer: dict, **kw) -> SignedFillRequest:
+        """After an approved password: the request for the code, which comes with the agent knowing nothing of it."""
+        until(lambda: any(i != first.request.id for i in self.pending_ids()), what="the request for the code")
+        assert not answer
+        return self.phone_answers(**kw)
+
     # -- the agent
 
     def agent_asks(self, origin: str | None = None, **body) -> dict:
@@ -535,17 +541,28 @@ def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
     assert (seen.request.asked_by, seen.request.reason) == ("agent", "Reading your invoices.")
     assert (seen.request.origin, seen.request.account, seen.request.methods) == (rig.site.origin, "work", ["password"])
     assert seen.request.tab_title == "Sign in" or seen.request.tab_title  # whatever the page calls itself, as Chrome reports it
+    # The page then asks for a code. The phone is asked for it at once, as an approval of its own.
+    second = rig.phone_answers_code(seen, answer, before=lambda: until(lambda: rig.badge(tab), what="the digits on the toolbar button"))
+    assert second.request.methods == ["totp"] and second.request.asked_by == "agent" and second.request.follows
+    assert second.request.login_origin is None and second.request.link is None  # the same address: nothing to link
+    assert [path for path, _ in rig.site.posts][:1] == ["/login"]
     until(lambda: answer, what="the agent's answer")
-    assert answer["status"] == "filled" and "now asks for a code" in answer["detail"]
+    assert answer["status"] == "filled" and "then asked for a code" in answer["detail"], answer
     assert PASSWORD not in json.dumps(answer) and USERNAME not in json.dumps(answer)
-    # Submitted in the same step: the site has the login and the tab has moved on.
-    rig.page.wait_for_url("**/login/totp")
-    assert [path for path, _ in rig.site.posts] == ["/login"]
-    assert rig.badge(tab) == ""
-    # Nothing waits in the extension afterwards: the code is its own request and its own approval.
+    rig.page.wait_for_url("**/home")
+    assert len(rig.site.posts) == 2 and rig.badge(tab) == ""
+    # Nothing waits in the extension afterwards.
     assert rig.send({"type": "progress", "tabId": tab})["held"] is None
     rig.send({"type": "seen", "tabId": tab})
 
+
+def test_the_agent_asks_for_a_code_alone(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    tab = rig.tab()
+    rig.page.fill("input[name=username]", USERNAME)
+    rig.page.fill("input[name=password]", PASSWORD)
+    rig.page.press("input[name=password]", "Enter")
+    rig.page.wait_for_url("**/login/totp")
     answer = rig.agent_asks(fill="code")
     seen = rig.phone_answers()
     assert seen.request.methods == ["totp"] and seen.request.asked_by == "agent"
@@ -563,11 +580,11 @@ def test_a_tab_on_the_site_is_filled_even_behind_another_and_no_tab_means_nothin
     front.goto(f"{rig.other_origin}/login")
     front.bring_to_front()
     answer = rig.agent_asks()
-    rig.phone_answers()
+    rig.phone_answers_code(rig.phone_answers(), answer)
     until(lambda: answer, what="the agent's answer")
     assert answer["status"] == "filled", answer
-    rig.page.wait_for_url("**/login/totp")
-    assert [path for path, _ in rig.site.posts] == ["/login"]
+    rig.page.wait_for_url("**/home")
+    assert len(rig.site.posts) == 2
     assert front.input_value("input[name=password]") == ""  # the other site's page is untouched
     rig.send({"type": "seen", "tabId": rig.tab()})
     # Naming the other site does not help where the owner has not allowed filling.
