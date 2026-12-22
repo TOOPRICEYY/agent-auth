@@ -364,3 +364,15 @@ async def test_the_key_must_be_the_guarded_chromes_own(tmp_path):
     with pytest.raises(AgentFillRefused):
         fills.check_key(wish, "BAAA" + "A" * 80)
     assert (await asking)["status"] == "failed"
+
+
+@pytest.mark.parametrize(("made_for", "other"), [("", "g1"), ("g1", "")])
+async def test_a_poll_across_the_guard_does_not_stop_a_request_under_way(tmp_path, made_for, other):
+    fills = AgentFills(tmp_path / "blocked.json", AuditLog(tmp_path / "audit.jsonl"))
+    await fills.next(0, "a", "Meant Ab3d", made_for)
+    asking = asyncio.create_task(fills.ask(origin=SITE, url=LOGIN, account="work", methods=["password"], reason="", guard=made_for))
+    wish = await fills.next(1, "a", "Meant Ab3d", made_for)
+    await fills.next(0, "b", "Other Zz9z", other)
+    assert not wish.outcome.done() and not wish.gone.is_set()
+    fills.finish(wish.id, "filled", "")
+    assert (await asking)["status"] == "filled"

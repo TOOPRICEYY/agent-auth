@@ -143,6 +143,15 @@ To settle it once, set `AGENT_AUTH_BROWSER` to that name in the environment of
 the agent's `agent-auth mcp`. The answer to the agent names the Chrome that was
 signed in or filled.
 
+If the agent does not say, and a second Chrome is heard from for the first time
+while its request is under way, the request is stopped and taken off the phone,
+and the agent has to say which it meant. A second Chrome that has never run
+since it was installed is not known about, so set `AGENT_AUTH_BROWSER` where
+you use two.
+
+`agent-auth chrome list` shows the names. One you no longer use drops out after
+a week, or at once with `agent-auth chrome forget "Chrome Ab3d"`.
+
 The broker also checks that the key a login is sealed to belongs to the Chrome
 the request is for.
 

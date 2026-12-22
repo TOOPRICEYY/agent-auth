@@ -26,7 +26,14 @@ def test_only_the_chrome_the_agent_drives_is_signed_in(tmp_path):
         mine = {h: getattr(r, h) for h in HANDLES}
         r.profile = tmp_path / "agents-profile"
         shutil.copytree(mine["profile"] / "NativeMessagingHosts", r.profile / "NativeMessagingHosts")
+        # A request made while only the first Chrome is known, still on the phone when the second one starts.
+        mine["page"].goto(f"{r.site.origin}/login")
+        early = r.agent_signs_in()
+        until(r.pending_ids, what="a request on the phone")
         r.open_chrome()  # from here on, r is the agent's Chrome
+        until(lambda: early, 10, "the agent to be told")
+        assert early["status"] == "needs_choice" and "showed up" in early["detail"], early
+        until(lambda: not r.pending_ids(), 5, "the request to leave the phone")
         contexts.append(r.context)
         assert r.browser_key != mine["browser_key"]
         # The owner gives it a name on its options page.

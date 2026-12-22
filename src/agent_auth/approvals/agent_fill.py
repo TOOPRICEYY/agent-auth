@@ -66,6 +66,7 @@ class Wish:
     claimed: bool = False
     gone: asyncio.Event = field(default_factory=asyncio.Event)  # the browser that took it on is no longer there
     browser: str = ""  # the one Chrome it is for, by name; "" only while no Chrome has said its name
+    named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
     taken_by: str = ""  # the name of the Chrome that took it
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
@@ -164,10 +165,41 @@ class AgentFills:
         latest = sorted(known.items(), key=lambda kv: -kv[1][1])[:MAX_BROWSERS]
         write_private(self._known_path, json.dumps(dict(latest), indent=2))
 
-    def _forget(self, name: str) -> None:
+    def _drop(self, chrome: str) -> None:
         known = self._known()
-        if known.pop(mark(name), None):
+        if known.pop(chrome, None):
             write_private(self._known_path, json.dumps(known, indent=2))
+
+    def _called(self, asked: str) -> list[str]:
+        """The known Chromes that `asked` can mean: the one of that name, or else those whose name starts so."""
+        names, want = [name for name, _ in self._known().values()], asked.strip().lower()
+        return [n for n in names if n.lower() == want] or [n for n in names if want and n.lower().startswith(want)]
+
+    def forget(self, asked: str) -> str | None:
+        """For the owner: a Chrome that is no longer used. One that still is comes back at its next poll."""
+        hits = self._called(asked)
+        if len(hits) != 1:
+            return None
+        self._drop(mark(hits[0]))
+        self._audit.append("agent_fill.browser_forgotten", browser=hits[0])
+        return hits[0]
+
+    def _another_came(self, name: str) -> None:
+        """A Chrome is heard from. If a request is under way for another, picked only because it was the only one
+        known, that pick is in doubt now: stop it, and take it off the phone, before the wrong one is signed in."""
+        wish = self._wish
+        if wish is None or wish.guard or wish.named or wish.outcome.done() or not (wish.browser or wish.collected):
+            return
+        meant = wish.browser or wish.taken_by
+        if mark(name) == mark(meant):
+            return
+        self.finish(
+            wish.id, "needs_choice",
+            f"Another linked Chrome, “{name or 'one that does not say its name'}”, showed up while this request was under way in "
+            f"“{meant or 'Chrome'}”, so it was stopped unless it had just finished there. Ask again with `browser`, the name of "
+            "the one you are driving. If you do not know which that is, ask the user. Do not guess",
+        )
+        wish.gone.set()
 
     def _listening(self) -> list[str]:
         since = self._clock() - SILENT_S
@@ -184,8 +216,7 @@ class AgentFills:
         known = self.browsers()
         listed = ", ".join(f"“{name}”" + ("" if here else " (not open now)") for name, here in known)
         if asked:
-            want = asked.strip().lower()
-            hits = [n for n, _ in known if n.lower() == want] or [n for n, _ in known if n.lower().startswith(want)]
+            hits = self._called(asked)
             if len(hits) == 1:
                 return hits[0]
             raise WhichBrowser(f"no one linked Chrome is called “{asked[:60]}”. Linked: {listed or 'none has been heard from yet'}")
@@ -193,7 +224,8 @@ class AgentFills:
             raise WhichBrowser(
                 f"several Chromes are linked: {listed}. Give `browser`, the name of the one you are driving, so that the "
                 "right one is signed in. If you do not know which that is, ask the user: each shows its name on the "
-                "options page of its agent-auth extension. Do not guess"
+                "options page of its agent-auth extension. Do not guess. One that is no longer used, the user can remove "
+                "with `agent-auth chrome forget NAME`"
             )
         nameless = self._listening().count("")
         if nameless > 1 or (nameless and known):
@@ -220,6 +252,7 @@ class AgentFills:
         wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80])
         wish.guard = guard
         wish.browser = self._guarded.get(guard, ("", 0))[0] if guard else self._for(browser)
+        wish.named = bool(browser)
         self._wish = wish
         self._arrived.set()
         self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind, browser=wish.browser)
@@ -264,11 +297,15 @@ class AgentFills:
         self._polls += 1
         if guard:
             self._guarded = {guard: (name, self._clock())} | {g: v for g, v in self._guarded.items() if g != guard and v[1] >= self._clock() - SILENT_S}
-            self._forget(name)  # it may have been opened without the guard before
+            self._drop(mark(name))  # it may have been opened without the guard before
         else:
+            before = self._listeners.get(listener, ("", 0))[0]
+            if name and before and mark(before) != mark(name):
+                self._drop(mark(before))  # the same Chrome with a new key: its old name is nobody's now
             self._listeners[listener] = (name, self._clock())
             if name:
                 self._remember(name)
+            self._another_came(name)
         try:
             return await self._next(wait_s, listener, name, guard)
         except asyncio.CancelledError:
