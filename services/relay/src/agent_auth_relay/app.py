@@ -11,6 +11,7 @@ import os
 import time
 from pathlib import Path
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
@@ -33,6 +34,8 @@ from agent_auth_relay.store import (
 log = logging.getLogger("agent_auth_relay")
 MAX_WAIT_S = 30
 REDELIVER_S = admin_channel.REDELIVER_S
+PUSH_REPORT_S = 2.0  # how long posting a request waits to learn whether its push went out
+PUSH_RETRY_S = (1.0, 4.0)
 PAIRING_KEEP_S = 120  # a device's answer to a pairing code; the code itself lasts five minutes
 # The largest body any endpoint takes is one hand-off frame; the rest is JSON around it.
 MAX_BODY_BYTES = MAX_FRAME_BYTES + 64 * 1024
@@ -172,7 +175,8 @@ def bind_host() -> str:
 
 def create_app(store: Store | None = None, providers: dict[str, push.PushProvider] | None = None) -> FastAPI:
     store = store or Store(state_path())
-    providers = providers if providers is not None else push.from_env()
+    push_failed: set[str] = set()  # asked for in the settings, and not working
+    providers = providers if providers is not None else push.from_env(push_failed)
     admin_token = load_admin_token()
     # No interactive documentation or schema: nothing here is for browsing,
     # and the page would be served to anyone who can reach the port.
@@ -199,11 +203,33 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         if len(json.dumps(envelope)) > MAX_ENVELOPE_BYTES:
             raise HTTPException(413, "envelope too large")
 
+    ringing: set[asyncio.Task] = set()  # held, or the event loop may drop a task nobody refers to
+
+    async def ring(box: Mailbox, provider: push.PushProvider, target: str, request_id: str, expires_at: int) -> bool:
+        """Push once, and again after a failure: a doorbell lost to a network blip is a login nobody hears about."""
+        for pause in (*PUSH_RETRY_S, None):
+            try:
+                await provider.send(target, request_id, max(1, int(expires_at - time.time())))
+                return True
+            except Exception as e:  # a failed push must not lose the request
+                log.warning("push failed: %s", type(e).__name__)
+                # Only a network failure or the service's own fault is worth a retry; "no such device" is not.
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                if pause is None or not (isinstance(e, httpx.TransportError) or (status or 0) >= 500):
+                    return False
+            await asyncio.sleep(pause)
+            req = box.requests.get(request_id)
+            if req is None or req.decisions or expires_at <= time.time():
+                return False  # answered or withdrawn meanwhile: do not ring for nothing
+        return False
+
     @app.get("/healthz")
     async def healthz():
         # Which push services are switched on (names only), so the admin apps can
         # say whether a request will wake a phone or wait for the app to be opened.
-        return {"ok": True, "push": sorted(providers)}
+        # `push_failed` is what the settings ask for and could not be switched
+        # on: without it a relay with a lost key looks like one that is well.
+        return {"ok": True, "push": sorted(providers), "push_failed": sorted(push_failed)}
 
     @app.post("/v1/mailboxes", status_code=201)
     async def create_mailbox(authorization: str | None = Header(default=None)):
@@ -266,21 +292,29 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         small(body.envelope)
         if body.expires_at <= time.time():
             raise HTTPException(400, "already expired")
+        known = box.requests.get(body.id)
+        if known is not None and known.envelope == body.envelope:
+            # The broker did not hear our first answer and asked again. The
+            # request is here, perhaps already answered: keep it, ring nobody twice.
+            return {"ok": True, "pushed": False}
         if len(box.pending()) >= MAX_PENDING:
             raise HTTPException(429, "too many pending requests")
         box.requests[body.id] = PendingRequest(body.id, body.expires_at, body.envelope)
-        pushed = False
         # Every approver that registered is woken, not only the one that registered last.
-        for name, target in list(box.push_targets):
-            provider = providers.get(name)
-            if provider is None:
-                continue
-            try:
-                await provider.send(target, body.id, max(1, int(body.expires_at - time.time())))
-                pushed = True
-            except Exception as e:  # a failed push must not lose the request
-                log.warning("push failed: %s", type(e).__name__)
-        return {"ok": True, "pushed": pushed}
+        rings = [
+            asyncio.create_task(ring(box, providers[name], target, body.id, body.expires_at))
+            for name, target in list(box.push_targets)
+            if name in providers
+        ]
+        if not rings:
+            return {"ok": True, "pushed": False}
+        # The request is in the mailbox already, so a slow push service holds
+        # up nothing: the rest of the ringing goes on after this answer.
+        ringing.update(rings)
+        for task in rings:
+            task.add_done_callback(ringing.discard)
+        done, _ = await asyncio.wait(rings, timeout=PUSH_REPORT_S)
+        return {"ok": True, "pushed": any(t.result() for t in done)}
 
     @app.get("/v1/mailboxes/{mailbox_id}/requests")
     async def list_requests(box: Mailbox = Depends(box_as("device"))):
@@ -412,6 +446,8 @@ def main() -> None:
         create_app(),
         host=bind_host(),
         port=int(os.environ.get("RELAY_PORT", "8787")),
+        # Long polls are always open. Without a limit a restart waits for them, up to half a minute of no relay.
+        timeout_graceful_shutdown=1,
         log_level="info",
     )
 

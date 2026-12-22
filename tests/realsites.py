@@ -1,0 +1,306 @@
+"""Sign-in pages in the shapes real sites use, for the Chrome extension and the broker's own browser.
+
+tests/fakesite.py is one plain form after another. Real sites are not: they
+draw the form with JavaScript, put no <form> around it, ask for the name and
+the password on different steps, hide fields inside web components or frames,
+split a code over six boxes and send it by themselves, keep the session in
+localStorage, or ask for a passkey the moment the page loads. Each path below
+is one such shape. All check what they are sent on the server and record it,
+so a test can tell a real sign-in from a page that merely looks changed, and
+can count: a password or a code sent twice is a bug.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import threading
+import time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from agent_auth.auth.totp import totp
+from fakesite import PASSKEY, PASSWORD, SEED, USERNAME
+
+# What the scripted pages share: talking to the server, and drawing "signed in".
+COMMON = """<style>.row{margin:8px} .box{width:2em}</style><script>
+const api = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
+const home = (el) => { (el || document.getElementById("app")).innerHTML = "<h1>Welcome back</h1><p>Your invoices</p>"; };
+</script>"""
+
+SIX_BOXES = """<h2>Two-step verification</h2><p>Enter the 6-digit code from your authenticator app.</p><div id="code">""" + "".join(
+    f'<input class="box" type="text" inputmode="numeric" maxlength="1" aria-label="Digit {i} of 6"{" autocomplete=one-time-code" if i == 1 else ""}>'
+    for i in range(1, 7)
+) + "</div>"
+
+# The ways sites draw one box per digit. None says what it is for except in the text around it.
+_BOX = {
+    "tel": '<input type="tel" class="pin" id="pin-{i}" maxlength="1">',
+    "number": '<input type="number" class="pin" style="width:80px;height:80px">',  # no maxlength: the script cuts it
+    "hidden": '<input type="password" class="pin" maxlength="1">',
+    "waking": '<input type="text" class="pin" maxlength="1"{off}>',  # each wakes up once the one before it is filled
+    "keys": '<input type="tel" class="pin" maxlength="1" name="d{i}">',  # listens to keys, as older pages do
+    "paste": '<input type="tel" class="pin"{first}>',  # the first takes a pasted code
+}
+_ROW_SCRIPT = """<script>
+const pins = [...document.querySelectorAll(".pin")], ok = document.getElementById("ok"), whole = document.querySelector("[name=code]");
+const kind = "%s";
+pins.forEach((b, i) => b.addEventListener(kind === "keys" ? "keyup" : "input", (e) => {
+  if (kind === "number" && e.data == null) { b.value = ""; return; }
+  if (pins[i + 1]) { pins[i + 1].disabled = false; pins[i + 1].focus(); }
+  whole.value = pins.map((p) => p.value).join("");
+  ok.disabled = whole.value.length !== 6;
+}));
+</script>"""
+
+
+# As accounts.ebay.com asks (seen in a real sign-in, by its accessible names): no form and no button that sends it.
+EBAY = """<title>Account Access - Hub Page</title><div id="app"><h1>Enter security code</h1><p>Use the code from your authenticator app.</p>
+<p>Enter single digit in each field. Focus will be automatically shifted to the next field.</p><div>""" + "".join(
+    f'<span><input type="text" aria-label="Security code digit {i}." style="width:72px;height:72px"></span>' for i in range(1, 7)
+) + """</div><button>Other instant verification options</button><button>I need help</button></div>""" + COMMON + """<script>
+const boxes = [...document.querySelectorAll("input")];
+boxes[0].focus();
+boxes.forEach((b, i) => b.addEventListener("input", async () => {
+  b.value = b.value.slice(-1);
+  if (b.value && boxes[i + 1]) boxes[i + 1].focus();
+  const code = boxes.map((x) => x.value).join("");
+  if (code.length === 6) { const r = await api("/api/code", { code }); if (r.ok) home(); else document.title = "bad code"; }
+}));</script>"""
+
+
+def digits(kind: str) -> str:
+    if kind == "ebay":
+        return EBAY
+    row = "".join(
+        _BOX[kind].format(i=i, off=" disabled" if i else "", first=' maxlength="1"' if i else ' maxlength="6" autocomplete="one-time-code"')
+        for i in range(6)
+    )
+    return (
+        '<h1>Verify it is you</h1><p>Enter the code from your authenticator app.</p>'
+        f'<form method="post" action="/r/code"><div>{row}</div><input type="hidden" name="code"><button id="ok" disabled>Continue</button></form>'
+        + _ROW_SCRIPT % kind
+    )
+
+
+# A single-page app: no <form>, the page keeps its own copy of what was typed (as React does), the
+# button wakes up a moment after both are there, and the code goes off by itself on the sixth digit.
+SPA = COMMON + """<header><button>Menu</button> <input type="search" placeholder="Search"></header><div id="app"></div><script>
+const app = document.getElementById("app"), state = { user: "", pass: "" };
+setTimeout(() => {
+  app.innerHTML = `<h1>Log in</h1><div class="row"><label>Email or username <input id="u" type="text"></label></div>
+    <div class="row"><label>Password <input id="p" type="password"></label><button id="eye" aria-label="Show password">show</button></div>
+    <div class="row"><button id="google">Continue with Google</button></div><div class="row"><button id="go" disabled>Log in</button></div>
+    <a href="#">Forgot password?</a>`;
+  const go = document.getElementById("go"), wake = () => setTimeout(() => { go.disabled = !(state.user && state.pass); }, 60);
+  document.getElementById("u").addEventListener("input", (e) => { state.user = e.target.value; wake(); });
+  document.getElementById("p").addEventListener("input", (e) => { state.pass = e.target.value; wake(); });
+  document.getElementById("eye").onclick = () => { document.getElementById("p").type = "text"; };
+  document.getElementById("google").onclick = () => { document.title = "went to google"; };
+  go.onclick = async () => {
+    go.disabled = true;
+    const r = await api("/api/login", { username: state.user, password: state.pass });
+    if (!r.ok) { app.insertAdjacentHTML("beforeend", "<p role=alert>Wrong username or password</p>"); return; }
+    app.innerHTML = `%s`;
+    const boxes = [...document.querySelectorAll("#code input")];
+    boxes.forEach((b, i) => b.addEventListener("input", async () => {
+      if (b.value && boxes[i + 1]) boxes[i + 1].focus();
+      const code = boxes.map((x) => x.value).join("");
+      if (code.length === 6) { const r = await api("/api/code", { code }); if (r.ok) home(); else document.title = "bad code"; }
+    }));
+  };
+}, 300);</script>""" % SIX_BOXES
+
+# Name first, then the password in the same page: the first step stays in the document, hidden.
+STEPS = COMMON + """<div id="app"><form id="one"><h1>Sign in</h1><input type="text" name="identifier" autocomplete="username"><button>Next</button></form>
+<form id="two" style="display:none"><h1>Welcome</h1><input type="password" name="credential" autocomplete="current-password">
+<label><input type="checkbox"> Keep me signed in</label><button type="submit">Sign in</button></form></div><script>
+document.getElementById("one").onsubmit = (e) => { e.preventDefault(); setTimeout(() => {
+  document.getElementById("one").style.display = "none"; document.getElementById("two").style.display = ""; }, 900); };
+document.getElementById("two").onsubmit = async (e) => { e.preventDefault();
+  const r = await api("/api/login?whole", { username: document.querySelector("[name=identifier]").value, password: document.querySelector("[name=credential]").value });
+  if (r.ok) home(); else document.title = "refused"; };</script>"""
+
+# The same over separate pages and redirects.
+R_NAME = """<h1>Sign in</h1><form method="post" action="/r/name"><input name="login" type="text" autocomplete="username"><button>Continue</button></form>"""
+R_PASS = """<h1>Enter your password</h1><form method="post" action="/r/pass"><input type="hidden" name="login" value="%s">
+<input name="password" type="password"><button>Sign in</button></form>"""
+
+# A form with things in the way: a submit-type "Show" button first, single sign-on buttons, a trap
+# field no person sees, a sign-up box beside it, and a server that wants to know which button was pressed.
+BUSY = """<form action="/subscribe"><input type="email" name="newsletter" placeholder="Your email"><button>Subscribe</button></form>
+<form method="post" action="/busy"><h1>Sign in</h1>
+<input name="user_url" style="position:absolute;left:-9999px" tabindex="-1"><input name="login" type="text">
+<input name="password" type="password"><button onclick="event.preventDefault(); this.form.password.type = 'text'">Show</button>
+<button name="with" value="sso">Sign in with SSO</button><button name="action" value="login">Sign in</button>
+<button name="action" value="reset">Forgot password</button></form>"""
+
+# Field names no list has, and nothing else to go by but the placeholder (saucedemo.com's shape).
+SAUCE = """<form method="post" action="/plain"><input class="input_error form_input" placeholder="Username" type="text" data-test="username" id="user-name" name="user-name">
+<input placeholder="Password" type="password" name="password" id="password"><input type="submit" id="login-button" value="Login"></form>"""
+
+FRAMED = """<h1>Shop</h1><p>Please sign in to continue</p><iframe src="/framed/form" width="400" height="200"></iframe>"""
+# The name box belongs to the form without being inside it.
+OUTSIDE = """<h1>Sign in</h1><div><input name="username" form="login"></div><form id="login" method="post" action="/plain">
+<input name="password" type="password"><button>Sign in</button></form>"""
+# Everything on one form: the person has typed the name and password, and wants the code.
+TOGETHER = """<h1>Sign in</h1><form method="post" action="/together"><input name="username"><input name="password" type="password">
+<label>Authenticator code <input name="code" autocomplete="one-time-code" inputmode="numeric"></label><button>Sign in</button></form>"""
+
+# The password here, the code on another address of the same site (site.code_at), as eBay does it.
+FAR = """<h1>Sign in</h1><form method="post" action="/far"><input name="username"><input name="password" type="password"><button>Sign in</button></form>"""
+
+FRAMED_FORM = """<form method="post" action="/plain" target="_top"><input name="username"><input name="password" type="password"><button>Sign in</button></form>"""
+
+# Web components: the fields live in shadow trees, one of them closed.
+SHADOW = COMMON + """<div id="app"><login-card></login-card></div><script>
+customElements.define("text-field", class extends HTMLElement { connectedCallback() {
+  const r = this.attachShadow({ mode: "open" }); r.innerHTML = `<input name="${this.getAttribute("name")}" type="${this.getAttribute("type")}">`; this.box = r.firstChild; } });
+customElements.define("login-card", class extends HTMLElement { connectedCallback() {
+  const r = this.attachShadow({ mode: "%s" });
+  r.innerHTML = `<h1>Sign in</h1><text-field name="username" type="text"></text-field><text-field name="password" type="password"></text-field><button>Sign in</button>`;
+  r.querySelector("button").onclick = async () => { const [u, p] = [...r.querySelectorAll("text-field")].map((f) => f.box.value);
+    const a = await api("/api/login?whole", { username: u, password: p }); if (a.ok) home(); }; } });</script>"""
+
+# The session is a token in localStorage, not a cookie, and the signed-out page asks for the name only.
+TOKEN = COMMON + """<div id="app">Loading...</div><script>
+const app = document.getElementById("app");
+const ask = () => { app.innerHTML = `<h1>Sign in to Tokens</h1><form><input name="email" type="text" autocomplete="username"><button>Continue</button></form>`;
+  app.querySelector("form").onsubmit = (e) => { e.preventDefault(); const username = app.querySelector("input").value;
+    app.innerHTML = `<h1>Sign in to Tokens</h1><form><input name="password" type="password"><button>Sign in</button></form>`;
+    app.querySelector("form").onsubmit = async (e) => { e.preventDefault();
+      const r = await api("/api/token", { username, password: app.querySelector("input").value });
+      if (r.ok) { localStorage.setItem("access_token", r.token); show(); } else ask(); }; }; };
+const show = async () => { const r = await api("/api/me", { token: localStorage.getItem("access_token") }); setTimeout(() => r.ok ? home() : ask(), 400); };
+show();</script>"""
+
+# A passkey page that asks as it loads (conditional mediation: the browser offers the passkey in the
+# name box's autofill), and has no passkey button at all.
+CONDITIONAL = COMMON + PASSKEY.split("</button>", 2)[2].replace("async function login()", "async function unused()") + """<div id="app"><h1>Sign in</h1>
+<form onsubmit="return false"><input name="email" type="text" autocomplete="username webauthn"><button>Next</button></form></div><script>
+(async () => { try {
+  const a = await navigator.credentials.get({ mediation: "conditional", signal: new AbortController().signal,
+    publicKey: { challenge, rpId: "localhost", userVerification: "preferred" } });
+  window.assertion = { id: a.id, authData: b64(a.response.authenticatorData), signature: b64(a.response.signature), clientDataJSON: b64(a.response.clientDataJSON) };
+  document.title = "asserted"; home();
+} catch (e) { document.title = "error:" + e.name; } })();</script>"""
+
+CODE_FORM = """<h1>Verify it's you</h1><p>Open your authenticator app and enter the code.</p><a href="#">Send me an SMS instead</a>
+<form method="post" action="/r/code"><input name="answer" type="tel" autocomplete="off" aria-label="Security code"><button>Verify</button></form>"""
+# Signed in, with a box where whatever is typed is published: a code must never end up there.
+HOME = """<h1>Welcome back</h1><p>Your invoices</p><form method="post" action="/message"><input name="body" placeholder="Write a message"><button>Post</button></form>"""
+
+
+class RealSite:
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, dict]] = []
+        self.sessions: set[str] = set()
+        self.tokens: set[str] = set()
+        self.code_at = ""  # another address of this site, where /far sends a good password for the code
+        site = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _reply(self, body: str, status: int = 200, headers: dict | None = None, kind: str = "text/html; charset=utf-8"):
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Cache-Control", "no-store")
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def _page(self, body: str):
+                self._reply(f"<!doctype html><title>t</title>{body}")
+
+            def _go(self, where: str, cookie: str | None = None):
+                self._reply("", 303, {"Location": where, **({"Set-Cookie": cookie} if cookie else {})})
+
+            def _json(self, value: dict, cookie: str | None = None):
+                self._reply(json.dumps(value), 200, {"Set-Cookie": cookie} if cookie else None, "application/json")
+
+            def _signed_in(self) -> bool:
+                jar = SimpleCookie(self.headers.get("Cookie", ""))
+                return "sid" in jar and jar["sid"].value in site.sessions
+
+            def _new_session(self) -> str:
+                sid = secrets.token_urlsafe(12)
+                site.sessions.add(sid)
+                return f"sid={sid}; Path=/; HttpOnly; SameSite=Lax"
+
+            def do_GET(self):
+                path = urlsplit(self.path).path
+                if path == "/stall":  # an embedded script that never arrives
+                    return time.sleep(30)
+                if path == "/stalled":
+                    return self._page(FRAMED_FORM + f'<iframe src="http://127.0.0.1:{site.port}/stalling"></iframe>')
+                if path == "/stalling":
+                    return self._page('<script src="/stall"></script>')
+                pages = {
+                    "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/outside": OUTSIDE, "/together": TOGETHER, "/far": FAR, "/plain-form": FAR.replace("/far", "/plain"), "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
+                    "/r/name": R_NAME, "/r/code": CODE_FORM,
+                }
+                if path == "/refused":
+                    return self._reply("<title>Error Page | Shop</title><h1>SORRY</h1><p>Something went wrong on our end</p>", 403)
+                if path.startswith("/digits/") and not self._signed_in():
+                    return self._page(digits(path.rsplit("/", 1)[1]))
+                if path in ("/framed/form", "/token", "/conditional", "/blank"):
+                    return self._page({"/framed/form": FRAMED_FORM, "/token": TOKEN, "/conditional": CONDITIONAL, "/blank": ""}[path])
+                if path == "/r/invoices" and not self._signed_in():
+                    return self._go("/r/name")
+                if path.startswith("/r/pass"):
+                    return self._page(R_PASS % path.rsplit("/", 1)[1])
+                if self._signed_in() or path not in pages:
+                    return self._page(HOME if self._signed_in() else "<p>Nothing here</p>")
+                self._page(pages[path])
+
+            def do_POST(self):
+                url = urlsplit(self.path)
+                raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                form = json.loads(raw) if "json" in self.headers.get("Content-Type", "") else {k: v[0] for k, v in parse_qs(raw).items()}
+                site.posts.append((url.path, form))
+                name = form.get("username", form.get("login", form.get("user-name")))
+                known = name == USERNAME and form.get("password") == PASSWORD
+                code_ok = totp(SEED) in (form.get("code"), form.get("answer"))
+                match url.path:
+                    case "/api/login":
+                        return self._json({"ok": known}, self._new_session() if known and url.query == "whole" else None)
+                    case "/api/code":
+                        return self._json({"ok": code_ok}, self._new_session() if code_ok else None)
+                    case "/api/token":
+                        token = secrets.token_urlsafe(12)
+                        if known:
+                            site.tokens.add(token)
+                        return self._json({"ok": known, "token": token})
+                    case "/api/me":
+                        site.posts.pop()  # not a sign-in attempt
+                        return self._json({"ok": form.get("token") in site.tokens})
+                    case "/r/name":
+                        return self._go(f"/r/pass/{name}")
+                    case "/r/pass":
+                        return self._go("/r/code" if known else "/r/name")
+                    case "/r/code":
+                        return self._go("/r/invoices" if code_ok else "/r/code", self._new_session() if code_ok else None)
+                    case "/far":
+                        return self._go(f"{site.code_at}/digits/ebay" if known else "/far")
+                    case "/together":
+                        return self._go("/r/invoices" if known and code_ok else "/together", self._new_session() if known and code_ok else None)
+                    case "/busy" | "/plain":
+                        good = known and (url.path == "/plain" or (form.get("action") == "login" and not form.get("user_url")))
+                        return self._go("/r/invoices" if good else url.path, self._new_session() if good else None)
+                self._page("not found")
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        self.origin = f"http://localhost:{self.port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def attempts(self) -> list[str]:
+        """Where a password or a code was sent, in order."""
+        return [path for path, form in self.posts if form.get("password") or form.get("code") or form.get("answer")]
+
+    def close(self) -> None:
+        self._server.shutdown()

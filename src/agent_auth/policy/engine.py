@@ -31,10 +31,12 @@ File: ~/.agent-auth/policy.toml
     login_url = "https://pages.example/account/login"   # the broker signs in on this page, whatever address the agent gives
 
     [site."https://news.example"]
-    fill_in_browser = true       # the Chrome extension may fill this site's login, after an approval
-    agent_fill = false           # ...but only when you click, never because the agent asked (default: it may ask)
+    agent_fill = false           # the Chrome extension fills here only when you click, never because the agent asked
     agent_session = false        # ...and the agent may not have your Chrome signed in by session hand-over either
     manual_fill = false          # ...or the reverse: no fills from the extension's menu, only ones the agent asked for
+
+    [site."https://bank.example"]
+    fill_in_browser = false      # nothing of this site's in your own Chrome at all: no fill, no hand-over, no passkey
 
 By default an approver must be a separate device from the computer the agent
 runs on. `same_machine = true` relaxes that for one site (or under [default]
@@ -57,6 +59,7 @@ from urllib.parse import urlsplit
 
 from agent_auth.approvals.devices import KINDS, Device
 from agent_auth.approvals.models import Method
+from agent_auth.policy.budget import UNANSWERED_QUIET_S
 
 MAX_TTL_CEILING_S = 8 * 3600
 
@@ -81,11 +84,12 @@ class SitePolicy:
     # Per-site recipe: the label of the button that starts a passkey sign-in,
     # for sites whose wording the built-in patterns do not recognise.
     passkey_button: str = ""
-    # Whether the Chrome companion extension may ask to fill this site's
-    # login into your own browser. Off unless you name the site (or set it
-    # under [default]): a secret that only the agent's browser ever needed
-    # should not start appearing in the one you browse with.
-    fill_in_browser: bool = False
+    # Whether this site's login may be used in your own browser, through the
+    # Chrome companion extension. On unless you say otherwise: each use is
+    # approved on the phone, which is the gate, and a switch per site before it
+    # only made every first try fail. `false` closes a site (or, under
+    # [default], every site that does not say `true`).
+    fill_in_browser: bool = True
     # Where fill_in_browser is on: may the agent ask for a fill, as well as
     # you clicking? On unless you say otherwise. Each one is still approved on
     # the phone, which says the agent asked. What it costs: a page the agent
@@ -236,16 +240,29 @@ def _stamp(path: Path) -> tuple[int, int] | None:
         return None
 
 
+MAX_UNANSWERED_WAIT_S = 600
+
+
+def _unanswered_wait(raw: object) -> int:
+    value = _known(raw, {"unanswered_wait_s"}, "[prompts]").get("unanswered_wait_s", UNANSWERED_QUIET_S)
+    if type(value) is not int or not 0 <= value <= MAX_UNANSWERED_WAIT_S:
+        raise ValueError(f"policy: unanswered_wait_s must be a whole number of seconds from 0 to {MAX_UNANSWERED_WAIT_S}")
+    return value
+
+
 class PolicyEngine:
     def __init__(
         self,
         default: SitePolicy | None = None,
         sites: dict[str, SitePolicy] | None = None,
         machine: str | None = None,
+        unanswered_wait_s: int = UNANSWERED_QUIET_S,
     ):
         self.default = default or SitePolicy()
         self.sites = sites or {}
         self._machine = machine
+        # How long a site waits after a request nobody answered (policy/budget.py).
+        self.unanswered_wait_s = unanswered_wait_s
 
     def may_approve(self, device: Device, origin: str) -> bool:
         """Is this approver accepted for this site? Used both to seal keys and to accept decisions."""
@@ -259,7 +276,7 @@ class PolicyEngine:
     def load(cls, path: Path) -> "PolicyEngine":
         if not path.exists():
             return cls()
-        raw = _known(tomllib.loads(path.read_text()), {"default", "site"}, "top-level")
+        raw = _known(tomllib.loads(path.read_text()), {"default", "site", "prompts"}, "top-level")
         if not isinstance(raw.get("site", {}), dict):
             raise ValueError("policy: [site] must be a table of sites")
         default = _site(raw.get("default", {}), SitePolicy())
@@ -269,7 +286,7 @@ class PolicyEngine:
         for origin, site in sites.items():
             if site.login_url and origin_of(site.login_url) != origin:
                 raise ValueError(f"policy: login_url for {origin} must be a page on {origin}")
-        return cls(default, sites)
+        return cls(default, sites, unanswered_wait_s=_unanswered_wait(raw.get("prompts", {})))
 
     @classmethod
     def following(cls, path: Path) -> "PolicyEngine":
@@ -306,6 +323,7 @@ class PolicyEngine:
         """Take another engine's rules in place, so every holder of this one sees them."""
         self.default = other.default
         self.sites = other.sites
+        self.unanswered_wait_s = other.unanswered_wait_s
 
     def blocked(self, origin: str) -> bool:
         return self.for_origin(origin).blocked

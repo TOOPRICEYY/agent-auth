@@ -39,6 +39,7 @@ class World:
 @pytest.fixture(scope="session")
 def world():
     from fakesite import Site
+    from realsites import RealSite
 
     # A fresh world every run, even on a machine that ran it before.
     w.run(["pkill", "-u", w.SERVICE], check=False)
@@ -63,6 +64,8 @@ def world():
     # Three sites, three origins: one allows filling into Chrome, one says
     # nothing (so no fill), one is blocked outright.
     wd.sites = {name: Site() for name in ("work", "quiet", "blocked")}
+    # And one with sign-in pages in the shapes real sites use (tests/realsites.py).
+    wd.sites["real"] = RealSite()
     phone_port = w.free_port()
     wd.install_log = w.install(phone_port)
     (w.OUT / "install.log").write_text(wd.install_log)

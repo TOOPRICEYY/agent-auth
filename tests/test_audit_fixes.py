@@ -65,8 +65,22 @@ def test_an_unanswered_prompt_makes_that_site_wait(tmp_path):
     budget.unanswered("https://a.example")
     assert "nobody answered" in budget.spend("https://a.example")
     assert budget.spend("https://b.example") is None
+    assert budget_mod.UNANSWERED_QUIET_S == 30  # the owner's choice: they may only have missed it
     clock.now += budget_mod.UNANSWERED_QUIET_S + 1
     assert budget.spend("https://a.example") is None
+
+
+def test_the_wait_is_read_from_the_policy_file_and_mistakes_are_refused(tmp_path):
+    from agent_auth.policy.engine import PolicyEngine
+
+    path = tmp_path / "policy.toml"
+    assert PolicyEngine.load(path).unanswered_wait_s == 30
+    path.write_text("[prompts]\nunanswered_wait_s = 90\n")
+    assert PolicyEngine.load(path).unanswered_wait_s == 90
+    for bad in ("unanswered_wait_s = 601", "unanswered_wait_s = -1", "unanswered_wait_s = true", "unanswered_wait_s = 1.5", "wait = 3"):
+        path.write_text(f"[prompts]\n{bad}\n")
+        with pytest.raises(ValueError):
+            PolicyEngine.load(path)
 
 
 def test_an_unreadable_budget_file_counts_as_spent(tmp_path):
@@ -204,6 +218,7 @@ def test_the_agents_token_does_not_make_the_extensions_calls(client):
         ("POST", "/browser/passkey"),
         ("GET", "/browser/agent-fill/next?wait=0"),
         ("POST", "/browser/agent-fill/done"),
+        ("POST", "/browser/agent-fill/lost"),
     ):
         assert client.request(method, path, headers=agent, json={}).status_code == 401, path
         assert client.request(method, path, headers=extension, json={}).status_code != 401, path

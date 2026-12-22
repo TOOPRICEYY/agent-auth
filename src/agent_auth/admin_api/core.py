@@ -147,6 +147,9 @@ class AdminAPI:
 
         self._transport_key: ec.EllipticCurvePrivateKey = load_transport_key(self.home)
         self._seen_path = self.home / "admin_seen.json"
+        self._sessions_path = self.home / "admin_sessions.json"
+        self._sessions_lock = threading.Lock()
+        self._load_sessions()
 
     # -- public ----------------------------------------------------------
 
@@ -267,8 +270,9 @@ class AdminAPI:
 
     def _session(self, session_id: str, device_id: str) -> ReadSession:
         now = int(self.clock())
-        for sid in [s for s, v in self.sessions.items() if v.expires_at <= now]:
-            del self.sessions[sid]
+        with self._sessions_lock:
+            for sid in [s for s, v in self.sessions.items() if v.expires_at <= now]:
+                self.sessions.pop(sid, None)
         session = self.sessions.get(session_id)
         if session is None or session.device_id != device_id:
             raise AdminError("session_expired", "read session has ended; open a new one")
@@ -322,19 +326,43 @@ class AdminAPI:
 
     # -- sessions (used by the session.open op) ------------------------------
 
+    # Kept on disk so an upgrade or a crash does not ask for Face ID again. The
+    # file holds public keys: reading it lets nobody make a call.
+
+    def _load_sessions(self) -> None:
+        try:
+            rows = json.loads(self._sessions_path.read_text())
+            now = int(self.clock())
+            loaded = [ReadSession(str(r["id"]), str(r["device_id"]), str(r["read_key"]), int(r["expires_at"])) for r in rows]
+            self.sessions.update({s.id: s for s in loaded if now < s.expires_at <= now + MAX_SESSION_S})
+        except (OSError, ValueError, TypeError, KeyError):
+            pass  # none, or unusable: the apps open new ones
+
+    def _save_sessions(self) -> None:
+        from agent_auth.files import write_private
+
+        try:
+            write_private(self._sessions_path, json.dumps([vars(s) for s in list(self.sessions.values())]))
+        except OSError:
+            pass  # a full disk costs a Face ID after the next restart, nothing more
+
     def open_session(self, device_id: str, read_key: str, ttl_s: int) -> ReadSession:
         signing.load_public_key(read_key)  # raises on a bad point
         now = int(self.clock())
-        mine = sorted((s for s in self.sessions.values() if s.device_id == device_id), key=lambda s: s.expires_at)
-        for old in mine[: max(0, len(mine) - MAX_SESSIONS_PER_DEVICE + 1)]:
-            del self.sessions[old.id]
         session = ReadSession("rs_" + secrets.token_urlsafe(12), device_id, read_key, now + max(30, min(ttl_s, MAX_SESSION_S)))
-        self.sessions[session.id] = session
+        with self._sessions_lock:
+            mine = sorted((s for s in self.sessions.values() if s.device_id == device_id), key=lambda s: s.expires_at)
+            for old in mine[: max(0, len(mine) - MAX_SESSIONS_PER_DEVICE + 1)]:
+                self.sessions.pop(old.id, None)
+            self.sessions[session.id] = session
+            self._save_sessions()
         return session
 
     def end_sessions(self, device_id: str) -> None:
-        for sid in [s for s, v in self.sessions.items() if v.device_id == device_id]:
-            del self.sessions[sid]
+        with self._sessions_lock:
+            for sid in [s for s, v in self.sessions.items() if v.device_id == device_id]:
+                self.sessions.pop(sid, None)
+            self._save_sessions()
 
 
 _instances: dict[int, AdminAPI] = {}

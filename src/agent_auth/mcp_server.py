@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import os
+
 import httpx
 
-from agent_auth import BASE, auth_headers
-from agent_auth.ensure import ensure_daemon
+from agent_auth import auth_headers
+from agent_auth.ensure import DaemonClient, ensure_daemon
 
 from mcp.server import MCPServer
 
 mcp = MCPServer("agent-auth")
-# trust_env=False: never route calls to our own daemon, token included, through a proxy.
-http = httpx.Client(base_url=BASE, timeout=120.0, headers=auth_headers(), trust_env=False)
+MY_BROWSER = os.environ.get("AGENT_AUTH_BROWSER") or None  # which linked Chrome this agent drives, where there are several
+http = DaemonClient(auth_headers, timeout=120.0)
 
 
 def _unreachable(e: httpx.HTTPError) -> str:
@@ -66,7 +68,7 @@ def complete_sign_in(name: str) -> str:
 
 
 @mcp.tool()
-def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -> str:
+def sign_in_my_browser(url: str, account: str | None = None, reason: str = "", browser: str | None = None) -> str:
     """Sign the user's own Chrome in to a site open in one of its tabs. Try this first.
 
     For when you are driving the user's everyday Chrome and reach a sign-in
@@ -81,13 +83,16 @@ def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -
     need not be in front. If no tab is open on the site, the answer is
     wrong_tab: open it first.
     `account` is needed only when several are stored for the site.
+    `browser` is the name of the Chrome you are driving, needed only when
+    several are linked (the answer then is needs_choice and lists them). The
+    wrong one would be signed in, so do not guess: ask the user.
 
     If the answer is not_accepted or failed (some sites tie a session to the
-    browser that made it), use fill_in_my_browser instead.
+    browser that made it), use fill_in_my_browser with fill="login" instead.
     If the answer is denied, off or refused, do not retry: tell the user.
     """
     try:
-        r = http.post("/browser/agent-session", json={"url": url, "account": account, "reason": reason}, timeout=380.0)
+        r = http.post("/browser/agent-session", json={"url": url, "account": account, "reason": reason, "browser": browser or MY_BROWSER}, timeout=380.0)
         r.raise_for_status()
         d = r.json()
         return f"{d['status']}: {d.get('detail', '')}".strip()
@@ -98,7 +103,9 @@ def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -
 
 
 @mcp.tool()
-def fill_in_my_browser(url: str, fill: str = "password", account: str | None = None, reason: str = "") -> str:
+def fill_in_my_browser(
+    url: str, fill: str = "login", account: str | None = None, reason: str = "", browser: str | None = None
+) -> str:
     """Ask for a login to be filled into the user's own Chrome, in a tab on that site.
 
     Prefer sign_in_my_browser, which puts no password into the page; use this
@@ -112,21 +119,35 @@ def fill_in_my_browser(url: str, fill: str = "password", account: str | None = N
     `url` is the page's address; only its site (scheme, host, port) is used.
     You do not choose a tab: a tab on that site is filled (the one in front
     if it is, else the one used last); it need not be in front.
-    `fill` is "password" (username and password, and the form is submitted),
+    `fill` is "login" (the whole sign-in: username and password, sent on at
+    once, step by step where the name is asked for first, and the
+    authenticator code if one is stored), "password" (the same without the
+    stored code, which then needs an approval of its own),
     "code" (authenticator code), "phone_code" (a code the user types on
     their phone) or "passkey" (the agent's own passkey for the site: the
     extension presses the page's passkey button and answers the page's
-    passkey question; no secret enters the page). Ask for the code only once
-    the page asks for it.
+    passkey question; no secret enters the page). If the page asks for
+    a code right after the password, that is handled within this call: the
+    user's phone asks them for it (a texted code is typed there) and you wait,
+    up to several minutes. Ask for a code yourself only where a page asks for
+    one later. Never look for a code in the user's messages or mail, and never
+    press a page's "text me a code" yourself without asking the user.
+    A login stored for another address of the same site can be used too: the
+    user's phone asks them to link the two addresses the first time.
     `account` is needed only when several are stored for the site.
+    `browser` is the name of the Chrome you are driving, as in
+    sign_in_my_browser.
 
-    If the answer is denied, off or refused, do not retry: tell the user.
+    The answer says what the page did next. not_accepted means it still asks:
+    do not send a login twice, look at the page and tell the user.
+    If the answer is denied, off, refused or not_allowed, do not retry: tell
+    the user.
     """
     try:
         r = http.post(
             "/browser/agent-fill",
-            json={"url": url, "fill": fill, "account": account, "reason": reason},
-            timeout=200.0,
+            json={"url": url, "fill": fill, "account": account, "reason": reason, "browser": browser or MY_BROWSER},
+            timeout=440.0,  # the phone may be asked twice: for the login, then for a code
         )
         r.raise_for_status()
         d = r.json()

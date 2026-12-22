@@ -107,14 +107,16 @@ stop_relay() {  # stop the relay service and remove its definition, if there is 
   fi
 }
 
-stop_broker() {  # macOS: stop the broker's boot service and any broker started by hand
-  [ "$(uname -s)" = "Darwin" ] || return 0
-  launchctl bootout "system/$BROKER_LABEL" 2>/dev/null || true
-  for _ in $(seq 1 40); do launchctl print "system/$BROKER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
-  rm -f "$BROKER_PLIST"
+stop_broker() {  # stop the broker: its boot service (macOS) and any broker started by hand
+  id "$SERVICE_USER" >/dev/null 2>&1 || return 0
+  if [ "$(uname -s)" = "Darwin" ]; then
+    launchctl bootout "system/$BROKER_LABEL" 2>/dev/null || true
+    for _ in $(seq 1 40); do launchctl print "system/$BROKER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+    rm -f "$BROKER_PLIST"
+  fi
   # One started through the sudoers rule (by an agent's tools or by hand) holds the port.
-  pkill -TERM -U "$SERVICE_USER" -f "$PREFIX/.* serve\$" 2>/dev/null || true
-  for _ in $(seq 1 40); do pgrep -U "$SERVICE_USER" -f "$PREFIX/.* serve\$" >/dev/null 2>&1 || break; sleep 0.25; done
+  pkill -TERM -U "$SERVICE_USER" -f "$PREFIX/.* serve( --wait)?\$" 2>/dev/null || true
+  for _ in $(seq 1 40); do pgrep -U "$SERVICE_USER" -f "$PREFIX/.* serve( --wait)?\$" >/dev/null 2>&1 || break; sleep 0.25; done
 }
 
 if [ "$UNINSTALL" = "1" ]; then
@@ -122,7 +124,7 @@ if [ "$UNINSTALL" = "1" ]; then
   stop_broker
   rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
-  rm -rf "$PREFIX"
+  rm -rf "$PREFIX" "$PREFIX.previous"
   echo "Removed the sudoers rule, the config and $PREFIX."
   echo "The vault and keys are still in $SERVICE_HOME, owned by $SERVICE_USER. Delete them yourself if you mean to."
   echo "The relay was stopped. Its mailboxes are still in $RELAY_HOME. If Tailscale was serving it:"
@@ -202,7 +204,39 @@ new_token() {  # $1 = account, $2 = file: keep the token that is there, or make 
 own_dir "$SERVICE_USER" "$SERVICE_HOME"
 as_owner "$SERVICE_USER" /bin/sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$SERVICE_HOME/.agent-auth"
 
+# An upgrade can fail half way (no network, no disk space). What was here is
+# set aside, not deleted, and comes back unless the new code is complete:
+# without it no agent can sign in and no phone can approve until it is mended.
+PREVIOUS="$PREFIX.previous"
+NEW_CODE=0
+BUILD=""
+BOOT_BEFORE=""
+if [ -d "$PREVIOUS" ]; then  # left by a run that was cut off (a power cut, say)
+  if [ -x "$BINARY" ]; then rm -rf "$PREVIOUS"; else rm -rf "$PREFIX"; mv "$PREVIOUS" "$PREFIX"; fi
+fi
+tidy_up() {
+  local result=$?
+  trap - EXIT
+  [ -z "$BUILD" ] || rm -rf "$BUILD"
+  if [ "$NEW_CODE" = "0" ] && [ -d "$PREVIOUS" ]; then
+    rm -rf "$PREFIX"
+    mv "$PREVIOUS" "$PREFIX"
+    echo "" >&2
+    echo "The new version was not installed. The one that was here before is back in place." >&2
+  fi
+  if [ "$result" != "0" ] && [ -n "$BOOT_BEFORE" ] && [ ! -f "$BROKER_PLIST" ] && [ -x "$BINARY" ]; then
+    printf '%s\n' "$BOOT_BEFORE" > "$BROKER_PLIST"
+    chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
+    launchctl bootstrap system "$BROKER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$BROKER_PLIST"; } || true
+  fi
+  exit "$result"
+}
+trap tidy_up EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
 # A running broker would keep the old code, and launchd would restart it from a half-copied tree.
+if [ "$(uname -s)" = "Darwin" ] && [ -f "$BROKER_PLIST" ]; then BOOT_BEFORE="$(cat "$BROKER_PLIST")"; fi
 stop_broker
 echo "==> 2/5 code in $PREFIX (owned by root)"
 # Two rules for this step.
@@ -250,7 +284,6 @@ CHECK_PYTHON="$(in_caller_path python3)"
 # private per-user folder), which the service account cannot enter even to
 # reach a directory it owns inside it.
 BUILD="$(mktemp -d "$( [ -d /private/tmp ] && echo /private/tmp || echo /tmp )/agent-auth-build.XXXXXX")"
-trap 'rm -rf "$BUILD"' EXIT
 chown "$SERVICE_USER" "$BUILD"; chmod 700 "$BUILD"
 PASS=""  # how to reach the package index, and nothing else, from the caller's environment
 for var in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE PIP_CERT; do
@@ -318,7 +351,7 @@ finish() {  # hand what the service account built to root, with nothing special 
   chmod -R a-s,go-w "$1"
 }
 
-rm -rf "$PREFIX"
+if [ -x "$BINARY" ]; then mv "$PREFIX" "$PREVIOUS"; else rm -rf "$PREFIX"; fi
 mkdir -p "$PREFIX"
 chown root "$PREFIX"; chmod 755 "$PREFIX"
 PYTHON=""
@@ -418,6 +451,7 @@ as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # against its recorded hash, so what goes into the root-owned environment is
 # what was reviewed and not whatever the package index serves today. Then our
 # own code, told to fetch nothing more.
+echo "    fetching the pinned dependencies (seconds to minutes, depending on the network)"
 as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --require-hashes -r "$BUILD/src/requirements.lock"
 as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps "$BUILD/src" "$BUILD/src/services/relay"
 # Compiled now, while the service account may still write here. Once root
@@ -437,6 +471,9 @@ if [ -n "$FOUND" ]; then
   rm -rf "$PREFIX"
   exit 1
 fi
+
+NEW_CODE=1
+rm -rf "$PREVIOUS"
 
 echo "==> 3/5 token and config in $CONFIG_DIR"
 mkdir -p "$CONFIG_DIR"
@@ -487,6 +524,7 @@ rm -f "$TMP"
 
 VENV_PYTHON="$PREFIX/venv/bin/python"
 RELAY_NOTE=""
+PUSH_NOTE=""
 if [ "$RELAY" = "1" ]; then
   echo "==> 5/5 relay service, as $RELAY_USER"
   # The relay is the one piece that answers the network, so it gets an
@@ -544,7 +582,15 @@ if [ "$RELAY" = "1" ]; then
     RELAY_APNS_TEAM="${RELAY_APNS_TEAM:-$SAVED_TEAM}"; RELAY_APNS_TOPIC="${RELAY_APNS_TOPIC:-$SAVED_TOPIC}"
     case "$RELAY_APNS_KEY_ID$RELAY_APNS_TEAM$RELAY_APNS_TOPIC" in *[!A-Za-z0-9.-]*) RELAY_APNS_KEY_ID="" ;; esac
     if [ -n "$RELAY_APNS_KEY_ID" ]; then
-      echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID)."
+      # Loaded, not assumed: a relay whose key is missing or empty starts all
+      # the same and rings no phone.
+      if as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
+          --key "$RELAY_HOME/AuthKey_$RELAY_APNS_KEY_ID.p8" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
+        echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID, checked)."
+      else
+        PUSH_NOTE="The APNs key installed earlier ($RELAY_APNS_KEY_ID) is missing or does not load, so no phone will ring.
+Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you downloaded from Apple."
+      fi
       # A new --relay-apns-team or --relay-apns-topic on its own is remembered too.
       umask 022
       printf '%s %s %s\n' "$RELAY_APNS_KEY_ID" "$RELAY_APNS_TEAM" "$RELAY_APNS_TOPIC" > "$APNS_SAVED"
@@ -660,6 +706,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
   <array>
     <string>$BINARY</string>
     <string>serve</string>
+    <string>--wait</string>
   </array>
   <key>UserName</key><string>$SERVICE_USER</string>
   <key>EnvironmentVariables</key>
@@ -708,6 +755,9 @@ Type the full path. An "agent-auth" on your PATH could have been put there by th
 DONE
 if [ -n "$RELAY_NOTE" ]; then
   printf '\nNOT FINISHED, the relay:\n%s\n' "$RELAY_NOTE"
+fi
+if [ -n "$PUSH_NOTE" ]; then
+  printf '\nNOT FINISHED, push:\n%s\n' "$PUSH_NOTE"
 fi
 if [ -n "$BROKER_NOTE" ]; then
   printf '\nNOT FINISHED, the broker:\n%s\n' "$BROKER_NOTE"

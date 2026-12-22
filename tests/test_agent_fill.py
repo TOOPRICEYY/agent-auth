@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,8 +16,10 @@ from agent_auth import PORT, native_host
 from agent_auth.approvals import agent_fill, fill
 from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Method, SignedFillDecision, SignedFillRequest, Verdict
 from agent_auth.policy.engine import PolicyEngine
+from agent_auth.vault.base import PasswordLogin, Secret
 from conftest import both_roles, phone_decide_fill
 from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, Extension, _policy, ask, extension, vault  # noqa: F401
 
@@ -110,7 +113,7 @@ WISH = dict(origin=ORIGIN, url=ORIGIN + "/", account="work", methods=["password"
 
 async def test_with_no_extension_listening_the_agent_is_told_so_quickly(wishes):
     ended = await wishes.ask(**WISH)
-    assert ended["status"] == "unavailable" and "not connected" in ended["detail"]
+    assert ended["status"] == "unavailable" and "not connected" in ended["detail"] and "reload the extension" in ended["detail"]
 
 
 async def test_one_wish_at_a_time_handed_out_once_and_claimed_only_as_wished(wishes):
@@ -168,6 +171,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
         r.broker = SimpleNamespace(
             policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
             fills=fills_desk(devices, audit, r.channel, on_never=r.wishes.block), agent_fills=r.wishes,
+            links=Links(tmp_path / "links.json", audit),
         )
 
     r.load = load
@@ -225,15 +229,27 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_fill = false\n')
     off = (await rig.agent()).json()
     assert off["status"] == "off" and "agent_fill = false" in off["detail"]
-    rig.load("")  # filling in Chrome not enabled for the site at all
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = false\n')  # nothing of this site's in Chrome at all
     assert (await rig.agent()).json()["status"] == "off"
     rig.load()
     assert (await rig.agent(account="nobody")).json()["status"] == "refused"
     assert (await rig.agent(fill="passkey")).json()["status"] == "refused"  # none stored
+    rig.load("")  # and with no rules anywhere, a code may not be asked for on just any page
+    assert (await rig.agent(url="https://nothing.example/", fill="phone_code")).json()["status"] == "refused"
+    rig.load()
     assert (await rig.agent(fill="pin")).status_code == 400
     assert (await rig.agent(url="http://example.com/")).status_code == 400
     assert rig.channel.delivered == []
     assert await rig.collect() is None  # and nothing was left for the extension either
+
+
+async def test_a_login_stored_under_a_neighbouring_address_is_named_and_not_used_for_a_hand_over(rig, vault):
+    vault.set_password("https://amazon.example", "work", PasswordLogin("gabriel", Secret("pw")))
+    rig.load('[site."https://www.amazon.example"]\nfill_in_browser = true\n')
+    answer = (await rig.http.post("/browser/agent-session", json={"url": "https://www.amazon.example/ap/signin", "reason": REASON})).json()
+    assert answer["status"] == "refused"
+    assert "stored for https://amazon.example" in answer["detail"] and "link the two addresses" in answer["detail"]
+    assert rig.channel.delivered == [] and await rig.collect() is None
 
 
 async def test_the_wrong_tab_in_front_ends_it_without_the_phone(rig):
@@ -249,6 +265,105 @@ async def test_the_wrong_tab_in_front_ends_it_without_the_phone(rig):
     assert rig.channel.delivered == []
     # The extension cannot report a Deny that the phone did not sign.
     assert (await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "denied"})).status_code == 400
+
+
+async def test_a_request_is_for_one_chrome_and_never_for_whichever_asks_first(rig, extension):
+    from agent_auth.approvals.agent_fill import key_mark
+
+    ours = f"Agent's Chrome {key_mark(extension.ask().enc_public_key)}"
+
+    def poll(name, wait=20):
+        return asyncio.create_task(rig.http.get("/browser/agent-fill/next", params={"wait": wait, "listener": name, "name": name}))
+
+    main, agents = poll("Chrome Main"), poll(ours)
+    await asyncio.sleep(0.05)
+    unclear = (await rig.agent()).json()
+    assert unclear["status"] == "needs_choice" and "Chrome Main" in unclear["detail"] and ours in unclear["detail"]
+    assert (await rig.agent(browser="Firefox")).json()["status"] == "needs_choice"
+    asking = rig.agent(browser="agent's chrome")
+    wish = (await agents).json()["wish"]
+    assert not main.done()  # it was waiting first, and may have the site open too
+    assert (await rig.fill_for(wish))["status"] == "approved"
+    await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "filled", "detail": "Filled."})
+    assert (await asking).json() == {"status": "filled", "detail": f"Filled. (In “{ours}”.)"}
+
+    # Another Chrome's key in its place: nothing is sealed to it, and the phone does not ring.
+    asking, agents = rig.agent(browser="Chrome Main"), None
+    wish = (await main).json()["wish"]
+    rang = len(rig.channel.delivered)
+    assert (await rig.fill_for(wish))["status"] == "refused" and len(rig.channel.delivered) == rang
+    assert (await asking).json()["status"] == "failed"
+
+
+async def test_a_chrome_that_is_closed_still_counts_as_one_that_may_be_meant(rig, tmp_path):
+    """The agent's Chrome not yet open after a restart must not hand its request to the other one."""
+    for name in ("Chrome Main", "Agent Ab3d"):
+        await rig.http.get("/browser/agent-fill/next", params={"wait": 0, "listener": name, "name": name})
+    later = AgentFills(tmp_path / "agent-fill-blocked.json", rig.broker.audit)
+    assert later.browsers() == [("Agent Ab3d", False), ("Chrome Main", False)]
+    with pytest.raises(agent_fill.WhichBrowser, match="several"):
+        later._for(None)
+    # Renamed, it is the same one; a week unheard of, it is none.
+    await later.next(0, "x", "My agent Ab3d")
+    assert [n for n, _ in later.browsers()] == ["Chrome Main", "My agent Ab3d"]
+    later._clock = lambda: time.time() + agent_fill.REMEMBER_S + 60
+    assert later.browsers() == [] and later._for(None) == ""
+
+
+async def test_a_second_chrome_showing_up_stops_a_request_that_named_none(wishes):
+    await wishes.next(0, "a", "Chrome Main")
+    for collected in (False, True):
+        asking = asyncio.create_task(wishes.ask(**WISH))
+        await asyncio.sleep(0)
+        if collected:
+            assert (await wishes.next(1, "a", "Chrome Main")).browser == "Chrome Main"
+        wish = wishes._wish
+        await wishes.next(0, "a", "Chrome Main")  # the same one again is no news
+        assert not wish.outcome.done()
+        assert await wishes.next(0, "b", "Agent Ab3d") is None
+        ended = await asking
+        assert ended["status"] == "needs_choice" and "Agent Ab3d" in ended["detail"] and "Chrome Main" in ended["detail"]
+        assert wish.gone.is_set()  # which takes it off the phone
+        assert wishes.forget("agent") == "Agent Ab3d"
+    # One that was named is in no doubt.
+    asking = asyncio.create_task(wishes.ask(**WISH, browser="Chrome Main"))
+    await asyncio.sleep(0)
+    wish = await wishes.next(1, "a", "Chrome Main")
+    await wishes.next(0, "b", "Agent Ab3d")
+    wishes.finish(wish.id, "filled", "Filled.")
+    assert (await asking)["status"] == "filled"
+
+
+async def test_a_chrome_with_a_new_key_leaves_no_second_name_and_an_old_one_can_be_forgotten(wishes, monkeypatch, capsys, tmp_path):
+    await wishes.next(0, "a", "Chrome Main")
+    await wishes.next(0, "a", "Chrome Ab3d")  # "Make a new key": the same native host says another name
+    assert wishes.browsers() == [("Chrome Ab3d", True)]
+    await wishes.next(0, "b", "Old Zz9z")
+    monkeypatch.setattr(agent_auth, "HOME", tmp_path)
+    monkeypatch.setattr(agent_auth, "ensure_home", lambda: tmp_path)
+    from agent_auth import cli
+
+    cli.main(["chrome", "list"])
+    assert capsys.readouterr().out.split("\n")[:2] == ["Chrome Ab3d", "Old Zz9z"]
+    cli.main(["chrome", "forget", "old"])
+    assert "Forgot “Old Zz9z”" in capsys.readouterr().out
+    assert wishes._for(None) == "Chrome Ab3d"  # the running broker sees it at once
+    with pytest.raises(SystemExit):
+        cli.main(["chrome", "forget", "old"])
+
+    # With the broker as its own user, the list is in that user's folder: handed over, not answered from the wrong one.
+    from agent_auth import separate
+
+    class Ran(Exception):
+        pass
+
+    def execvp(_program, command):
+        raise Ran(command)
+
+    monkeypatch.setattr(separate, "load", lambda: separate.SeparateUser("nobody-here", "/opt/agent-auth/bin/agent-auth", 1))
+    monkeypatch.setattr(cli.os, "execvp", execvp)
+    with pytest.raises(Ran, match="nobody-here.*'chrome', 'forget', 'old'"):
+        cli.main(["chrome", "forget", "old"])
 
 
 async def test_a_deny_reaches_the_agent_and_never_closes_the_site_until_reopened(rig, monkeypatch, capsys):
@@ -289,8 +404,8 @@ def test_the_agent_may_ask_wherever_filling_is_on_unless_the_site_says_otherwise
     policy = PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = true\n[site."https://bank.example"]\nfill_in_browser = true\nagent_fill = false\n'))
     assert policy.for_origin(ORIGIN).agent_fill is True
     assert policy.for_origin("https://bank.example").agent_fill is False
-    # On by default does not switch filling on: a site nobody named still has none.
-    assert policy.for_origin("https://other.example").fill_in_browser is False
+    # Nor does a site need naming: the phone is the gate.
+    assert policy.for_origin("https://other.example").fill_in_browser is True
 
 
 def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
@@ -305,11 +420,11 @@ def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
             calls.append(("POST", path, kw.get("json")))
             return httpx.Response(200, json={"status": "ok", "known": True})
 
-    assert native_host.handle({"type": "agent_next"}, Http()) == {"status": "ok", "wish": None}
+    assert native_host.handle({"type": "agent_next", "name": "Chrome Ab3d"}, Http()) == {"status": "ok", "wish": None}
     native_host.handle({"type": "agent_done", "request": "w1", "status": "filled", "detail": "x" * 999}, Http())
     native_host.handle({"type": "fill", "url": ORIGIN, "account": "a", "methods": ["password"], "browser": {}, "agent_request": "w1", "tab_title": "t" * 999, "reason": "mine"}, Http())
-    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25})
-    assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 300
+    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25, "listener": native_host.LISTENER, "name": "Chrome Ab3d"})
+    assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 600
     sent = calls[2][2]
     assert sent["agent_request"] == "w1" and len(sent["tab_title"]) == 120 and "reason" not in sent
 
@@ -330,3 +445,38 @@ def test_the_apps_own_answer_to_an_agents_request_is_accepted(tmp_path):
     assert decision.asked_by == "agent" and decision.never_for_agent is False
     # The app's answer to the person's own request carries neither field.
     assert {"asked_by", "never_for_agent"}.isdisjoint(device["fill"]["decision"])
+
+
+async def test_an_extension_not_heard_from_is_reported_soon_and_one_that_may_come_back_gets_its_time(tmp_path, audit):
+    now = [1000.0]
+    wishes = AgentFills(tmp_path / "blocked.json", audit, clock=lambda: now[0])
+    ask = lambda: wishes.ask(origin="https://a.example", url="https://a.example/", account="w", methods=["password"], reason="")  # noqa: E731
+    # Just started: Chrome's extension gets time to come back.
+    waiting = asyncio.create_task(ask())
+    await asyncio.sleep(agent_fill.COLLECT_SILENT_S + 0.6)
+    assert not waiting.done()
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+    # Silent for longer than it ever is when it is there: no need to sit out the half minute.
+    now[0] += agent_fill.SILENT_S + 1
+    answer = await asyncio.wait_for(ask(), agent_fill.COLLECT_SILENT_S + 2)
+    assert answer["status"] == "unavailable" and "not connected" in answer["detail"]
+
+
+@pytest.mark.parametrize("tool", ["sign_in_my_browser", "fill_in_my_browser"])
+def test_the_agents_tools_say_which_chrome(monkeypatch, tool):
+    from agent_auth import mcp_server
+
+    sent = []
+
+    def post(path, json, timeout):
+        sent.append(json["browser"])
+        return httpx.Response(200, json={"status": "filled", "detail": "ok"}, request=httpx.Request("POST", "http://x"))
+
+    monkeypatch.setattr(mcp_server, "http", SimpleNamespace(post=post))
+    call = getattr(mcp_server, tool)
+    assert call(url=ORIGIN) == "filled: ok"
+    monkeypatch.setattr(mcp_server, "MY_BROWSER", "Agent")  # AGENT_AUTH_BROWSER, set once for this agent
+    call(url=ORIGIN)
+    call(url=ORIGIN, browser="Chrome Ab3d")
+    assert sent == [None, "Agent", "Chrome Ab3d"]

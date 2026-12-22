@@ -19,14 +19,20 @@ never logged.
 from __future__ import annotations
 
 import json
+import os
+import queue
+import secrets
 import struct
 import sys
+import threading
 from pathlib import Path
 from typing import BinaryIO
 
 import httpx
 
 from agent_auth import BASE, HOME, browser_headers
+
+LISTENER = secrets.token_hex(8)  # tells this Chrome's wait for the agent from another's; means nothing else
 
 HOST_NAME = "com.agentauth.fill"
 # The extension's ID follows from the public key in its manifest.json, so it
@@ -36,6 +42,7 @@ MAX_IN = 64 * 1024  # what we accept from Chrome
 MAX_OUT = 1024 * 1024  # Chrome's own limit for a message to the extension
 FILL_WAIT_S = 180.0
 SESSION_WAIT_S = 320.0  # the phone, then a whole sign-in in the broker's own browser
+WAITING = frozenset({"fill", "session", "passkey", "agent_next"})  # calls that wait for a person: no use once Chrome is gone
 
 
 def config_path() -> Path:
@@ -106,10 +113,12 @@ def handle(message: dict, http: httpx.Client) -> dict:
             }
             r = http.post("/browser/passkey", json=body, timeout=FILL_WAIT_S)
         elif kind == "agent_next":
-            r = http.get("/browser/agent-fill/next", params={"wait": 25}, timeout=40.0)
+            r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80]}, timeout=40.0)
+        elif kind == "agent_step":
+            r = http.post("/browser/agent-fill/step", json={"id": str(message.get("request", "")), "url": str(message.get("url", ""))})
         elif kind == "agent_done":
             body = {"id": str(message.get("request", "")), "status": str(message.get("status", "")),
-                    "detail": str(message.get("detail") or "")[:300]}
+                    "detail": str(message.get("detail") or "")[:600]}
             r = http.post("/browser/agent-fill/done", json=body)
         else:
             return {"status": "error", "detail": "unknown message type"}
@@ -124,6 +133,75 @@ def handle(message: dict, http: httpx.Client) -> dict:
     return {"status": "ok", **answer} if kind == "accounts" else answer
 
 
+class Link:
+    """Chrome's end of the conversation, watched from a thread of its own.
+
+    Chrome closing (or the extension stopping) shows only as the end of stdin.
+    A host that is waiting for the phone does not read stdin, so without this
+    the request would stay on the phone, for a browser that cannot receive it.
+    """
+
+    def __init__(self, stream: BinaryIO):
+        self._stream = stream
+        self._messages: queue.Queue = queue.Queue()
+        self._closed = threading.Event()
+        self._busy = ""  # the kind of the call under way
+        self.wish = ""  # the agent's request this Chrome has taken on and not finished
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        while True:
+            try:
+                message = read_message(self._stream)
+            except ValueError as e:
+                self._messages.put(e)
+                return
+            if message is None:
+                self._closed.set()
+                self._messages.put(None)
+                if self._busy in WAITING:
+                    self._leave()
+                return
+            self._messages.put(message)
+
+    def next(self) -> dict | None:
+        """The next message; None once Chrome has gone. Raises ValueError for one that is not a message."""
+        message = self._messages.get()
+        if isinstance(message, ValueError):
+            raise message
+        if message is None:
+            self.report()
+        return message
+
+    def handle(self, message: dict, http: httpx.Client) -> dict:
+        kind = str(message.get("type"))
+        if kind == "agent_next":
+            self.wish = ""  # it asks for the next one once it is done with the last
+        self._busy = kind
+        if self._closed.is_set() and kind in WAITING:
+            self._leave()
+        try:
+            answer = handle(message, http)
+        finally:
+            self._busy = ""
+        if kind == "agent_next" and isinstance(answer.get("wish"), dict):
+            self.wish = str(answer["wish"].get("id", ""))
+        return answer
+
+    def report(self) -> None:
+        if not self.wish:
+            return
+        try:
+            httpx.post(f"{BASE}/browser/agent-fill/lost", json={"id": self.wish}, headers=browser_headers(), timeout=3.0, trust_env=False)
+        except (httpx.HTTPError, OSError):
+            pass  # the daemon is gone too, and the request with it
+
+    def _leave(self) -> None:
+        """End now, in the middle of a call: the daemon sees the connection drop and takes the request down."""
+        self.report()
+        os._exit(0)
+
+
 def main(argv: list[str]) -> int:
     caller = argv[0] if argv else ""
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
@@ -132,7 +210,7 @@ def main(argv: list[str]) -> int:
     if caller not in allowed_origins():
         write_message(stdout, {"status": "error", "detail": "this extension is not the one agent-auth was set up for"})
         return 1
-    from agent_auth.ensure import ensure_daemon
+    from agent_auth.ensure import DaemonClient, ensure_daemon
 
     try:
         ensure_daemon()
@@ -140,18 +218,23 @@ def main(argv: list[str]) -> int:
         # ensure_daemon gives up with SystemExit, which would end this host
         # without a word and leave the extension saying only "not connected".
         pass  # the first request reports it
-    with httpx.Client(base_url=BASE, timeout=30.0, headers=browser_headers(), trust_env=False) as http:
+    link = Link(stdin)
+    with DaemonClient(browser_headers, timeout=30.0) as http:
         while True:
             try:
-                message = read_message(stdin)
+                message = link.next()
             except ValueError as e:
                 write_message(stdout, {"status": "error", "detail": str(e)})
                 return 1
             if message is None:
                 return 0
-            answer = handle(message, http)
+            answer = link.handle(message, http)
             answer["id"] = message.get("id")
-            write_message(stdout, answer)
+            try:
+                write_message(stdout, answer)
+            except OSError:  # Chrome closed while this was being answered
+                link.report()
+                return 0
 
 
 # -- installing ----------------------------------------------------------------

@@ -167,20 +167,26 @@ def _pair(
     local_url = None
     if relay_url is None:
         installed = relay_service.load(home)
-        if installed is None:
+        paired = state.load_relay_config(home) or {}
+        if installed is None and paired.get("base_url") and not paired.get("local_url"):
+            # Paired before with a relay elsewhere (--relay): another phone goes
+            # to the same one. Its mailbox exists, so no relay token is needed.
+            relay_url = paired["base_url"]
+        elif installed is None:
             print("No relay is installed on this computer, and none was named.")
             print("Install one:        agent-auth relay install")
             print("Or name one:        agent-auth pair --relay https://your-relay [--relay-token ...]")
             return 1
-        if not installed.url:
+        elif not installed.url:
             print("The relay on this computer has no HTTPS address yet, so a phone cannot reach it.")
             print("Finish its setup (it says what is missing):  agent-auth relay status")
             return 1
-        try:
-            relay_url, relay_token, local_url = installed.url, installed.token(), installed.local_url
-        except relay_service.RelayProblem as e:
-            print(f"Cannot pair: {e}")
-            return 1
+        else:
+            try:
+                relay_url, relay_token, local_url = installed.url, installed.token(), installed.local_url
+            except relay_service.RelayProblem as e:
+                print(f"Cannot pair: {e}")
+                return 1
     relay_url = relay_url.rstrip("/")
     if not _reachable_by_a_phone(relay_url):
         print(
@@ -324,6 +330,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
     import asyncio
 
     from agent_auth.approvals import transfer
+    from agent_auth.approvals.channels.base import ChannelUnavailable
     from agent_auth.approvals.channels.relay import RelayChannel
     from agent_auth.approvals.models import TRANSFER_TTL_S, SignedTransferDecision
     from agent_auth.vault.local import LocalVault
@@ -396,7 +403,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
         log.append("vault.transfer_denied", to=new.device_id, via=holder.device_id)
         print(e)
         return 1
-    except (transfer.TransferRejected, httpx.HTTPError) as e:
+    except (transfer.TransferRejected, ChannelUnavailable, httpx.HTTPError) as e:
         print(f"Transfer failed: {e}")
         return 1
     log.append("vault.keys_transferred", to=new.device_id, via=holder.device_id, items=total)

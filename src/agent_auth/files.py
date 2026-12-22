@@ -54,3 +54,21 @@ def locked(path: Path):
         yield
     finally:
         os.close(fd)
+
+
+def trim_log(path: Path, limit: int = 10 * 1024 * 1024) -> None:
+    """Move a log that has grown past `limit` to `<name>.1`, replacing the one before it.
+
+    Copied and emptied rather than renamed: the daemon's output is this very
+    file, opened for appending, and goes on at the new end.
+    """
+    try:
+        if path.stat().st_size <= limit:
+            return
+        keep = path.with_name(path.name + ".1")
+        with open(path, "rb") as f:
+            f.seek(-limit, os.SEEK_END)
+            write_private(keep, f.read())
+        os.truncate(path, 0)
+    except OSError:
+        pass  # a log is not worth failing over

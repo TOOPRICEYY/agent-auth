@@ -87,11 +87,11 @@ def until(check, timeout=20.0, what="condition"):
 class Rig:
     """Everything running, with the handles a test needs."""
 
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, site=None):
         import uvicorn
         from playwright.sync_api import sync_playwright
 
-        self.site = Site()
+        self.site = site or Site()
         # The same server under its other name: a different origin as far as a browser is concerned.
         self.other_origin = f"http://127.0.0.1:{self.site.port}"
 
@@ -118,7 +118,7 @@ class Rig:
             vault.set_password(self.site.origin, label, PasswordLogin(USERNAME, Secret(PASSWORD)))
         vault.set_totp(self.site.origin, "work", SEED)
         vault.set_password(self.other_origin, "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
-        (self.home / "policy.toml").write_text(f'[site."{self.site.origin}"]\nfill_in_browser = true\n')
+        (self.home / "policy.toml").write_text(f'[site."{self.site.origin}"]\nfill_in_browser = true\n[site."{self.other_origin}"]\nfill_in_browser = false\n')
         state.save_relay_config(
             self.home, {"base_url": relay_url, "mailbox_id": self.mailbox, "broker_token": box["broker_token"]}
         )
@@ -131,6 +131,7 @@ class Rig:
             **os.environ,
             "AGENT_AUTH_HOME": str(self.home),
             "AGENT_AUTH_PORT": str(port),
+            "AGENT_AUTH_SYSTEM_CONFIG": str(tmp / "no-system-config"),  # not an install on this machine
             # The broker's own browser, for a session hand-over: Playwright's Chromium.
             "AGENT_AUTH_CHANNEL": "chromium",
             **playwright_browsers_for(tmp),
@@ -165,6 +166,7 @@ class Rig:
         manifest["permissions"] = [*manifest["permissions"], "cookies"]  # granted on the options page in real use
         (ext / "manifest.json").write_text(json.dumps(manifest))
         profile = tmp / "profile"
+        self.tmp = tmp
         launcher = tmp / "native-host"
         launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' -m agent_auth native-host \"$@\"\n")
         launcher.chmod(0o755)
@@ -183,6 +185,12 @@ class Rig:
             )
         )
         self._pw = sync_playwright().start()
+        self.profile, self._ext, self._env = profile, ext, env
+        self.open_chrome()
+
+    def open_chrome(self):
+        """Start the browser, or start it again after it was closed. Same profile, so the same linked extension."""
+        profile, ext, env = self.profile, self._ext, self._env
         self.context = self._pw.chromium.launch_persistent_context(
             str(profile),
             executable_path=CHROMIUM,
@@ -226,18 +234,22 @@ class Rig:
 
     # -- the phone
 
+    def pending_ids(self) -> list[str]:
+        return [w["envelope"]["request"]["id"] for w in self.relay.get(f"/v1/mailboxes/{self.mailbox}/requests").json()["requests"]]
+
     def pending(self) -> list[SignedFillRequest]:
         waiting = self.relay.get(f"/v1/mailboxes/{self.mailbox}/requests").json()["requests"]
         return [SignedFillRequest.model_validate(w["envelope"]) for w in waiting]
 
-    def phone_answers(self, verdict=Verdict.APPROVE, *, pin: bytes | None = None, before=None) -> SignedFillRequest:
+    def phone_answers(self, verdict=Verdict.APPROVE, *, pin: bytes | None = None, before=None,
+                      otp: str | None = None, link: str | None = None, unlinkable: bool = False) -> SignedFillRequest:
         """What the app does: fetch, verify the broker's signature, decide, send."""
         signed = until(lambda: (p := self.pending()) and p[0], what="a request on the phone")
         assert signing.verify(self.broker_public, signed.request.model_dump(mode="json"), signed.sig)
         assert signed.request.browser.enc_public_key == self.browser_key  # the phone seals only to the Chrome it pinned
         if before:
             before()
-        answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict)
+        answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict, otp=otp, link=link, unlinkable=unlinkable)
         r = self.relay.post(
             f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
             # Exactly the fields the phone signed, as the app sends them.
@@ -245,6 +257,12 @@ class Rig:
         )
         assert r.status_code == 202
         return signed
+
+    def phone_answers_code(self, first: SignedFillRequest, answer: dict, **kw) -> SignedFillRequest:
+        """After an approved password: the request for the code, which comes with the agent knowing nothing of it."""
+        until(lambda: any(i != first.request.id for i in self.pending_ids()), what="the request for the code")
+        assert not answer
+        return self.phone_answers(**kw)
 
     # -- the agent
 
@@ -340,7 +358,7 @@ def rig(tmp_path_factory):
 
 def test_the_options_page_shows_a_code_and_the_popup_loads(rig):
     assert rig.ext_page.evaluate("document.getElementById('qr').width") > 100
-    assert "Your phone will call this browser" in rig.ext_page.text_content("#name")
+    assert "Your phone and the agent call this browser" in rig.ext_page.text_content("#name")
     popup = rig.context.new_page()
     errors = []
     popup.on("pageerror", lambda e: errors.append(e))
@@ -369,7 +387,7 @@ def test_a_login_is_filled_after_the_phone_approves_and_the_code_follows(rig):
     assert seen.request.browser.code == started["code"] and len(started["code"]) == 4
 
     done = rig.outcome(tab)
-    assert done["status"] == "done" and "Filled the password and username" in done["detail"], done["detail"]
+    assert done["status"] == "done" and "Filled the username and password" in done["detail"], done["detail"]
     assert rig.page.input_value("input[name=username]") == USERNAME
     assert rig.page.input_value("input[name=password]") == PASSWORD
     # The authenticator code had no field on this page. It waits, briefly, for the next one.
@@ -428,8 +446,8 @@ def test_only_frames_of_the_approved_origin_are_filled(rig):
         assert other.locator(f"input[name={field}]").input_value() == ""
 
 
-def test_a_site_not_named_in_policy_is_never_filled_and_never_rings_the_phone(rig):
-    rig.page.goto(f"{rig.other_origin}/login")  # a login is stored for it, but policy does not allow filling
+def test_a_site_the_owner_turned_off_is_never_filled_and_never_rings_the_phone(rig):
+    rig.page.goto(f"{rig.other_origin}/login")  # a login is stored for it, but the owner turned it off
     tab = rig.tab()
     listed = rig.send({"type": "state", "tabId": tab})
     assert listed["enabled"] is False and "fill_in_browser" in listed["detail"]
@@ -523,17 +541,28 @@ def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
     assert (seen.request.asked_by, seen.request.reason) == ("agent", "Reading your invoices.")
     assert (seen.request.origin, seen.request.account, seen.request.methods) == (rig.site.origin, "work", ["password"])
     assert seen.request.tab_title == "Sign in" or seen.request.tab_title  # whatever the page calls itself, as Chrome reports it
+    # The page then asks for a code. The phone is asked for it at once, as an approval of its own.
+    second = rig.phone_answers_code(seen, answer, before=lambda: until(lambda: rig.badge(tab), what="the digits on the toolbar button"))
+    assert second.request.methods == ["totp"] and second.request.asked_by == "agent" and second.request.follows
+    assert second.request.login_origin is None and second.request.link is None  # the same address: nothing to link
+    assert [path for path, _ in rig.site.posts][:1] == ["/login"]
     until(lambda: answer, what="the agent's answer")
-    assert answer["status"] == "filled" and "submitted the form" in answer["detail"]
+    assert answer["status"] == "filled" and "then asked for a code" in answer["detail"], answer
     assert PASSWORD not in json.dumps(answer) and USERNAME not in json.dumps(answer)
-    # Submitted in the same step: the site has the login and the tab has moved on.
-    rig.page.wait_for_url("**/login/totp")
-    assert [path for path, _ in rig.site.posts] == ["/login"]
-    assert rig.badge(tab) == ""
-    # Nothing waits in the extension afterwards: the code is its own request and its own approval.
+    rig.page.wait_for_url("**/home")
+    assert len(rig.site.posts) == 2 and rig.badge(tab) == ""
+    # Nothing waits in the extension afterwards.
     assert rig.send({"type": "progress", "tabId": tab})["held"] is None
     rig.send({"type": "seen", "tabId": tab})
 
+
+def test_the_agent_asks_for_a_code_alone(rig):
+    rig.page.goto(f"{rig.site.origin}/login")
+    tab = rig.tab()
+    rig.page.fill("input[name=username]", USERNAME)
+    rig.page.fill("input[name=password]", PASSWORD)
+    rig.page.press("input[name=password]", "Enter")
+    rig.page.wait_for_url("**/login/totp")
     answer = rig.agent_asks(fill="code")
     seen = rig.phone_answers()
     assert seen.request.methods == ["totp"] and seen.request.asked_by == "agent"
@@ -551,11 +580,11 @@ def test_a_tab_on_the_site_is_filled_even_behind_another_and_no_tab_means_nothin
     front.goto(f"{rig.other_origin}/login")
     front.bring_to_front()
     answer = rig.agent_asks()
-    rig.phone_answers()
+    rig.phone_answers_code(rig.phone_answers(), answer)
     until(lambda: answer, what="the agent's answer")
     assert answer["status"] == "filled", answer
-    rig.page.wait_for_url("**/login/totp")
-    assert [path for path, _ in rig.site.posts] == ["/login"]
+    rig.page.wait_for_url("**/home")
+    assert len(rig.site.posts) == 2
     assert front.input_value("input[name=password]") == ""  # the other site's page is untouched
     rig.send({"type": "seen", "tabId": rig.tab()})
     # Naming the other site does not help where the owner has not allowed filling.
@@ -712,3 +741,28 @@ def test_a_deny_of_the_agents_request_fills_nothing_and_quiets_it(rig):
 
 
 # -- the agent having this Chrome signed in, with no password coming here ----------------------------
+
+
+def test_a_fresh_browser_makes_one_key_however_many_ask_at_once(rig, tmp_path):
+    """The options page and the background script both ask on first start. Two keys would mean two names for one Chrome."""
+    context = rig._pw.chromium.launch_persistent_context(
+        str(tmp_path / "fresh"), executable_path=CHROMIUM, headless=False,
+        args=["--headless=new", f"--disable-extensions-except={rig._ext}", f"--load-extension={rig._ext}", "--no-sandbox"],
+    )
+    try:
+        page = context.new_page()
+        page.goto(f"{EXT}/options.html")
+        page.get_by_text("Your phone and the agent call this browser").wait_for()
+        names = page.evaluate(
+            """async () => {
+              const { ensureKeys, loadKeys } = await import("./keys.js");
+              const db = await new Promise((ok) => { const r = indexedDB.open("agent-auth", 1); r.onsuccess = () => ok(r.result); });
+              await new Promise((ok) => { const tx = db.transaction("keys", "readwrite"); tx.objectStore("keys").delete("browser"); tx.oncomplete = ok; });
+              db.close();
+              const all = await Promise.all(Array.from({ length: 5 }, () => ensureKeys()));
+              return [...all, await loadKeys()].map((k) => k.name);
+            }"""
+        )
+        assert len(set(names)) == 1, names
+    finally:
+        context.close()

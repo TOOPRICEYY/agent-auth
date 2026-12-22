@@ -40,6 +40,36 @@
           "title": "Kind",
           "type": "string"
         },
+        "link": {
+          "anyOf": [
+            {
+              "enum": [
+                "code",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With an approval of link = ask: what the owner linked the two addresses for.",
+          "title": "Link"
+        },
+        "login_origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Echo of request.login_origin: the phone's signed word that its screen showed both addresses. An approval without it is refused.",
+          "title": "Login Origin"
+        },
         "never_for_agent": {
           "default": false,
           "description": "With a deny: stop the agent asking for fills on this site at all, until the owner allows it again.",

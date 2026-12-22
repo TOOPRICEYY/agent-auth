@@ -87,6 +87,7 @@ class Phone:
 def phone_decide_fill(
     phone: Phone, signed_request, pin: bytes, verdict: Verdict = Verdict.APPROVE, *, otp: str | None = None,
     pinned_key: str | None = None, decided_at: int | None = None, never: bool = False, old_app: bool = False,
+    link: str | None = None, unlinkable: bool = False,
 ):
     """What the app does for a browser fill: re-seal the item keys to the Chrome it pinned, and MAC the answer.
 
@@ -107,7 +108,7 @@ def phone_decide_fill(
             if k.device_id != phone.device_id:
                 continue
             key = sealed.open_box(
-                phone.enc_key, sealed.SealedBox(epk=k.epk, ct=k.ct), sealed.vault_key_info(request.origin, request.account, k.item)
+                phone.enc_key, sealed.SealedBox(epk=k.epk, ct=k.ct), sealed.vault_key_info(request.login_origin or request.origin, request.account, k.item)
             )
             box = sealed.seal(target, key, sealed.fill_key_info(request.id, k.item))
             keys.append(ReleasedKey(item=k.item, epk=box.epk, ct=box.ct))
@@ -126,6 +127,8 @@ def phone_decide_fill(
         # Sent only for a request the agent started, as the app does. `old_app`
         # is an app from before the agent could ask: it sends neither.
         **({"asked_by": "agent", "never_for_agent": never} if request.asked_by == "agent" and not old_app else {}),
+        **({"login_origin": request.login_origin} if request.login_origin and not (old_app or unlinkable) else {}),
+        **({"link": link or ("all" if "password" in request.methods else "code")} if request.link == "ask" and not (old_app or unlinkable) else {}),
     )
     from agent_auth.approvals.canonical import b64u_encode
 
@@ -232,8 +235,11 @@ def playwright_browsers_for(tmp: Path) -> dict[str, str]:
         return {}
     if expected.exists():
         return {}
-    root, wanted = expected.parents[2], expected.parents[1].name  # <browsers>/chromium-NNNN/chrome-xxx/chrome
-    rev = wanted.split("-", 1)[1]
+    # <browsers>/chromium-NNNN/chrome-xxx/chrome, and several folders deeper inside the .app on a Mac
+    build = next((d for d in expected.parents if d.name.startswith(("chromium-", "chromium_headless_shell-"))), None)
+    if build is None:
+        return {}
+    root, rev = build.parent, build.name.rsplit("-", 1)[1]
     shim = tmp / "pw-browsers"
     shim.mkdir(exist_ok=True)
     for kind in ("chromium", "chromium_headless_shell"):
@@ -247,6 +253,7 @@ def _no_installed_separate_user_mode(tmp_path, monkeypatch):
     from agent_auth import separate
 
     monkeypatch.setattr(separate, "CONFIG_DIR", tmp_path / "no-system-config")
+    monkeypatch.setenv("AGENT_AUTH_SYSTEM_CONFIG", str(tmp_path / "no-system-config"))  # and in programs a test starts
 
 
 class EnclavePhone(Phone):

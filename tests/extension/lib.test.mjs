@@ -26,6 +26,7 @@ import {
   sessionMacInput,
   sha256B64u,
   totpCode,
+  waitForNextCode,
 } from "../../src/agent_auth/chrome_extension/lib.js";
 
 const VECTORS = new URL("../../protocol/testvectors/", import.meta.url);
@@ -265,7 +266,7 @@ const sessionAsked = () => ({ origin: sessionRequest.origin, nonce: sessionReque
 
 test("opens a session the broker sealed, under the phone's approval of that very request", async () => {
   const opened = await openSession(sessionAnswer(), sessionAsked(), await keys(), LIVE);
-  assert.deepEqual(opened, { origin: broker.session.body.origin, landed: broker.session.body.landed, cookies: broker.session.body.cookies });
+  assert.deepEqual(opened, { origin: broker.session.body.origin, landed: broker.session.body.landed, cookies: broker.session.body.cookies, storage: [] });
 });
 
 test("refuses a session sealed by anyone but the request's own sender key", async () => {
@@ -330,4 +331,13 @@ test("sets only cookies a browser would send to the approved site", () => {
   assert.equal(cookieToSet({ ...base, domain: "app.example.com", sameSite: "None", secure: false }, site).sameSite, undefined);
   // localhost on a port, as in the end-to-end test.
   assert.equal(cookieToSet({ ...base, domain: "localhost", secure: false }, "http://localhost:4321").url, "http://localhost:4321/");
+});
+
+test("a code about to run out is not typed; the next one is waited for", () => {
+  const codes = [{ until: 30_000, code: "1" }, { until: 60_000, code: "2" }];
+  assert.equal(waitForNextCode(codes, 10_000), 0);
+  assert.equal(waitForNextCode(codes, 24_000), 6_100); // the page may take seconds to send it
+  assert.equal(waitForNextCode(codes, 29_000), 1_100);
+  assert.equal(waitForNextCode(codes, 30_100), 0); // the next one, fresh
+  assert.equal(waitForNextCode(undefined, 5), 0); // nothing of the kind
 });

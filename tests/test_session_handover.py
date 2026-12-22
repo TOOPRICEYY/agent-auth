@@ -14,6 +14,7 @@ from agent_auth import PORT, sealed
 from agent_auth.approvals import handover, signing
 from agent_auth.approvals.agent_fill import AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Method, SignedSessionDecision, Verdict
 from agent_auth.policy.engine import PolicyEngine
 from conftest import both_roles, phone_decide_session
@@ -163,7 +164,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
     def load(text=f'[site."{ORIGIN}"]\nfill_in_browser = true\n'):
         r.broker = SimpleNamespace(
             policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
-            agent_fills=wishes,
+            agent_fills=wishes, links=Links(tmp_path / "links.json", audit),
             handovers=handover.Handovers(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[r.channel],
                                          audit=audit, may_approve=ANYONE, on_never=wishes.block),
         )
@@ -182,7 +183,7 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_session = false\n')
     off = (await ask_()).json()
     assert off["status"] == "off" and "agent_session = false" in off["detail"]
-    rig.load("")
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = false\n')
     assert (await ask_()).json()["status"] == "off"
     rig.load()
     assert (await ask_(account="nobody")).json()["status"] == "refused"
@@ -204,3 +205,50 @@ async def test_a_hand_over_names_the_waiting_request_and_its_site_or_nothing_hap
     assert (await rig.http.post("/browser/session", json={**body, "url": "https://bank.example/"})).json()["status"] == "refused"
     assert rig.channel.delivered == []
     asking.cancel()
+
+
+@pytest.mark.parametrize("slow", [False, True])
+@pytest.mark.parametrize("verdict", [Verdict.APPROVE, Verdict.DENY])
+async def test_the_page_is_looked_at_before_the_phone_rings_unless_the_browser_is_slow_to_start(
+    rig, extension, phone, monkeypatch, tmp_path, verdict, slow
+):
+    """The first start after an install can take most of a minute. That is time the person spends answering anyway."""
+    from agent_auth import daemon
+
+    started = asyncio.Event()
+    rig.channel._answer = lambda signed: phone_decide_session(phone, signed, extension.pin, verdict=verdict)
+    rig.channel.release.clear()
+
+    async def ctx_for(name, *, headless):
+        daemon._profile(name).mkdir(parents=True)
+        if slow:
+            await started.wait()
+        return SimpleNamespace(pages=["page"])
+
+    async def goto(page, url):
+        raise daemon.HTTPException(502, "far enough")
+
+    monkeypatch.setattr(daemon, "LOOK_FIRST_S", 0.2)
+    monkeypatch.setattr(daemon, "_ctx_for", ctx_for)
+    monkeypatch.setattr(daemon, "_goto", goto)
+    monkeypatch.setattr(daemon, "ensure_home", lambda: tmp_path / "home")
+    asking = asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", "reason": "R"}))
+    wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
+    body = {"url": f"{ORIGIN}/account", "browser": extension.ask().model_dump(), "agent_request": wish["id"]}
+    collecting = asyncio.create_task(rig.http.post("/browser/session", json=body))
+    if slow:
+        while not rig.channel.delivered:
+            await asyncio.sleep(0.01)
+        rig.channel.release.set()
+        if verdict is Verdict.DENY:
+            assert (await collecting).json()["status"] == "denied"  # nobody waits for a browser after a no
+        started.set()
+        if verdict is Verdict.APPROVE:
+            assert "far enough" in (await collecting).json()["detail"]
+    else:
+        said = (await collecting).json()
+        assert said["status"] == "failed" and "far enough" in said["detail"] and "phone was not asked" in said["detail"]
+        assert rig.channel.delivered == []
+    await asking
+    await asyncio.gather(*daemon._tidying)
+    assert list((tmp_path / "home" / "profiles").iterdir()) == []  # thrown away either way

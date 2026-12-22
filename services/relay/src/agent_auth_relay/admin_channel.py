@@ -25,11 +25,13 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 MAX_QUEUED_CALLS = 32
 MAX_ADMIN_ENVELOPE_BYTES = 256 * 1024
 KEEP_S = 300
+MAX_KEPT_RESULTS = 64  # at most 16 MB per mailbox, held for a phone that may have to ask twice
 MAX_WAIT_S = 30
 REDELIVER_S = 5  # well under a phone's patience, well over a broker's round trip
 MAX_DELIVERIES = 6  # a call the broker keeps dropping (it cannot read it) stops being offered
@@ -103,8 +105,26 @@ def register(app: FastAPI, box_as) -> None:
             raise HTTPException(400, "envelope.call.id missing")
         return cid
 
+    async def answer_of(b: _Box, cid: str, wait: int) -> dict | None:
+        """The answer to a call, waiting up to `wait` seconds for it.
+
+        Not removed once read: the phone's connection can drop with the answer
+        on it, and then it asks again. Only the caller can open it, and it
+        goes with everything else after KEEP_S or when room is needed.
+        """
+        if cid not in b.results and wait > 0 and cid in b.answered:
+            try:
+                await asyncio.wait_for(b.answered[cid].wait(), timeout=min(wait, MAX_WAIT_S))
+            except asyncio.TimeoutError:
+                pass
+        return b.results[cid][1] if cid in b.results else None
+
     @app.post("/v1/mailboxes/{mailbox_id}/admin", status_code=202)
-    async def post_call(body: EnvelopeIn, box=Depends(box_as("device"))):
+    async def post_call(body: EnvelopeIn, wait: int = 0, box=Depends(box_as("device"))):
+        """Queue a call. With `wait`, hold on for its answer and return that: one round trip instead of two.
+
+        202 means queued and not answered yet: ask `/result` for it, as without `wait`.
+        """
         size_ok(body.envelope)
         b = state(box)
         cid = call_id(body.envelope)
@@ -116,6 +136,10 @@ def register(app: FastAPI, box_as) -> None:
         b.seen[cid] = time.time()
         b.answered[cid] = asyncio.Event()
         b.called.set()
+        if wait > 0:
+            envelope = await answer_of(b, cid, wait)
+            if envelope is not None:
+                return JSONResponse({"envelope": envelope})
         return {"ok": True}
 
     @app.get("/v1/mailboxes/{mailbox_id}/admin")
@@ -155,6 +179,8 @@ def register(app: FastAPI, box_as) -> None:
         if cid in b.results:
             raise HTTPException(409, "already answered")
         b.results[cid] = (time.time(), body.envelope)
+        while len(b.results) > MAX_KEPT_RESULTS:
+            del b.results[next(iter(b.results))]  # oldest first: dicts keep the order things were put in
         b.answer(cid)  # answered: not handed out again
         if cid in b.answered:
             b.answered[cid].set()
@@ -165,12 +191,5 @@ def register(app: FastAPI, box_as) -> None:
         b = state(box)
         if cid not in b.seen:
             raise HTTPException(404, "no such call")
-        if cid not in b.results and wait > 0 and cid in b.answered:
-            try:
-                await asyncio.wait_for(b.answered[cid].wait(), timeout=min(wait, MAX_WAIT_S))
-            except asyncio.TimeoutError:
-                pass
-        if cid not in b.results:
-            return Response(status_code=204)
-        _, envelope = b.results.pop(cid)  # delivered once
-        return {"envelope": envelope}
+        envelope = await answer_of(b, cid, wait)
+        return Response(status_code=204) if envelope is None else {"envelope": envelope}

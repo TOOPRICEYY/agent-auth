@@ -297,19 +297,25 @@ yourself.
 ### Filling into your own Chrome
 
 The companion extension ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)) puts a
-stored login into the browser you use yourself, for sites where you set
-`fill_in_browser = true`. What that changes:
+stored login into the browser you use yourself. It may do so for any site
+unless you set `fill_in_browser = false`; the approval on the phone is the
+gate, once for every use. What the default costs: an agent can have the phone
+ask about any site with a stored login, within the prompt budget, where before
+it could for the sites you had named. A request for a typed code, which needs
+nothing stored, is refused for sites with neither a login nor rules of their
+own, so a page the agent opens cannot make the phone ask for a code. What
+the extension changes:
 
 - **For an agent with MCP tools only (level 0): it can ask, and nothing
   more.** `fill_in_my_browser` names a site; the extension acts only on a
   tab Chrome says is on that site (in front or not), and only after
   the phone approves a request that says the agent asked. The answer goes to
-  the extension, and the agent hears how it ended. On by default where
-  `fill_in_browser` is on; `agent_fill = false` per site, the phone's "never
+  the extension, and the agent hears how it ended. On by default;
+  `agent_fill = false` per site, the phone's "never
   for this site", or withholding the extension's site access turns it off.
 - **Session hand-over (`sign_in_my_browser`): a session, never a secret.**
   The broker signs in inside its own browser after the phone approves and
-  passes that site's cookies to the extension, sealed to its key from a
+  passes that site's cookies and localStorage to the extension, sealed to its key from a
   one-time sender key that is inside the approved request (so the extension
   can tell the session came from the request the phone saw, and nothing else
   on the computer can substitute a session for an account of its own). The
@@ -331,8 +337,36 @@ stored login into the browser you use yourself, for sites where you set
   This is the one place an approval can put a secret where the agent can read
   it. The agent can read the page it is on, so a password filled at its
   request is readable to it until the form is sent, which the extension does
-  in the same step. This was chosen knowingly, for machines where nobody is
-  at the keyboard. Where it is not acceptable, set `agent_fill = false`.
+  in the same step. A password the page does not take is wiped after six
+  seconds. One approval covers the steps of one sign-in: where the name is
+  asked for first, the password waits in the extension for up to 20 seconds,
+  and is dropped if the tab leaves the site. With `fill="login"` the same
+  goes for an authenticator code, so there the agent could read both.
+  Sending the form at once does nothing against an agent that sees the
+  network: with chrome-devtools-mcp the password was read from the body of the
+  sign-in request, even with page scripts off and headers redacted. This was
+  chosen knowingly, for machines where nobody is at the keyboard. Where it is
+  not acceptable, and for any agent with DevTools-based tools, set
+  `agent_fill = false` and use the hand-over
+  ([details](CHROME_EXTENSION.md#agents-with-devtools)).
+- **Linked addresses: a wider place for one login, by your word only.** A
+  link lets a login stored for one address be used on one other address under
+  the same registered name. It is made only by an approval signed by the
+  owner's device, over a request that names both addresses, and that device
+  has to repeat the stored address in what it signs, so an app that does not
+  show it cannot approve. A link for codes never lets the password go there.
+  What it trusts: that the other address is run by the same people. On a site
+  that rents out names below its own and is missing from the Public Suffix
+  List, a tenant's address could be offered for linking; the phone shows it
+  in full. `links.json` is the broker's; writing it makes a link.
+- **Texted codes are only as private as your messages.** agent-auth takes them
+  from your phone, sealed to the extension, and never reads Messages. An
+  agent with access to Messages or mail on the computer can read them there,
+  and with the password already in, that is the whole second factor.
+- **For any program that can reach an open debugging port of that Chrome:
+  every site's session.** Such a port gives out all cookies, the ones pages
+  cannot read included, and can run the extension's own code with its keys.
+  Whether the private key itself can be taken out was not tested.
 - **For a web page: nothing new to ask with.** Pages cannot message the
   extension. A secret is filled only into frames of the origin Chrome itself
   reports for the tab, which is the origin the phone showed and the stored

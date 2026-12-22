@@ -10,6 +10,7 @@ into zero.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -17,7 +18,7 @@ import struct
 import time
 
 from agent_auth.approvals.models import Method
-from agent_auth.auth import detect
+from agent_auth.auth import code_box, detect, settle
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
 from agent_auth.vault.base import TotpSeed
 
@@ -55,15 +56,15 @@ class TotpMethod:
         seed = ctx.secrets.totp
         if seed is None:
             return StepResult(StepStatus.NEEDS_HUMAN, "no TOTP seed stored for this account")
-        ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+        ctx.check_code()
 
         # A code typed in the last couple of seconds of its window can expire in
         # transit. Waiting for the next window is cheaper than a failed attempt.
-        if seconds_left(seed) < 3:
-            await ctx.page.wait_for_timeout(3000)
-            # The page had three seconds to navigate. Check again where we are
+        if (left := seconds_left(seed)) < 3:
+            await asyncio.sleep(left + 0.2)
+            # The page had a moment to navigate. Check again where we are
             # before a fresh code is computed and typed.
-            ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+            ctx.check_code()
 
         # A code the site already turned down is never sent again, and there is
         # one second try at most, with the next code: a clock a little off, or a
@@ -78,16 +79,13 @@ class TotpMethod:
                     "probably not this account's, or this computer's clock is wrong",
                 )
             if step == ctx.sent["totp"]:
-                await ctx.page.wait_for_timeout(int(seconds_left(seed) * 1000) + 500)
-                ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
-                if await ctx.page.locator(detect.ONE_TIME_CODE).count() == 0:
+                if await settle.gone(ctx.page, detect.ONE_TIME_CODE, seconds_left(seed) + 0.5):
                     return StepResult(StepStatus.ADVANCED, "waited for the site")  # it was only slow
+                ctx.check_code()
                 step = int(time.time() // seed.period)
 
-        box = ctx.page.locator(detect.ONE_TIME_CODE).first
-        await box.fill(totp(seed))
+        # Noted first: a page that moves on in the middle of the typing must not get the same code again.
         ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
         ctx.sent["totp"] = step
-        await box.press("Enter")
-        await ctx.page.wait_for_timeout(1500)
+        await code_box.enter(ctx.page, totp(seed))
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")

@@ -21,6 +21,7 @@ from agent_auth import PORT, native_host, sealed
 from agent_auth.approvals import fill, signing
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
 from agent_auth.approvals.fill import BrowserFills, FillDenied, FillRejected, FillUnavailable
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import (
     FillBrowser,
     Method,
@@ -124,6 +125,34 @@ def test_an_approved_fill_reaches_the_extension_and_nobody_else_can_read_it(devi
                 sealed.SealedBox(epk=decision.keys[0].epk, ct=decision.keys[0].ct),
                 sealed.fill_key_info(signed.request.id, decision.keys[0].item),
             )
+
+
+def test_only_the_owner_links_two_addresses_and_only_after_seeing_both(devices, phone, vault, extension):
+    from conftest import add_approver
+
+    elsewhere = "https://code.app.example.com"
+    linking = fill.build_request(
+        broker_id="brk_test", key=BROKER_KEY, origin=elsewhere, account="work", methods=[Method.PASSWORD], browser=extension.ask(),
+        keys=vault.key_requests(ORIGIN, "work", [Method.PASSWORD]), login_origin=ORIGIN, link="ask",
+    )
+    say = lambda who=phone, **kw: phone_decide_fill(who, linking, extension.pin, **kw)  # noqa: E731
+    assert fill.accept(linking, say(), devices, ANYONE).link == "all"
+    with pytest.raises(FillRejected, match="link"):  # a link for codes does not release a password
+        fill.accept(linking, say(link="code"), devices, ANYONE)
+    with pytest.raises(FillRejected, match="too old"):
+        fill.accept(linking, say(unlinkable=True), devices, ANYONE)
+    # An approver the policy does not accept for the address the login is stored for does not get around that here.
+    with pytest.raises(FillRejected, match="policy"):
+        fill.accept(linking, say(), devices, lambda device, origin: origin != ORIGIN)
+    second = Phone("dev_second", "Second phone")
+    add_approver(devices, phone, second)
+    coded = fill.build_request(  # a typed code needs no keys, so only the rule itself can stop the second phone
+        broker_id="brk_test", key=BROKER_KEY, origin=elsewhere, account="work", methods=[Method.OTP], browser=extension.ask(),
+        keys=[], login_origin=ORIGIN, link="ask",
+    )
+    with pytest.raises(FillRejected, match="first approver"):
+        fill.accept(coded, phone_decide_fill(second, coded, extension.pin, otp="123456"), devices, ANYONE)
+    assert fill.accept(coded, phone_decide_fill(phone, coded, extension.pin, otp="123456"), devices, ANYONE).link == "code"
 
 
 def test_a_code_typed_on_the_phone_is_sealed_to_the_extension(devices, phone, vault, extension):
@@ -338,7 +367,8 @@ def daemon_client(tmp_path, monkeypatch, devices, audit, phone, vault, extension
     policy = PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = true\n'))
     channel = Channel(lambda signed: phone_decide_fill(phone, signed, extension.pin))
     broker = SimpleNamespace(
-        policy=policy, vault=vault, fills=desk(devices, audit, channel), audit=audit, devices=devices
+        policy=policy, vault=vault, fills=desk(devices, audit, channel), audit=audit, devices=devices,
+        links=Links(tmp_path / "links.json", audit),
     )
     monkeypatch.setattr(daemon, "_broker", lambda: broker)
     # Every call here is one the extension makes, so the extension's token.
@@ -352,8 +382,11 @@ def _policy(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_filling_is_off_until_the_site_is_named_in_policy(daemon_client, extension):
+def test_filling_is_off_where_the_owner_turned_it_off(daemon_client, extension, tmp_path):
     client, channel = daemon_client
+    from agent_auth import daemon
+
+    daemon._broker().policy = PolicyEngine.load(_policy(tmp_path, '[site."https://other.example"]\nfill_in_browser = false\n'))
     browser = extension.ask().model_dump()
     listed = client.get("/browser/accounts", params={"url": "https://other.example/login"}).json()
     assert listed["enabled"] is False and listed["accounts"] == [] and "fill_in_browser" in listed["detail"]
@@ -398,14 +431,31 @@ def test_the_daemon_refuses_what_is_not_stored_or_not_fillable(daemon_client, ex
     assert channel.delivered == []
 
 
+def test_a_site_with_no_rules_may_be_filled_but_only_with_something_stored(daemon_client, extension, tmp_path):
+    client, channel = daemon_client
+    from agent_auth import daemon
+
+    daemon._broker().policy = PolicyEngine()
+    fill_in = {"account": "work", "browser": extension.ask().model_dump()}
+    assert client.post("/browser/fill", json={**fill_in, "url": ORIGIN, "methods": ["password"]}).json()["status"] == "approved"
+    # Any page at all could otherwise have the phone ask for a code to be typed.
+    asked = len(channel.delivered)
+    listed = client.get("/browser/accounts", params={"url": "https://nothing.example/"}).json()
+    assert listed["enabled"] and listed["accounts"] == []
+    for methods in (["otp"], ["password"]):
+        assert client.post("/browser/fill", json={**fill_in, "url": "https://nothing.example/", "methods": methods}).json()["status"] == "refused"
+    assert len(channel.delivered) == asked
+
+
 def test_policy_must_spell_the_setting_right(tmp_path):
     with pytest.raises(ValueError, match="fill_in_browser must be true or false"):
         PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = "yes"\n'))
     with pytest.raises(ValueError, match="unknown site setting"):
         PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browsers = true\n'))
-    everywhere = PolicyEngine.load(_policy(tmp_path, "[default]\nfill_in_browser = true\n"))
-    assert everywhere.for_origin("https://anything.example").fill_in_browser is True
-    assert PolicyEngine().for_origin(ORIGIN).fill_in_browser is False
+    assert PolicyEngine().for_origin(ORIGIN).fill_in_browser is True
+    closed = PolicyEngine.load(_policy(tmp_path, f'[default]\nfill_in_browser = false\n[site."{ORIGIN}"]\nfill_in_browser = true\n'))
+    assert closed.for_origin("https://anything.example").fill_in_browser is False
+    assert closed.for_origin(ORIGIN).fill_in_browser is True
 
 
 # -- the native messaging host -------------------------------------------------------------

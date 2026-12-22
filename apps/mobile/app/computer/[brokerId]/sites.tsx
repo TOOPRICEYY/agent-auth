@@ -18,7 +18,7 @@ const METHOD_WORDS: Record<(typeof METHODS)[number], string> = {
   human: "Signing in by hand",
 };
 const FLAGS: { key: "fill_in_browser" | "agent_fill" | "agent_session" | "same_machine"; title: string; detail: string }[] = [
-  { key: "fill_in_browser", title: "Fill in Chrome", detail: "Approved logins may be filled into your own Chrome" },
+  { key: "fill_in_browser", title: "Use in Chrome", detail: "Your own Chrome may be signed in here, each time after your approval" },
   { key: "agent_fill", title: "Agent may ask for a fill", detail: "The agent can ask to fill the tab it is on" },
   { key: "agent_session", title: "Agent may ask to sign Chrome in", detail: "The agent can ask for a signed-in session in your Chrome" },
   { key: "same_machine", title: "Approve on the same computer", detail: "Accept the Mac app on the computer the agent runs on" },
@@ -272,7 +272,7 @@ function summary(s: SitePolicyRow): string {
   const ask = s.approval === "never" ? "No approval needed" : s.approval === "grant" ? `Asks, and may allow ${duration(s.max_grant_ttl_s)}` : "Asks every time";
   return [
     ask,
-    s.fill_in_browser ? "fills in Chrome" : "",
+    s.fill_in_browser === false ? "not in your own Chrome" : "",
     s.methods.length < METHODS.length ? `${s.methods.length} of ${METHODS.length} ways to sign in` : "",
     s.approvers.length === 1 ? `${s.approvers[0]} only` : "",
   ]
