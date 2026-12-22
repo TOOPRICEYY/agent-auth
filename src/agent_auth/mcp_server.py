@@ -68,7 +68,7 @@ def complete_sign_in(name: str) -> str:
 
 
 @mcp.tool()
-def sign_in_my_browser(url: str, account: str | None = None, reason: str = "") -> str:
+def sign_in_my_browser(url: str, account: str | None = None, reason: str = "", browser: str | None = None) -> str:
     """Sign the user's own Chrome in to a site open in one of its tabs. Try this first.
 
     For when you are driving the user's everyday Chrome and reach a sign-in

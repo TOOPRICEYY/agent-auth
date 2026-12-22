@@ -351,7 +351,7 @@ def rig(tmp_path_factory):
 
 def test_the_options_page_shows_a_code_and_the_popup_loads(rig):
     assert rig.ext_page.evaluate("document.getElementById('qr').width") > 100
-    assert "Your phone will call this browser" in rig.ext_page.text_content("#name")
+    assert "Your phone and the agent call this browser" in rig.ext_page.text_content("#name")
     popup = rig.context.new_page()
     errors = []
     popup.on("pageerror", lambda e: errors.append(e))
