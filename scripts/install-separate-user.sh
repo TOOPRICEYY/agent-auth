@@ -124,7 +124,7 @@ if [ "$UNINSTALL" = "1" ]; then
   stop_broker
   rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
-  rm -rf "$PREFIX"
+  rm -rf "$PREFIX" "$PREFIX.previous"
   echo "Removed the sudoers rule, the config and $PREFIX."
   echo "The vault and keys are still in $SERVICE_HOME, owned by $SERVICE_USER. Delete them yourself if you mean to."
   echo "The relay was stopped. Its mailboxes are still in $RELAY_HOME. If Tailscale was serving it:"
@@ -204,7 +204,39 @@ new_token() {  # $1 = account, $2 = file: keep the token that is there, or make 
 own_dir "$SERVICE_USER" "$SERVICE_HOME"
 as_owner "$SERVICE_USER" /bin/sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$SERVICE_HOME/.agent-auth"
 
+# An upgrade can fail half way (no network, no disk space). What was here is
+# set aside, not deleted, and comes back unless the new code is complete:
+# without it no agent can sign in and no phone can approve until it is mended.
+PREVIOUS="$PREFIX.previous"
+NEW_CODE=0
+BUILD=""
+BOOT_BEFORE=""
+if [ -d "$PREVIOUS" ]; then  # left by a run that was cut off (a power cut, say)
+  if [ -x "$BINARY" ]; then rm -rf "$PREVIOUS"; else rm -rf "$PREFIX"; mv "$PREVIOUS" "$PREFIX"; fi
+fi
+tidy_up() {
+  local result=$?
+  trap - EXIT
+  [ -z "$BUILD" ] || rm -rf "$BUILD"
+  if [ "$NEW_CODE" = "0" ] && [ -d "$PREVIOUS" ]; then
+    rm -rf "$PREFIX"
+    mv "$PREVIOUS" "$PREFIX"
+    echo "" >&2
+    echo "The new version was not installed. The one that was here before is back in place." >&2
+  fi
+  if [ "$result" != "0" ] && [ -n "$BOOT_BEFORE" ] && [ ! -f "$BROKER_PLIST" ] && [ -x "$BINARY" ]; then
+    printf '%s\n' "$BOOT_BEFORE" > "$BROKER_PLIST"
+    chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
+    launchctl bootstrap system "$BROKER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$BROKER_PLIST"; } || true
+  fi
+  exit "$result"
+}
+trap tidy_up EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
 # A running broker would keep the old code, and launchd would restart it from a half-copied tree.
+if [ "$(uname -s)" = "Darwin" ] && [ -f "$BROKER_PLIST" ]; then BOOT_BEFORE="$(cat "$BROKER_PLIST")"; fi
 stop_broker
 echo "==> 2/5 code in $PREFIX (owned by root)"
 # Two rules for this step.
@@ -252,7 +284,6 @@ CHECK_PYTHON="$(in_caller_path python3)"
 # private per-user folder), which the service account cannot enter even to
 # reach a directory it owns inside it.
 BUILD="$(mktemp -d "$( [ -d /private/tmp ] && echo /private/tmp || echo /tmp )/agent-auth-build.XXXXXX")"
-trap 'rm -rf "$BUILD"' EXIT
 chown "$SERVICE_USER" "$BUILD"; chmod 700 "$BUILD"
 PASS=""  # how to reach the package index, and nothing else, from the caller's environment
 for var in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE PIP_CERT; do
@@ -320,7 +351,7 @@ finish() {  # hand what the service account built to root, with nothing special 
   chmod -R a-s,go-w "$1"
 }
 
-rm -rf "$PREFIX"
+if [ -x "$BINARY" ]; then mv "$PREFIX" "$PREVIOUS"; else rm -rf "$PREFIX"; fi
 mkdir -p "$PREFIX"
 chown root "$PREFIX"; chmod 755 "$PREFIX"
 PYTHON=""
@@ -420,6 +451,7 @@ as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # against its recorded hash, so what goes into the root-owned environment is
 # what was reviewed and not whatever the package index serves today. Then our
 # own code, told to fetch nothing more.
+echo "    fetching the pinned dependencies (seconds to minutes, depending on the network)"
 as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --require-hashes -r "$BUILD/src/requirements.lock"
 as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps "$BUILD/src" "$BUILD/src/services/relay"
 # Compiled now, while the service account may still write here. Once root
@@ -439,6 +471,9 @@ if [ -n "$FOUND" ]; then
   rm -rf "$PREFIX"
   exit 1
 fi
+
+NEW_CODE=1
+rm -rf "$PREVIOUS"
 
 echo "==> 3/5 token and config in $CONFIG_DIR"
 mkdir -p "$CONFIG_DIR"
