@@ -59,7 +59,7 @@ different origins.
 ```
 
 **MCP server** (`mcp_server.py`). What the agent talks to. Tools: `login`,
-`list_accounts`, plus upstream's `sign_in`, `complete_sign_in`, `browse`,
+`list_accounts`, `set_default_account`, plus upstream's `sign_in`, `complete_sign_in`, `browse`,
 `list_sessions`, `revoke`. No tool reads or writes a secret, pairs a device or
 edits policy. Those are CLI commands a person runs.
 

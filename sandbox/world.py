@@ -438,12 +438,18 @@ class Agent:
         return sorted(t.name for t in result.tools)
 
     def call(self, tool: str, timeout=240, **args) -> str:
-        result = asyncio.run_coroutine_threadsafe(self.session.call_tool(tool, args), self._loop).result(timeout)
-        return "\n".join(getattr(c, "text", "") for c in result.content)
+        return self.text(self.call_async(tool, **args), timeout)
+
+    async def _call(self, tool: str, args: dict):
+        """As an agent does it: told that the answer is still waiting, call again."""
+        while True:
+            result = await self.session.call_tool(tool, args)
+            if not getattr(result.content[0] if result.content else None, "text", "").startswith("waiting:"):
+                return result
 
     def call_async(self, tool: str, **args):
         """Start a tool call and return its future: the agent waits while the phone decides."""
-        return asyncio.run_coroutine_threadsafe(self.session.call_tool(tool, args), self._loop)
+        return asyncio.run_coroutine_threadsafe(self._call(tool, args), self._loop)
 
     @staticmethod
     def text(future, timeout=240) -> str:

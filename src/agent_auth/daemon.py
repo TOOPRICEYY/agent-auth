@@ -36,6 +36,7 @@ import time
 import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -455,7 +456,7 @@ async def _still_web(page) -> None:
 
 
 # One thing at a time per session. While the broker is signing in (the phone
-# may take two minutes to answer, and then a password is typed), no other call
+# may take many minutes to answer, and then a password is typed), no other call
 # may touch that session's browser: not a `browse` that navigates the page
 # under the login, not a `complete` or a revoke that closes it. Attached to a
 # browser of the person's own there is one browser for every session, so a
@@ -787,6 +788,7 @@ def _run_handoff(name: str, body: SignInIn, origin: str, page, channel) -> dict:
         session=name,
         reason=body.reason or "The agent needs you to sign in.",
         agent=AgentInfo(client=body.client, session=name),
+        answer_within_s=broker.policy.answer_within_s,
     )
 
     async def go() -> str:
@@ -1025,14 +1027,88 @@ async def accounts(url: str | None = None):
                     )
                     if have
                 ],
+                "default": _is_default(a),
             }
             for a in _broker().vault.accounts(origin)
         ]
     }
 
 
+def _is_default(account) -> bool:
+    defaults = getattr(_broker(), "defaults", None)
+    return defaults is not None and defaults.is_default(account.origin, account.label)
+
+
+def _one_of(accounts: list, asked: str | None):
+    """The account a request is for: the one named, the only one, or the default (approvals/accounts.py). None if unclear."""
+    fits = accounts if asked is None else [a for a in accounts if a.label == asked]
+    if len(fits) == 1:
+        return fits[0]
+    defaults = getattr(_broker(), "defaults", None)
+    return defaults.pick(fits) if defaults is not None and fits else None
+
+
+CHOOSE = "Ask the user which one, and give it as `account`; set_default_account makes one the site's default"
+
+
+async def _for_the_account_chosen(work, body):
+    """Run `work(body)`; again for another account each time the owner picks one on the phone. Says which was used."""
+    from agent_auth.approvals.accounts import AccountSwitched
+
+    chosen = False
+    while True:
+        try:
+            out = await work(body)
+            break
+        except AccountSwitched as e:
+            body, chosen = body.model_copy(update={"account": e.account}), True
+    used, by_default = out.pop("account", None), out.pop("by_default", False)
+    if used and chosen:
+        out["detail"] = f"{out.get('detail', '')} (The user chose the account “{used}” for this on their phone.)".strip()
+    elif used and by_default:
+        out["detail"] = f"{out.get('detail', '')} (With the default account, “{used}”.)".strip()
+    return out
+
+
+class DefaultIn(BaseModel):
+    url: str
+    account: str
+
+
+@app.post("/accounts/default")
+async def set_default_account(body: DefaultIn):
+    """The agent changing which account a site uses when none is named. Kept as the agent's doing, and shown to the owner."""
+    from agent_auth.approvals.accounts import UnknownAccount
+    from agent_auth.policy.engine import origin_of
+    from agent_auth.policy.same_site import same_site
+
+    _refuse_blocked(body.url)
+    broker = _broker()
+    if broker.lockout is not None and broker.lockout.locked():
+        return {"status": "refused", "detail": "agent-auth is locked from an approver app"}
+    origin, account = origin_of(body.url), body.account
+    if not broker.vault.accounts(origin):
+        # The login may be stored for a neighbouring address; the default belongs there.
+        near = [a for a in broker.vault.accounts() if same_site(a.origin, origin) and body.account in (a.label, f"{a.label} ({a.origin})")]
+        if len(near) == 1:
+            origin, account = near[0].origin, near[0].label
+            _refuse_blocked(origin)
+    try:
+        changed = broker.defaults.set(origin, account, by="agent")
+    except UnknownAccount as e:
+        return {"status": "refused", "detail": f"{e}. list_accounts shows what is"}
+    if not changed:
+        return {"status": "unchanged", "detail": f"“{account}” already is the default for {origin}"}
+    return {"status": "changed", "detail": f"“{account}” is now the default for {origin}. The user can see that you changed it. "
+            "A request already on their phone keeps the account it was made for"}
+
+
 @app.post("/sessions/{name}/login")
-async def login(name: str, body: LoginIn):
+async def login(name: str, body: LoginIn, request: Request):
+    return await _while_agent_waits(request, _for_the_account_chosen(partial(_login, name), body))
+
+
+async def _login(name: str, body: LoginIn):
     """Open the page and get past its login wall without the agent seeing a secret.
 
     Falls back to the human hand-off (sign_in / complete_sign_in) whenever the
@@ -1053,9 +1129,13 @@ async def login(name: str, body: LoginIn):
     candidates = broker.vault.accounts(origin)
     if body.account:
         candidates = [a for a in candidates if a.label == body.account]
-    if len(candidates) > 1:
-        labels = ", ".join(a.label for a in candidates)
-        return {"status": "needs_choice", "detail": f"several accounts for {origin}: {labels}. Ask the user which one."}
+    several = len(candidates) > 1
+    if several:
+        chosen = _one_of(candidates, None)
+        if chosen is None:
+            labels = ", ".join(a.label for a in candidates)
+            return {"status": "needs_choice", "detail": f"several accounts for {origin}: {labels}. {CHOOSE}."}
+        candidates = [chosen]
     # No stored account still gets a pass through the orchestrator: it may
     # already be signed in, and if not the answer is a clean human hand-off.
     account = candidates[0] if candidates else Account(origin=origin, label=body.account or "default")
@@ -1080,6 +1160,12 @@ async def login(name: str, body: LoginIn):
             if urlsplit(page.url).scheme in ("https", "http"):
                 _touch(name, page.url)
     result = outcome.as_dict()
+    if outcome.steps or outcome.status != "signed_in":
+        result.update(account=account.label, by_default=several)
+    elif len(broker.vault.accounts(origin)) > 1:
+        # Nothing was asked and nothing used, so which account it is is not known here.
+        result["detail"] = (f"{outcome.detail}, perhaps with another account than “{account.label}”: this session was signed in before. "
+                            "To be sure of the account, use a new session name")
     if outcome.status != "signed_in" and not candidates and (near := _stored_nearby(origin)):
         result["detail"] = f"{(result.get('detail') or 'nothing is stored for this address').rstrip('.')}{near}."
     if outcome.status == "needs_human" and _windows_unavailable():
@@ -1130,12 +1216,15 @@ async def browser_accounts(url: str):
     # is shown, and a request naming a method the site forbids is refused whole.
     stored = ((Method.PASSWORD, "has_password"), (Method.TOTP, "has_totp"))
     otp = ["otp"] if site.allows(Method.OTP) else []
+    defaults = getattr(_broker(), "defaults", None)
+    default = defaults.all().get(origin, {}).get("label") if defaults is not None else None
     accounts = [
         {"label": a.label, "methods": [m.value for m, have in stored if getattr(a, have) and site.allows(m)]
          + (["otp"] if _phone_answers(site, a) else otp)}
         for a in _broker().vault.accounts(origin)
     ]
     accounts = [a for a in accounts if a["methods"]]
+    accounts.sort(key=lambda a: a["label"] != default)  # the default first
     if not accounts and otp and _code_may_be_asked(origin):
         # A code typed on the phone needs nothing from the vault, so it can be
         # offered on a site with no stored login, if the owner gave it rules.
@@ -1175,6 +1264,7 @@ class FillIn(BaseModel):
     # holds for that request, never one sent here.
     agent_request: str | None = None
     tab_title: str = ""
+    guard: str = ""  # set by the native host when it runs in a guarded Chrome
 
 
 async def _hung_up(request: Request) -> None:
@@ -1185,6 +1275,24 @@ async def _hung_up(request: Request) -> None:
     """
     while (await request.receive())["type"] != "http.disconnect":
         pass
+
+
+async def _while_agent_waits(request: Request, work):
+    """Run `work` for as long as the agent that asked is there to hear how it ended.
+
+    An agent can stop, or be stopped, while the phone is asked. The request
+    then comes off the phone at once: with minutes to answer it, it would
+    otherwise be approved for nobody.
+    """
+    task, end = asyncio.create_task(work), asyncio.create_task(_hung_up(request))
+    try:
+        await asyncio.wait({task, end}, return_when=asyncio.FIRST_COMPLETED)
+        return task.result() if task.done() else {"status": "unavailable", "detail": "the agent that asked has gone"}
+    finally:
+        end.cancel()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 async def _while_chrome_waits(request: Request, wish_id: str | None, work, late=None):
@@ -1208,7 +1316,7 @@ async def _while_chrome_waits(request: Request, wish_id: str | None, work, late=
             _broker().agent_fills.lost(wish.id)
         if task.done() and late is not None:
             late(task.result())
-        return {"status": "unavailable", "detail": "the browser that asked has closed"}
+        return {"status": "unavailable", "detail": "the browser that asked has closed, or the agent stopped waiting"}
     finally:
         for end in ends:
             end.cancel()
@@ -1231,6 +1339,9 @@ async def _browser_fill(body: FillIn):
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
         return {"status": "off", "detail": f"filling is off for {origin}"}
+    if body.agent_request is None and body.guard:
+        # A fill from the menu does not go through the guard, so the agent would be watching.
+        return {"status": "off", "detail": "this Chrome is driven by an agent, so fills are not started from its menu"}
     if body.agent_request is None and not site.manual_fill:
         # Nothing tells the broker that a person, and not a program driving
         # this Chrome, opened the extension's menu. Where the owner turned
@@ -1354,6 +1465,7 @@ class _Login:
 
     account: str
     origin: str = ""  # where it is stored, when that is another address of the site
+    by_default: bool = False  # several fitted, and this one is the default
 
 
 def _login_for(origin: str, have: str, asked: str | None, *, password: bool) -> _Login | str:
@@ -1376,7 +1488,9 @@ def _login_for(origin: str, have: str, asked: str | None, *, password: bool) -> 
         if asked in labels:
             return _Login(asked)
         if asked is None:
-            return f"several accounts are stored for {origin}; name one of: {', '.join(labels)}"
+            if (default := _one_of(here, None)) is not None:
+                return _Login(default.label, by_default=True)
+            return f"several accounts are stored for {origin}: {', '.join(labels)}. {CHOOSE}"
     if broker.links is None:
         return f"nothing of that kind is stored for {origin}" + (f" [{asked}]" if asked else "")
     near = [a for a in holding if a.origin != origin and same_site(a.origin, origin) and not _refused_for(a.origin)]
@@ -1386,6 +1500,8 @@ def _login_for(origin: str, have: str, asked: str | None, *, password: bool) -> 
         fits = [a for a in some if asked is None or asked in (a.label, full(a))]
         if len(fits) == 1:
             return _Login(fits[0].label, fits[0].origin)
+        if fits and asked is None and (default := _one_of(fits, None)) is not None:
+            return _Login(default.label, default.origin, by_default=True)
         if fits:
             return (f"nothing is stored for {origin} itself, but several logins are for other addresses of that site. "
                     f"Ask the user which one, and give it as `account`: {'; '.join(full(a) for a in fits[:8])}")
@@ -1428,10 +1544,15 @@ class AgentFillIn(BaseModel):
     fill: str = "password"
     reason: str = ""
     browser: str | None = None  # the name of the Chrome the agent is driving; needed where several are linked
+    guard: str = ""  # instead of a name: the Chrome this guard started. Only the guard and that Chrome know it
 
 
 @app.post("/browser/agent-fill")
-async def browser_agent_fill(body: AgentFillIn):
+async def browser_agent_fill(body: AgentFillIn, request: Request):
+    return await _while_agent_waits(request, _for_the_account_chosen(_browser_agent_fill, body))
+
+
+async def _browser_agent_fill(body: AgentFillIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
     from agent_auth.approvals.models import Method
 
@@ -1455,14 +1576,15 @@ async def browser_agent_fill(body: AgentFillIn):
     sent_out = method is Method.OTP
     login_origin = ""
     if method is Method.OTP and _code_may_be_asked(origin):
-        labels = [a.label for a in broker.vault.accounts(origin)]
-        account = body.account or (labels[0] if len(labels) == 1 else "code only")
+        stored = broker.vault.accounts(origin)
+        one = _one_of(stored, None)
+        account, by_default = body.account or (one.label if one else "code only"), bool(one) and len(stored) > 1
     else:
         login = _login_for(origin, {Method.PASSWORD: "has_password", Method.TOTP: "has_code", Method.OTP: "has_password"}[method], body.account,
                            password=method is Method.PASSWORD)
         if isinstance(login, str):
             return {"status": "refused", "detail": login}
-        account, login_origin = login.account, login.origin
+        account, login_origin, by_default = login.account, login.origin, login.by_default
     if method is Method.TOTP and any(a.label == account and not a.has_totp for a in broker.vault.accounts(login_origin or origin)):
         method = Method.OTP  # the seed is on the phone, which answers with the code
     methods = [method.value]
@@ -1471,10 +1593,11 @@ async def browser_agent_fill(body: AgentFillIn):
     ):
         methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
-        return await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser,
+        out = await broker.agent_fills.ask(
+            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard,
             login_origin=login_origin, sent_out=sent_out,
         )
+        return {**out, "account": account, "by_default": by_default}
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
 
@@ -1483,7 +1606,7 @@ async def browser_agent_fill(body: AgentFillIn):
 # and what crosses to that Chrome is a session, never the password. See
 # approvals/handover.py.
 
-SESSION_WISH_S = 330  # the phone's two minutes, the sign-in itself, and the extension applying it
+SESSION_ROOM_S = 210  # on top of the time to answer: the sign-in itself, and the extension applying it
 
 
 def _session_methods(site, account) -> list:
@@ -1502,10 +1625,15 @@ class AgentSessionIn(BaseModel):
     account: str | None = None
     reason: str = ""
     browser: str | None = None
+    guard: str = ""
 
 
 @app.post("/browser/agent-session")
-async def browser_agent_session(body: AgentSessionIn):
+async def browser_agent_session(body: AgentSessionIn, request: Request):
+    return await _while_agent_waits(request, _for_the_account_chosen(_browser_agent_session, body))
+
+
+async def _browser_agent_session(body: AgentSessionIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
 
     _refuse_blocked(body.url)
@@ -1522,27 +1650,28 @@ async def browser_agent_session(body: AgentSessionIn):
     candidates = [a for a in broker.vault.accounts(origin) if _session_methods(site, a)]
     if body.account is not None:
         candidates = [a for a in candidates if a.label == body.account]
-    if len(candidates) != 1:
+    account, several = _one_of(candidates, None), len(candidates) > 1
+    if account is None:
         return {
             "status": "refused",
             "detail": f"nothing agent-auth can sign in with is stored for {origin}"
             + (f" [{body.account}]" if body.account else "")
             + _stored_nearby(origin)
             if not candidates
-            else f"several accounts are stored for {origin}; name one of: {', '.join(a.label for a in candidates)}",
+            else f"several accounts are stored for {origin}: {', '.join(a.label for a in candidates)}. {CHOOSE}",
         }
-    account = candidates[0]
     try:
-        return await broker.agent_fills.ask(
+        out = await broker.agent_fills.ask(
             origin=origin,
             url=body.url,
             account=account.label,
             methods=[m.value for m in _session_methods(site, account)],
             reason=body.reason,
             kind="session",
-            ttl_s=SESSION_WISH_S,
-            browser=body.browser,
+            room_s=SESSION_ROOM_S,
+            browser=body.browser, guard=body.guard,
         )
+        return {**out, "account": account.label, "by_default": several}
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
 
@@ -1777,7 +1906,7 @@ async def _hand_over_after_look(
 # the broker signs and hands back the assertion. The private key never leaves
 # this process. See auth/webauthn.py.
 
-PASSKEY_WISH_S = 240
+PASSKEY_ROOM_S = 120
 
 
 async def _agent_passkey(origin: str, site, body) -> dict:
@@ -1787,22 +1916,22 @@ async def _agent_passkey(origin: str, site, body) -> dict:
     broker = _broker()
     if not site.allows(Method.PASSKEY):
         return {"status": "refused", "detail": f"policy does not allow passkeys on {origin}"}
-    labels = [a.label for a in broker.vault.accounts(origin) if a.passkey_rp_ids]
-    if body.account is not None:
-        labels = [label for label in labels if label == body.account]
-    if len(labels) != 1:
+    holding = [a for a in broker.vault.accounts(origin) if a.passkey_rp_ids and body.account in (None, a.label)]
+    account, labels = _one_of(holding, None), [a.label for a in holding]
+    if account is None:
         return {
             "status": "refused",
             "detail": f"no agent passkey is stored for {origin}" + (f" [{body.account}]" if body.account else "")
             + ". Enrol one with `agent-auth passkey add`."
             if not labels
-            else f"several accounts have a passkey for {origin}; name one of: {', '.join(labels)}",
+            else f"several accounts have a passkey for {origin}: {', '.join(labels)}. {CHOOSE}",
         }
     try:
-        return await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=labels[0], methods=["passkey"], reason=body.reason,
-            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button, browser=body.browser,
+        out = await broker.agent_fills.ask(
+            origin=origin, url=origin + "/", account=account.label, methods=["passkey"], reason=body.reason,
+            kind="passkey", room_s=PASSKEY_ROOM_S, button=site.passkey_button, browser=body.browser, guard=body.guard,
         )
+        return {**out, "account": account.label, "by_default": len(holding) > 1}
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
 
@@ -1890,11 +2019,11 @@ async def _browser_passkey(body: PasskeyAskIn):
 
 
 @app.get("/browser/agent-fill/next")
-async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener: str = "", name: str = ""):
+async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener: str = "", name: str = "", guard: str = ""):
     """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
     fills = _broker().agent_fills
     wish = await _while_chrome_waits(
-        request, None, fills.next(max(0.0, min(wait, 25.0)), listener[:64], name), late=lambda w: w and fills.put_back(w)
+        request, None, fills.next(max(0.0, min(wait, 25.0)), listener[:64], name, guard), late=lambda w: w and fills.put_back(w)
     )
     if isinstance(wish, dict):
         wish = None  # that Chrome has closed; whatever this answers, nobody reads it
@@ -2092,6 +2221,42 @@ _loop_for_admin: asyncio.AbstractEventLoop | None = None
 async def _remember_loop():
     global _loop_for_admin
     _loop_for_admin = asyncio.get_running_loop()
+
+
+@op("requests.accounts", Scope.READ, summary="The accounts a request waiting on the phone could be made for instead")
+def _admin_requests_accounts(broker, args: dict, ctx) -> dict:
+    from agent_auth.approvals.accounts import alternatives
+
+    request, others = alternatives(broker, str(args.get("request_id", "")))
+    if request is None:
+        raise AdminError("not_found", "that request is no longer waiting")
+    return {"account": request.account, "others": [{"label": a.label, "default": _is_default(a)} for a in others]}
+
+
+@op("requests.switch_account", Scope.WRITE, summary="Take a waiting request back and have it made again for another account")
+def _admin_requests_switch(broker, args: dict, ctx) -> dict:
+    """Nothing is approved by this. The new request comes to the phone like any other, and is approved or denied there."""
+    from agent_auth.approvals.accounts import alternatives, switch
+
+    request_id, label = args.get("request_id"), args.get("label")
+    if not isinstance(request_id, str) or not isinstance(label, str):
+        raise AdminError("bad_args", "request_id and label are required")
+    if _loop_for_admin is None:
+        raise AdminError("unavailable", "the daemon is not running")
+
+    async def go():
+        request, _ = alternatives(broker, request_id)
+        if request is None:
+            raise AdminError("not_found", "that request is no longer waiting")
+        if not broker.policy.may_approve(ctx.device, request.origin):
+            raise AdminError("not_allowed", "this approver may not answer for that site")
+        if not switch(broker, request_id, label):
+            raise AdminError("not_found", "that request cannot be made for that account")
+        broker.audit.append("request.account_switched", request_id=request_id, origin=request.origin, before=request.account,
+                            account=label, device_id=ctx.device_id)
+
+    asyncio.run_coroutine_threadsafe(go(), _loop_for_admin).result(timeout=30)
+    return {"switched": True, "account": label}
 
 
 @op("sessions.list", Scope.READ, summary="The agent's browser sessions on this computer")

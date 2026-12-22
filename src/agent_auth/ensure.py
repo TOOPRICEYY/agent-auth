@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 import time
@@ -106,6 +107,25 @@ def _start_as_service_user(installed) -> None:
         "log is daemon.log in that account's ~/.agent-auth; read it with sudo.",
         proc,
     )
+
+
+class AsyncDaemonClient(httpx.AsyncClient):
+    """DaemonClient for calls that wait for the phone. Cancelling one drops its connection, which tells the daemon."""
+
+    def __init__(self, headers, **kwargs):
+        self._headers_now = headers
+        super().__init__(base_url=BASE, headers=headers(), trust_env=False, **kwargs)
+
+    async def request(self, *args, **kwargs) -> httpx.Response:
+        try:
+            return await super().request(*args, **kwargs)
+        except httpx.ConnectError:
+            try:
+                await asyncio.to_thread(ensure_daemon)
+            except (Exception, SystemExit):
+                raise httpx.ConnectError("the agent-auth daemon could not be started") from None
+            self.headers.update(self._headers_now())
+            return await super().request(*args, **kwargs)
 
 
 class DaemonClient(httpx.Client):

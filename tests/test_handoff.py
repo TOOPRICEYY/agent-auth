@@ -219,8 +219,7 @@ async def test_a_denied_or_unanswered_hand_off_shows_nothing(relay, devices, pho
     assert await asyncio.wait_for(run, 5) == "denied"
     assert screen._on_frame is None  # never started
 
-    monkeypatch.setattr(handoff, "REQUEST_TTL_S", 1)
-    signed, broker_private = request()
+    signed, broker_private = request(answer_within_s=1)
     assert await handoff.run(
         signed=signed, stream_private=broker_private, channel=channel, devices=devices, screen=FakeScreen(), audit=audit
     ) == "timeout"

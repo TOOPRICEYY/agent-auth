@@ -66,8 +66,9 @@ It **can**:
 - Call `login` for any site and account in your vault, with a misleading
   `reason`. The phone labels the reason as unverified and shows the origin
   and account from the signed request, which the agent does not control.
-- Spam requests. At most 3 are pending, each expires in 2 minutes, and a Deny
-  locks that site and account out for 10 minutes.
+- Spam requests. At most 3 are pending, each expires after 10 minutes
+  (`answer_within_s`, at most 30), and a Deny locks that site and account out
+  for 10 minutes. See "A request that waits" below.
 - Do anything a signed-in session allows, once a login succeeds or a session
   already exists. Approval covers the login, not the actions after it.
 - Ride a timed grant: while one is live for a site, any login to it goes
@@ -185,7 +186,7 @@ delay messages, so it can deny service. If it runs without
 `RELAY_ADMIN_TOKEN`, anyone who can reach it can create mailboxes.
 
 It **cannot** forge or alter an approval (decisions are signed by the phone
-and bind the request by hash), replay one (single use, 2-minute expiry), read
+and bind the request by hash), replay one (single use, and only until the request expires), read
 released vault keys or one-time codes (sealed to a key made for that one
 request), or substitute its own key during pairing (the phone proves with an
 HMAC that it saw the QR code on your screen).
@@ -230,6 +231,36 @@ Hardware-backed keys are planned.
 If a phone is lost: `agent-auth devices --remove <id>` stops its approvals
 being accepted, but it does not take back what that phone can decrypt. Change
 the passwords and reset the TOTP seeds stored in the vault.
+
+### A request that waits
+
+A request waits 10 minutes for an answer, or as long as you set (1 to 30).
+Longer than the 2 minutes it used to be, which changes this:
+
+- **Approved for nobody, or for a task since dropped.** The request is tied to
+  the agent's call. When the agent stops, cancels, or does not come back for
+  90 seconds, or the Chrome it is for closes, the broker takes the request off
+  the phone and refuses an answer that is already on its way. An agent that
+  keeps waiting for something you no longer want is still answered by an
+  Approve, so the app shows how long ago the request was made. The exception
+  is signing in by hand (`sign_in`): it is not tied to a call, because you
+  tell the agent when you are done.
+- **The page moved on.** An approval names a site and account, not a moment.
+  The tab is checked again after the approval, codes are made after it, and
+  agent-auth's own browser loads a sign-in form afresh if it has stood open
+  for more than two minutes.
+- **More time to guess or copy.** An answer has to be signed by your phone for
+  that one request, so a longer life gives the relay nothing it can use but
+  the chance to deliver a real answer later, up to the expiry. What your
+  answer releases still works once and, for a once-only approval, for two
+  minutes after you give it.
+- **More requests side by side.** Not more than before: at most 3 wait, one
+  for Chrome, and the limit of 8 in ten minutes stands.
+- **A secret page kept longer.** While the agent's own Chrome waits for you it
+  stays paused, for the whole time.
+
+The agent cannot change the setting. Making it longer takes the owner's
+device and Face ID; any approver may make it shorter.
 
 ### Someone with your computer's disk, or a backup
 
@@ -313,6 +344,14 @@ the extension changes:
   the extension, and the agent hears how it ended. On by default;
   `agent_fill = false` per site, the phone's "never
   for this site", or withholding the extension's site access turns it off.
+- **The agent can change which account a site uses by default.** That is the
+  one setting it can change, and it gives it no reach: it could always name
+  any account it can list, and each sign-in is approved on a screen that names
+  the account. What is left is that you approve for the wrong account out of
+  habit. So a request never changes account once it is on the phone, a change
+  is recorded with who made it and what was there before, and the agent is told
+  which account was used. Picking another account on the phone approves
+  nothing: it takes the request back and has a new one made.
 - **Session hand-over (`sign_in_my_browser`): a session, never a secret.**
   The broker signs in inside its own browser after the phone approves and
   passes that site's cookies and localStorage to the extension, sealed to its key from a
@@ -373,6 +412,15 @@ the extension changes:
   every site's session.** Such a port gives out all cookies, the ones pages
   cannot read included, and can run the extension's own code with its keys.
   Whether the private key itself can be taken out was not tested.
+- **For an agent behind the guard (`agent-auth chrome guard`), at level 0: not
+  the password either.** The guard owns the agent's Chrome, passes on no tool
+  that runs script or reads network traffic, refuses every call during a fill,
+  and loads the filled page afresh before the agent is back. This relies on
+  chrome-devtools-mcp (a pinned version), on the list of tools in
+  `chrome_guard.py`, and on the site not running the agent's script or showing
+  the password itself. At level 1 it adds nothing: a shell as you can start
+  another Chrome on the same profile. See
+  [CHROME_EXTENSION.md](CHROME_EXTENSION.md#a-chrome-of-the-agents-own-with-a-guard).
 - **For a web page: nothing new to ask with.** Pages cannot message the
   extension. A secret is filled only into frames of the origin Chrome itself
   reports for the tab, which is the origin the phone showed and the stored

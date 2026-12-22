@@ -29,6 +29,10 @@ from agent_auth.files import locked, write_private
 
 SHORT_S, MAX_SHORT = 600, 8
 LONG_S, MAX_LONG = 3600, 30
+# How long a request waits on the phone for its owner's answer, unless they set
+# another: answer_within_s under [prompts]. Everything that waits for the phone
+# waits this long and then a little more for what follows (agent_auth/waiting.py).
+ANSWER_WITHIN_S, MIN_ANSWER_WITHIN_S, MAX_ANSWER_WITHIN_S = 600, 60, 1800
 UNANSWERED_QUIET_S = 30  # unless the owner sets another: unanswered_wait_s under [prompts] in policy.toml
 
 

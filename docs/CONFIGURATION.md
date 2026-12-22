@@ -111,7 +111,15 @@ seconds, from the approver app or here:
 ```toml
 [prompts]
 unanswered_wait_s = 30
+answer_within_s = 600
 ```
+
+`answer_within_s` is how long a request waits for your answer before it
+expires: 10 minutes, or anything from 60 to 1800 seconds. It counts for every
+sign-in, fill and hand-off from the next request on, not for pairing a device
+or a key transfer. A request goes away sooner if the agent, or the Chrome it
+is for, stops waiting. An agent whose client gives up on a tool after a minute
+is told "waiting" before that and calls again; you are not asked twice.
 
 The two limits and the wait after a Deny are fixed. The count is kept in
 `prompts.json` and survives a restart.

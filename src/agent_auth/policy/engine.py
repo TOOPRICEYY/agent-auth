@@ -59,7 +59,7 @@ from urllib.parse import urlsplit
 
 from agent_auth.approvals.devices import KINDS, Device
 from agent_auth.approvals.models import Method
-from agent_auth.policy.budget import UNANSWERED_QUIET_S
+from agent_auth.policy.budget import ANSWER_WITHIN_S, MAX_ANSWER_WITHIN_S, MIN_ANSWER_WITHIN_S, UNANSWERED_QUIET_S
 
 MAX_TTL_CEILING_S = 8 * 3600
 
@@ -243,11 +243,21 @@ def _stamp(path: Path) -> tuple[int, int] | None:
 MAX_UNANSWERED_WAIT_S = 600
 
 
-def _unanswered_wait(raw: object) -> int:
-    value = _known(raw, {"unanswered_wait_s"}, "[prompts]").get("unanswered_wait_s", UNANSWERED_QUIET_S)
-    if type(value) is not int or not 0 <= value <= MAX_UNANSWERED_WAIT_S:
-        raise ValueError(f"policy: unanswered_wait_s must be a whole number of seconds from 0 to {MAX_UNANSWERED_WAIT_S}")
-    return value
+# What [prompts] may hold: the default, the least and the most of each, in seconds.
+PROMPT_SETTINGS = {
+    "unanswered_wait_s": (UNANSWERED_QUIET_S, 0, MAX_UNANSWERED_WAIT_S),
+    "answer_within_s": (ANSWER_WITHIN_S, MIN_ANSWER_WITHIN_S, MAX_ANSWER_WITHIN_S),
+}
+
+
+def _prompts(raw: object) -> dict[str, int]:
+    given = _known(raw, set(PROMPT_SETTINGS), "[prompts]")
+    out = {}
+    for key, (default, least, most) in PROMPT_SETTINGS.items():
+        value = out[key] = given.get(key, default)
+        if type(value) is not int or not least <= value <= most:
+            raise ValueError(f"policy: {key} must be a whole number of seconds from {least} to {most}")
+    return out
 
 
 class PolicyEngine:
@@ -257,12 +267,15 @@ class PolicyEngine:
         sites: dict[str, SitePolicy] | None = None,
         machine: str | None = None,
         unanswered_wait_s: int = UNANSWERED_QUIET_S,
+        answer_within_s: int = ANSWER_WITHIN_S,
     ):
         self.default = default or SitePolicy()
         self.sites = sites or {}
         self._machine = machine
         # How long a site waits after a request nobody answered (policy/budget.py).
         self.unanswered_wait_s = unanswered_wait_s
+        # How long a request waits for its answer.
+        self.answer_within_s = answer_within_s
 
     def may_approve(self, device: Device, origin: str) -> bool:
         """Is this approver accepted for this site? Used both to seal keys and to accept decisions."""
@@ -286,7 +299,7 @@ class PolicyEngine:
         for origin, site in sites.items():
             if site.login_url and origin_of(site.login_url) != origin:
                 raise ValueError(f"policy: login_url for {origin} must be a page on {origin}")
-        return cls(default, sites, unanswered_wait_s=_unanswered_wait(raw.get("prompts", {})))
+        return cls(default, sites, **_prompts(raw.get("prompts", {})))
 
     @classmethod
     def following(cls, path: Path) -> "PolicyEngine":
@@ -324,6 +337,7 @@ class PolicyEngine:
         self.default = other.default
         self.sites = other.sites
         self.unanswered_wait_s = other.unanswered_wait_s
+        self.answer_within_s = other.answer_within_s
 
     def blocked(self, origin: str) -> bool:
         return self.for_origin(origin).blocked

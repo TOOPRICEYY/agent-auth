@@ -150,9 +150,10 @@ class PolicyStore:
         self._write(raw)
         return origin
 
-    def set_unanswered_wait(self, seconds: int) -> None:
+    def set_prompts(self, **seconds: int) -> None:
+        """Change what is named (policy/engine.py, PROMPT_SETTINGS); the rest of [prompts] stays."""
         raw = self.raw()
-        raw["prompts"] = {**raw.get("prompts", {}), "unanswered_wait_s": seconds}
+        raw["prompts"] = {**raw.get("prompts", {}), **seconds}
         self._write(raw)
 
     def remove_site(self, url: str) -> bool:

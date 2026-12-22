@@ -54,8 +54,8 @@ from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_bytes, sha256_b64u
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import PROTOCOL_VERSION, AgentInfo, Verdict
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
-REQUEST_TTL_S = 120  # to answer the request
 SESSION_MAX_S = 600  # to finish signing in once approved
 KEYS = ("Enter", "Backspace", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")
 MAX_TEXT = 512
@@ -124,6 +124,7 @@ def build_request(
     reason: str,
     agent: AgentInfo,
     now: int | None = None,
+    answer_within_s: int = ANSWER_WITHIN_S,
     stream_private: ec.EllipticCurvePrivateKey | None = None,
 ) -> tuple[SignedHandoffRequest, ec.EllipticCurvePrivateKey]:
     """A signed request, and the one-time private key that goes with it."""
@@ -134,7 +135,7 @@ def build_request(
         id="hnd_" + secrets.token_urlsafe(12),
         broker_id=broker_id,
         created_at=now,
-        expires_at=now + REQUEST_TTL_S,
+        expires_at=now + answer_within_s,
         origin=origin,
         session=session,
         reason=reason[:500],
@@ -289,7 +290,7 @@ async def run(
     from agent_auth.approvals.channels.base import MalformedAnswer
 
     try:
-        answer = await channel.wait(request.id, REQUEST_TTL_S, SignedHandoffDecision)
+        answer = await channel.wait(request.id, request.expires_at - request.created_at, SignedHandoffDecision)
     except MalformedAnswer as e:
         log("handoff.rejected", request_id=request.id, origin=request.origin, why=str(e))
         return "rejected"

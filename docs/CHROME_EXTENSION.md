@@ -109,7 +109,8 @@ What happens when it asks:
 
 1. The agent names a site, what to fill (`login` for the whole sign-in,
    `password`, `code` for an authenticator code, or `phone_code` for one you
-   type on the phone) and a reason. It does not name a tab, a frame or an address to open.
+   type on the phone) and a reason. With several accounts stored it also names
+   the account, unless one is the site's default. It does not name a tab, a frame or an address to open.
 2. The extension picks **a tab on the site named**, by Chrome's own record of
    each tab's address: the tab in front if it is on that site, otherwise the
    one used most recently. It need not be in front, so the agent can work in a
@@ -345,8 +346,9 @@ storage or logged.
 ## Agents with DevTools
 
 If your agent drives Chrome through DevTools (chrome-devtools-mcp, or anything
-else that uses a remote debugging port), use the session hand-over and
-passkeys only, and turn fills off:
+else that uses a remote debugging port), either put
+[the guard](#a-chrome-of-the-agents-own-with-a-guard) in front of it, or use
+the session hand-over and passkeys only and turn fills off:
 
     [default]
     agent_fill = false
@@ -365,6 +367,59 @@ same tool. Set `agent_fill = true` again for a site where you want it.
 An open debugging port is wider than the agent: any program on the computer
 that can reach it can read every site's cookies in that Chrome, and use the
 extension as it is linked to your phone.
+
+### A Chrome of the agent's own, with a guard
+
+`agent-auth chrome guard` is an MCP server that takes the place of
+chrome-devtools-mcp in your agent's settings. It starts chrome-devtools-mcp
+and a separate Chrome itself, and cuts the agent off while a login is filled:
+
+    claude mcp add chrome -- agent-auth chrome guard
+
+Once, before the first use: ask the agent to list its tabs, which opens this
+Chrome, then in that window open `chrome://extensions`, load the extension (`agent-auth chrome path`
+prints the folder), link your phone, and switch on **Let the agent ask**. Its
+data is in `~/.agent-auth-chrome` (`--profile` to change), never in your own
+Chrome's folder. `--allow https://example.com` limits it to the sites named.
+
+The agent signs in with `sign_in_here(url, fill, account, reason)`. The
+hand-over is the default; `fill="password"`, `"login"`, `"code"` and
+`"phone_code"` fill the page. What the guard does:
+
+1. **Only listed tools reach the agent**: tabs, navigation, snapshots,
+   screenshots, clicks and typing. Nothing that runs script, or reads network
+   requests, the console, memory, traces or files, and only `http` and
+   `https` addresses.
+2. **Every call is refused from before the phone is asked until the fill is
+   over.** Calls already running are waited for first.
+3. **The filled page is cleared before the agent is back.** A tab still
+   showing the document that was filled is loaded afresh. If that fails it is
+   closed, and if that fails too the agent stays cut off. If the site asks for
+   a code within the same document, the agent stays cut off until the code is
+   filled or it gives up with `resume_browser`.
+4. **No other way to ask.** A request made through the guard is for the Chrome
+   it started; you give no name. Any other request is for a Chrome by name, and
+   a guarded Chrome is not among those: agent-auth's own `fill_in_my_browser`
+   can never reach it, named or not, and fills from the
+   extension's menu are refused in it. Chrome is reached through a pipe, so
+   there is no debugging port.
+
+A pause alone would not do. With chrome-devtools-mcp 1.17.0 the password was
+readable *after* the fill in four ways: in the log of network requests, by a
+script put in the page beforehand, on a page that keeps what was typed and
+shows it again on its Back button, and by Chrome's own Back, which restores a
+page as it was. `tests/test_chrome_guard_e2e.py` tries them.
+
+What it does not cover:
+
+- **An agent with a shell as your user goes round it.** It can start its own
+  Chrome on the same profile, or read the guard's memory of which browser is
+  its own. The guard is for an agent that has tools and no shell.
+- **The site itself.** A page that shows the password later, or an address on
+  that site that runs the agent's script (cross-site scripting), is beyond it.
+- **What a sign-in is used for.** The agent is signed in afterwards.
+- A page whose sign-in lives only in the open document asks again once it has
+  been loaded afresh. Use the hand-over there.
 
 ## What it does not protect against
 

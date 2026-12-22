@@ -32,11 +32,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agent_auth.approvals.accounts import AccountSwitched
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
 from agent_auth.audit.log import AuditLog
 from agent_auth.files import write_private
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
-WISH_TTL_S = 200  # the phone's two minutes, the steps of the sign-in, and a look at how it went
+WISH_ROOM_S = 100  # on top of the time to answer: finding the tab, the steps of the sign-in, and a look at how it went
 COLLECT_S = 30  # an extension that is listening collects within its poll; longer means nobody is
 # The extension asks again as soon as one poll ends, and Chrome wakes it every
 # minute should it have stopped. Nothing heard for longer than that means it is
@@ -69,11 +71,13 @@ class Wish:
     browser: str = ""  # the one Chrome it is for, by name; "" only while no Chrome has said its name
     login_origin: str = ""  # where the login is stored, when that is not `origin`
     sent_out: bool = False  # the agent says the site sent the code out, so it is not the authenticator's
+    switched_to: str = ""  # the account the owner chose instead, on the phone
     follows: bool = False  # this is its second question: the code, after the password was approved
     to_text: bool = False  # the owner chose a texted code; the extension is choosing that on the page
     offer: dict | None = None  # the site's button for that and the words beside it, which the owner sees before it is pressed
     texted: bool = False  # it has: this question is for the texted code
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
+    guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
     taken_by: str = ""  # the name of the Chrome that took it
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
@@ -104,7 +108,9 @@ def key_mark(enc_public_key: str) -> str:
 
 
 class AgentFills:
-    def __init__(self, blocked_path: Path, audit: AuditLog, clock: Callable[[], float] = time.time):
+    def __init__(self, blocked_path: Path, audit: AuditLog, clock: Callable[[], float] = time.time,
+                 answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S):
+        self._answer_within_s = answer_within_s
         self._path = blocked_path
         self._audit = audit
         self._clock = clock
@@ -118,6 +124,9 @@ class AgentFills:
         self._polls = 0  # how many are waiting for a wish right now
         # Who is listening now: an id its native host makes up, to its name and when it was last heard.
         self._listeners: dict[str, tuple[str, float]] = {}
+        # Chromes that a guard started, by the guard's id: name and when last heard. Kept apart from all the
+        # others, so that no request made outside the guard can be for one, by name or by default.
+        self._guarded: dict[str, tuple[str, float]] = {}
         # Every Chrome heard from lately, listening or not: its mark to its name and when. Kept in a file, since
         # which Chrome is meant must not depend on which one happens to be open after a restart.
         self._known_path = blocked_path.with_name("agent-browsers.json")
@@ -191,7 +200,7 @@ class AgentFills:
         """A Chrome is heard from. If a request is under way for another, picked only because it was the only one
         known, that pick is in doubt now: stop it, and take it off the phone, before the wrong one is signed in."""
         wish = self._wish
-        if wish is None or wish.named or wish.outcome.done() or not (wish.browser or wish.collected):
+        if wish is None or wish.guard or wish.named or wish.outcome.done() or not (wish.browser or wish.collected):
             return
         meant = wish.browser or wish.taken_by
         if mark(name) == mark(meant):
@@ -240,11 +249,11 @@ class AgentFills:
 
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
-        ttl_s: float = WISH_TTL_S, button: str = "", browser: str | None = None,
+        room_s: float = WISH_ROOM_S, button: str = "", browser: str | None = None, guard: str = "",
         login_origin: str = "", sent_out: bool = False,
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
-        now = self._clock()
+        now, ttl_s = self._clock(), self._answer_within_s() + room_s
         if self.blocked(origin):
             raise AgentFillRefused(
                 f"the owner has said the agent may not ask for fills on {origin}. Do not ask again; tell them."
@@ -254,29 +263,41 @@ class AgentFills:
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
         wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80], login_origin=login_origin, sent_out=sent_out)
-        wish.browser, wish.named = self._for(browser), bool(browser)
+        wish.guard = guard
+        wish.browser = self._guarded.get(guard, ("", 0))[0] if guard else self._for(browser)
+        wish.named = bool(browser)
         self._wish = wish
         self._arrived.set()
         self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind, browser=wish.browser)
         try:
-            # Nobody collecting it soon means no extension is connected;
-            # say so now instead of after two minutes.
-            waited = 0.0
-            here = mark(wish.browser) in map(mark, self._listening()) if wish.browser else bool(self._polls)
-            silent = not here and self._clock() - self._heard_at > SILENT_S
-            while not wish.collected and waited < (COLLECT_SILENT_S if silent else COLLECT_S):
-                await asyncio.sleep(0.2)
-                waited += 0.2
-                if wish.outcome.done():
-                    break
-            if not wish.collected and not wish.outcome.done():
-                return self._end(wish, "unavailable", f"the agent-auth extension in {f'“{wish.browser}”' if wish.browser else 'Chrome'} is not connected. "
-                                 "The user must have it installed, linked to their phone, and Chrome open. If agent-auth was just installed or "
-                                 "updated, they must also reload the extension by hand in chrome://extensions. Tell them; do not reload it for them.")
-            while (left := wish.expires_at - self._clock()) > 0:  # a second question makes it later
-                with contextlib.suppress(asyncio.TimeoutError):
-                    return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), left))
-            return self._end(wish, "unavailable", "nothing came back from the browser in time")
+            try:
+                # Nobody collecting it soon means no extension is connected;
+                # say so now instead of after the whole wait.
+                waited = 0.0
+                here = mark(wish.browser) in map(mark, self._listening()) if wish.browser else bool(self._polls)
+                silent = not guard and not here and self._clock() - self._heard_at > SILENT_S
+                while not wish.collected and waited < (COLLECT_SILENT_S if silent else COLLECT_S):
+                    await asyncio.sleep(0.2)
+                    waited += 0.2
+                    if wish.outcome.done():
+                        break
+                if not wish.collected and not wish.outcome.done():
+                    return self._end(wish, "unavailable", f"the agent-auth extension in {f'“{wish.browser}”' if wish.browser else 'Chrome'} is not connected. "
+                                     "The user must have it installed, linked to their phone, and Chrome open. If agent-auth was just installed or "
+                                     "updated, they must also reload the extension by hand in chrome://extensions. Tell them; do not reload it for them.")
+                while (left := wish.expires_at - self._clock()) > 0:  # a second question makes it later
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        how = await asyncio.wait_for(asyncio.shield(wish.outcome), left)
+                        ended = self._end(wish, **how)
+                        if wish.switched_to:
+                            raise AccountSwitched(wish.switched_to)
+                        return ended
+                return self._end(wish, "unavailable", "nothing came back from the browser in time")
+            except asyncio.CancelledError:
+                # The agent has gone. A request still on the phone comes off it (daemon.py, _while_chrome_waits).
+                wish.gone.set()
+                self._end(wish, "withdrawn", "")
+                raise
         finally:
             if not wish.outcome.done():
                 wish.outcome.cancel()
@@ -293,19 +314,23 @@ class AgentFills:
 
     # -- the extension's side
 
-    async def next(self, wait_s: float, listener: str = "", name: str = "") -> Wish | None:
+    async def next(self, wait_s: float, listener: str = "", name: str = "", guard: str = "") -> Wish | None:
         """The wish to act on, if one for this Chrome arrives within `wait_s`. Each is handed out once."""
         name = " ".join("".join(c for c in name if c.isprintable()).split())[:60]
         self._polls += 1
-        before = self._listeners.get(listener, ("", 0))[0]
-        if name and before and mark(before) != mark(name):
-            self._drop(mark(before))  # the same Chrome with a new key: its old name is nobody's now
-        self._listeners[listener] = (name, self._clock())
-        if name:
-            self._remember(name)
-        self._another_came(name)
+        if guard:
+            self._guarded = {guard: (name, self._clock())} | {g: v for g, v in self._guarded.items() if g != guard and v[1] >= self._clock() - SILENT_S}
+            self._drop(mark(name))  # it may have been opened without the guard before
+        else:
+            before = self._listeners.get(listener, ("", 0))[0]
+            if name and before and mark(before) != mark(name):
+                self._drop(mark(before))  # the same Chrome with a new key: its old name is nobody's now
+            self._listeners[listener] = (name, self._clock())
+            if name:
+                self._remember(name)
+            self._another_came(name)
         try:
-            return await self._next(wait_s, listener, name)
+            return await self._next(wait_s, listener, name, guard)
         except asyncio.CancelledError:
             self._listeners.pop(listener, None)  # that Chrome has closed
             raise
@@ -315,12 +340,13 @@ class AgentFills:
             if listener in self._listeners:
                 self._listeners[listener] = (name, self._heard_at)
 
-    async def _next(self, wait_s: float, listener: str, name: str) -> Wish | None:
+    async def _next(self, wait_s: float, listener: str, name: str, guard: str) -> Wish | None:
         deadline = self._clock() + wait_s
         while True:
             wish = self._wish
             if (
                 wish
+                and wish.guard == guard
                 and not wish.collected
                 and (not wish.browser or mark(wish.browser) == mark(name))
                 and not wish.outcome.done()
@@ -328,6 +354,8 @@ class AgentFills:
             ):
                 wish.collected = True
                 wish.taken_by, self._took = name, listener
+                if guard:
+                    wish.browser = name  # its key is checked against this
                 return wish
             remaining = deadline - self._clock()
             if remaining <= 0:
@@ -378,7 +406,7 @@ class AgentFills:
         wish.origin, wish.methods, wish.login_origin = origin, methods, login_origin
         wish.texted, wish.to_text = wish.to_text and offer is None, False
         wish.offer = offer or wish.offer
-        wish.expires_at = self._clock() + WISH_TTL_S
+        wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish
 
@@ -427,6 +455,22 @@ class AgentFills:
         wish.gone.set()
         self._listeners.pop(self._took, None)
         return self.finish(wish_id, "unavailable", CHROME_CLOSED)
+
+    def under_way(self) -> Wish | None:
+        """The request the extension has taken on, while it is not finished."""
+        wish = self._wish
+        return wish if wish is not None and wish.claimed and not wish.outcome.done() else None
+
+    def switch(self, account: str) -> bool:
+        """End what is under way, for the caller of `ask` to ask again for this account (approvals/accounts.py)."""
+        wish = self.under_way()
+        if wish is None:
+            return False
+        wish.switched_to = account
+        self.finish(wish.id, "switched", "")
+        wish.gone.set()  # takes the request off the phone
+        self._heard_at = self._clock()  # the extension is there: it was busy with this one
+        return True
 
     def finish(self, wish_id: str, status: str, detail: str) -> bool:
         wish = self._wish

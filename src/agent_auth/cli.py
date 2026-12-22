@@ -131,6 +131,10 @@ def main(argv: list[str] | None = None) -> None:
     vadd.add_argument("--totp", action="store_true", help="also store an authenticator seed")
     vadd.add_argument("--totp-only", action="store_true", help="store only an authenticator seed")
     vsub.add_parser("list", help="show stored accounts (labels only)")
+    vdef = vsub.add_parser("default", help="which account a site uses when none is named; without --label, show it")
+    vdef.add_argument("url")
+    vdef.add_argument("--label", default=None, help="make this account the default")
+    vdef.add_argument("--none", action="store_true", help="have no default: the agent has to name one")
     vrm = vsub.add_parser("remove", help="delete stored secrets for an account")
     vrm.add_argument("url")
     vrm.add_argument("--label", default="default")
@@ -194,6 +198,13 @@ def main(argv: list[str] | None = None) -> None:
     csub.add_parser("path", help="print the folder to choose under chrome://extensions, Load unpacked")
     cagent = csub.add_parser("agent", help="sites where you told the agent, from your phone, never to ask for a fill")
     cagent.add_argument("--allow", metavar="SITE", help="let the agent ask on this site again, e.g. https://example.com")
+    cguard = csub.add_parser("guard", help="MCP server: a Chrome for the agent alone, which it cannot see into while a login is filled")
+    cguard.add_argument("--profile", type=Path, default=None, help="folder this Chrome keeps its data in (default ~/.agent-auth-chrome)")
+    cguard.add_argument("--chrome", default=None, metavar="PATH", help="the browser to start (default: Google Chrome)")
+    cguard.add_argument("--allow", action="append", metavar="SITE", help="only let it open these sites, e.g. https://example.com (repeatable)")
+    cguard.add_argument("--headless", action="store_true", help="without a window")
+    cguard.add_argument("--chrome-arg", action="append", metavar="ARG", help="one more argument for Chrome (repeatable, as --chrome-arg=--name)")
+    cguard.add_argument("--server", default=None, metavar="PATH", help="an installed chrome-devtools-mcp.js, instead of fetching it with npx")
     csub.add_parser("list", help="the linked Chromes heard from in the last week, by name")
     cforget = csub.add_parser("forget", help="remove a Chrome you no longer use, so that the agent is not asked which one it means")
     cforget.add_argument("name", help="its name, or the start of it, as `agent-auth chrome list` shows it")
@@ -224,6 +235,19 @@ def main(argv: list[str] | None = None) -> None:
     if cmd == "chrome":
         from agent_auth import HOME, native_host
 
+        if args.chrome_cmd == "guard":
+            from agent_auth import chrome_guard
+
+            try:
+                chrome_guard.run(
+                    (args.profile or Path.home() / ".agent-auth-chrome").expanduser().resolve(),
+                    chrome=args.chrome, allow=args.allow, headless=args.headless, chrome_args=args.chrome_arg,
+                    server=["node", args.server] if args.server else None,
+                )
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                sys.exit(2)
+            return
         folder = native_host.extension_dir()
         if args.chrome_cmd == "path":
             print(folder)
@@ -429,6 +453,8 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 if args.vault_cmd == "list":
                     sys.exit(admin.vault_list())
+                if args.vault_cmd == "default":
+                    sys.exit(admin.vault_default(args.url, args.label, clear=args.none))
                 sys.exit(admin.vault_remove(args.url, args.label, args.kind))
             if cmd == "pair":
                 sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))

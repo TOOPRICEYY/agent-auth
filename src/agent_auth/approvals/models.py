@@ -312,7 +312,6 @@ class SignedTransferDecision(BaseModel):
 # the computer carries only boxes it cannot open. A separate `kind` again: an
 # approval to fill Chrome must never be readable as an approval for the agent.
 
-FILL_TTL_S = 120
 
 
 class FillBrowser(BaseModel):
@@ -459,7 +458,6 @@ class SignedFillDecision(BaseModel):
 # for the extension (it approves only a browser key it has pinned, and MACs the
 # answer for it, as for a fill).
 
-SESSION_TTL_S = 120
 
 
 class SessionRequest(BaseModel):

@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from agent_auth.approvals.accounts import DefaultAccounts
 from agent_auth.approvals.links import Links
 from agent_auth.policy.same_site import registrable, same_site
 from agent_auth.vault.base import PasswordLogin, Secret
@@ -88,9 +89,22 @@ def test_which_login_is_used_where(tmp_path, devices, audit, monkeypatch):
     several = pick(ACCOUNTS)
     assert isinstance(several, str) and f"me ({SIGNIN})" in several and "Ask the user" in several
     assert pick(ACCOUNTS, f"me ({SIGNIN})").origin == SIGNIN and pick(ACCOUNTS, "me").origin == SIGNIN
+    # Of several, the one that is the default where it is stored.
+    b.defaults = DefaultAccounts(tmp_path / "defaults.json", vault.accounts, audit)
+    b.defaults.set(SIGNIN, "me", by="agent")
+    assert pick(ACCOUNTS) == daemon._Login("me", SIGNIN, by_default=True)
+    b.defaults.set(SIGNIN, None, by="agent")
     b.links.add(SIGNIN, ACCOUNTS, "all", "dev")
+    vault.set_password(SIGNIN, "second", PasswordLogin("h", Secret("pw")))
+    assert isinstance(pick(ACCOUNTS), str) and isinstance(pick(SIGNIN), str)
+    b.defaults.set(SIGNIN, "second", by="app")
+    assert pick(ACCOUNTS) == daemon._Login("second", SIGNIN, by_default=True) and pick(SIGNIN).account == "second"
+    assert pick(ACCOUNTS, "me").account == "me"
+    vault.remove(SIGNIN, "second")
     assert pick(ACCOUNTS).origin == SIGNIN  # the linked one is the one meant
     assert isinstance(pick("https://signin.other.example"), str)
     # An address the owner closed to the agent stays closed, linked or not.
-    broker(f'[site."{SIGNIN}"]\nagent_fill = false\n')
+    b.defaults.set(SIGNIN, "me", by="agent")
+    kept = b.defaults
+    broker(f'[site."{SIGNIN}"]\nagent_fill = false\n').defaults = kept
     assert pick(ACCOUNTS).origin == "https://pay.ebay.com"
