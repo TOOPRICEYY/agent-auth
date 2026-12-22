@@ -1238,10 +1238,17 @@ async def _browser_fill(body: FillIn):
     vault = broker.vault
     if not hasattr(vault, "ciphertexts"):
         return {"status": "refused", "detail": "this vault cannot be read from the browser"}
-    labels = {a.label: a for a in vault.accounts(origin)}
+    # A login stored for another address of this site: only as the broker itself noted it with the agent's request.
+    asked = broker.agent_fills.waiting(body.agent_request) if body.agent_request is not None else None
+    login_origin = asked.login_origin if asked is not None else ""
+    if login_origin and _refused_for(login_origin):
+        return {"status": "off", "detail": f"the agent may not use what is stored for {login_origin}"}
+    if login_origin and not all(broker.policy.for_origin(login_origin).allows(m) for m in methods):
+        return {"status": "refused", "detail": "policy does not allow filling that here"}
+    labels = {a.label: a for a in vault.accounts(login_origin or origin)}
     account = labels.get(body.account)
     stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
-    if not stored and not _code_may_be_asked(origin):
+    if not stored and not login_origin and not _code_may_be_asked(origin):
         return {"status": "refused", "detail": f"nothing is stored for {origin}"}
     if stored and (
         account is None
@@ -1265,11 +1272,18 @@ async def _browser_fill(body: FillIn):
         # The agent hears how its request ended from here when the phone said
         # no; after an approval, from the extension once it has filled.
         if wish is not None:
-            broker.agent_fills.finish(wish.id, status, detail)
+            said = f"The password was filled and the page now asks for a code, but {detail}" if wish.follows else detail
+            broker.agent_fills.finish(wish.id, status, said)
         return {"status": status, "detail": detail}
 
-    keys = vault.key_requests(origin, body.account, stored) if stored else []
-    items = vault.ciphertexts(origin, body.account, stored) if stored else []
+    keys = vault.key_requests(login_origin or origin, body.account, stored) if stored else []
+    items = vault.ciphertexts(login_origin or origin, body.account, stored) if stored else []
+    link = code_origins = None
+    if login_origin:
+        ready = broker.links.covers(login_origin, origin, password=Method.PASSWORD in methods)
+        link = broker.links.scope(login_origin, origin) if ready else "ask"
+    if wish is not None and Method.PASSWORD in methods and Method.TOTP in methods:
+        code_origins = [o for o in broker.links.code_addresses(login_origin or origin) if o != origin][:5] if broker.links else None
     try:
         signed, decision = await broker.fills.fill(
             origin=origin,
@@ -1280,7 +1294,13 @@ async def _browser_fill(body: FillIn):
             asked_by="agent" if wish else "person",
             reason=wish.reason if wish else "",
             tab_title=body.tab_title if wish else "",
+            login_origin=login_origin or None,
+            link=link,
+            code_origins=code_origins,
+            follows=bool(wish and wish.follows),
         )
+        if link == "ask":
+            broker.links.add(login_origin, origin, decision.link, decision.device_id)
     except FillDenied as e:
         return ended("denied", str(e))
     except FillRejected as e:
@@ -1301,6 +1321,57 @@ async def _browser_fill(body: FillIn):
 # site (in front or not), after the phone approves. What the
 # agent gets back is how it ended, in words. See approvals/agent_fill.py.
 
+@dataclass
+class _Login:
+    """Which stored login a fill on some address uses."""
+
+    account: str
+    origin: str = ""  # where it is stored, when that is another address of the site
+
+
+def _login_for(origin: str, have: str, asked: str | None, *, password: bool) -> _Login | str:
+    """The one login to use on `origin`, or why there is none, in words for the agent.
+
+    First one stored for that very address. Failing that, one stored for
+    another address of the same site: a linked one, or else one the phone will
+    ask the owner to link. `have` is what it must hold ("has_password", …);
+    `password` is whether its password is what will be filled.
+    """
+    from agent_auth.policy.same_site import same_site
+
+    broker = _broker()
+    holding = [a for a in broker.vault.accounts() if getattr(a, have)]
+    here = [a for a in holding if a.origin == origin]
+    if here:
+        labels = [a.label for a in here]
+        if asked is None and len(labels) == 1:
+            return _Login(labels[0])
+        if asked in labels:
+            return _Login(asked)
+        if asked is None:
+            return f"several accounts are stored for {origin}; name one of: {', '.join(labels)}"
+    if broker.links is None:
+        return f"nothing of that kind is stored for {origin}" + (f" [{asked}]" if asked else "")
+    near = [a for a in holding if a.origin != origin and same_site(a.origin, origin) and not _refused_for(a.origin)]
+    linked = [a for a in near if broker.links.covers(a.origin, origin, password=password)]
+    full = lambda a: f"{a.label} ({a.origin})"  # noqa: E731
+    for some in (linked, near):
+        fits = [a for a in some if asked is None or asked in (a.label, full(a))]
+        if len(fits) == 1:
+            return _Login(fits[0].label, fits[0].origin)
+        if fits:
+            return (f"nothing is stored for {origin} itself, but several logins are for other addresses of that site. "
+                    f"Ask the user which one, and give it as `account`: {'; '.join(full(a) for a in fits[:8])}")
+    return f"nothing of that kind is stored for {origin}" + (f" [{asked}]" if asked else "")
+
+
+def _refused_for(origin: str) -> bool:
+    """Whether the owner keeps logins of this address from the agent or from Chrome. A link does not get around that."""
+    broker = _broker()
+    site = broker.policy.for_origin(origin)
+    return site.blocked or not site.fill_in_browser or not site.agent_fill or broker.agent_fills.blocked(origin)
+
+
 _AGENT_FILL_KINDS = {"password": "password", "login": "password", "code": "totp", "phone_code": "otp"}
 
 def _stored_nearby(origin: str) -> str:
@@ -1317,8 +1388,8 @@ def _stored_nearby(origin: str) -> str:
     near = sorted({a.origin for a in _broker().vault.accounts() if a.origin.split("://")[1].split(":")[0].split(".")[-2:] == tail} - {origin})
     if not near:
         return ""
-    return (f". A login is stored for {', '.join(near[:3])}, but a login is only ever used on the exact address it was "
-            f"saved for. The user can save it for {origin} too. Do not retry; tell the user")
+    return (f". A login is stored for {', '.join(near[:3])}. On the page that shows the form in the user's Chrome, "
+            "fill_in_my_browser can use it: their phone then asks whether to link the two addresses")
 
 
 _AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted"}
@@ -1354,33 +1425,25 @@ async def browser_agent_fill(body: AgentFillIn):
     method = Method(_AGENT_FILL_KINDS[body.fill])
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
-    if method is Method.OTP:
-        if not _code_may_be_asked(origin):
-            return {"status": "refused", "detail": f"nothing is stored for {origin}, so the phone is not asked for a code "
-                    f"there{_stored_nearby(origin)}"}
+    login_origin = ""
+    if method is Method.OTP and _code_may_be_asked(origin):
         labels = [a.label for a in broker.vault.accounts(origin)]
         account = body.account or (labels[0] if len(labels) == 1 else "code only")
     else:
-        have = "has_password" if method is Method.PASSWORD else "has_totp"
-        labels = [a.label for a in broker.vault.accounts(origin) if getattr(a, have)]
-        if body.account is not None and body.account not in labels:
-            return {"status": "refused", "detail": f"nothing of that kind is stored for {origin} [{body.account}]{_stored_nearby(origin)}"}
-        if body.account is None and len(labels) != 1:
-            return {
-                "status": "refused",
-                "detail": f"nothing of that kind is stored for {origin}{_stored_nearby(origin)}"
-                if not labels
-                else f"several accounts are stored for {origin}; name one of: {', '.join(labels)}",
-            }
-        account = body.account or labels[0]
+        login = _login_for(origin, {Method.PASSWORD: "has_password", Method.TOTP: "has_totp", Method.OTP: "has_password"}[method], body.account,
+                           password=method is Method.PASSWORD)
+        if isinstance(login, str):
+            return {"status": "refused", "detail": login}
+        account, login_origin = login.account, login.origin
     methods = [method.value]
     if body.fill == "login" and site.allows(Method.TOTP) and any(
-        a.label == account and a.has_totp for a in broker.vault.accounts(origin)
+        a.label == account and a.has_totp for a in broker.vault.accounts(login_origin or origin)
     ):
         methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
         return await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser
+            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser,
+            login_origin=login_origin,
         )
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
@@ -1806,6 +1869,46 @@ async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener
     if isinstance(wish, dict):
         wish = None  # that Chrome has closed; whatever this answers, nobody reads it
     return {"status": "ok", "wish": wish.public() if wish else None}
+
+
+class AgentFillStep(BaseModel):
+    id: str
+    url: str
+
+
+@app.post("/browser/agent-fill/step")
+async def browser_agent_fill_step(body: AgentFillStep):
+    """The password is in and the page, maybe on another address of the site, asks for a code: go on with that.
+
+    So that the person is asked at once, and the agent does not have to look
+    at the page in between and ask again. Answers with what to ask the phone
+    for: the stored authenticator code, or one typed there (a texted one).
+    """
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+    from agent_auth.policy.same_site import same_site
+
+    _refuse_blocked(body.url)
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    wish = broker.agent_fills.waiting(body.id)
+    if wish is None:
+        return {"status": "refused", "detail": "no such request from the agent is waiting"}
+    stored_for = wish.login_origin or wish.origin
+    if origin != wish.origin and not same_site(stored_for, origin):
+        return {"status": "refused", "detail": f"{origin} is another site than the login's"}
+    if _refused_for(origin):
+        return {"status": "off", "detail": f"the agent may not ask for fills on {origin}"}
+    has_seed = any(a.label == wish.account and a.has_totp for a in broker.vault.accounts(stored_for))
+    home = broker.policy.for_origin(stored_for)
+    method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
+    if method is None or (origin != stored_for and broker.links is None):
+        return {"status": "refused", "detail": f"policy does not allow codes on {origin}"}
+    try:
+        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "")
+    except AgentFillRefused as e:
+        return {"status": e.status, "detail": str(e)}
+    return {"status": "ok", "methods": [method.value]}
 
 
 class AgentFillLost(BaseModel):

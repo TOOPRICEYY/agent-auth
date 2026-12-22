@@ -95,6 +95,8 @@ paired later, is an approver; it is not a second administrator.
 | `vault.list` | read | `brief`, `query`, `limit` (1 to 1000), `offset` | `accounts[]`, `total` (before paging), `offset`. `brief` leaves out per-item detail; `query` keeps accounts whose site or name contains it |
 | `policy.get` | read | `custom_only` | defaults, `sites[]`, `blocked`, `settable`. With `custom_only`, only sites that have rules of their own |
 | `policy.site` | read | `origin` | `written`, `effective`, `custom`, `accounts[]` for one site, whether or not it has rules |
+| `links.list` | read | | `links[]`: `login` (the address a login is stored for), `address` (where it may be used too), `scope` (`code` or `all`, the password included), `at` (seconds) |
+| `links.remove` | write | `login`, `address` | `removed`. Any approver may. A link is made only by approving a fill request that asks for it |
 | `prompts.get` | read | | `unanswered_wait_s` (how long a site waits after a request nobody answered), `default_s` (30), `min_s` (0), `max_s` (600) |
 | `prompts.set` | write | `unanswered_wait_s` (whole seconds, 0 to 600) | as `prompts.get`. Applies at once, also to sites already waiting. The wait after a Deny and the limit on prompts are not settable |
 | `chrome.status` | read | | `available`, and when set up: `native_host`, `browsers`, `extensions_allowed` |

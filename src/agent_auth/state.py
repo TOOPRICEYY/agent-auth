@@ -27,6 +27,7 @@ from agent_auth.approvals.devices import DeviceRegistry
 from agent_auth.approvals.agent_fill import AgentFills
 from agent_auth.approvals.fill import BrowserFills
 from agent_auth.approvals.handover import Handovers
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.service import ApprovalService
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.orchestrator import Orchestrator
@@ -53,6 +54,7 @@ class Broker:
     home: Path | None = None
     lockout: Lockout | None = None
     budget: PromptBudget | None = None
+    links: Links | None = None
 
 
 def _private(path: Path, data: bytes) -> None:
@@ -158,7 +160,8 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         locked=lockout.locked,
         budget=budget,
     )
-    orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit)
+    links = Links(home / "links.json", audit)
+    orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit, links=links)
     agent_fills = AgentFills(home / "agent-fill-blocked.json", audit)
     fills = BrowserFills(
         broker_id=broker_id,
@@ -182,7 +185,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         locked=lockout.locked,
         budget=budget,
     )
-    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout, budget)
+    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout, budget, links)
 
 
 __all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_transport_key", "load_relay_config", "save_relay_config"]

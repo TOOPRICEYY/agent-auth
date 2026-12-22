@@ -52,6 +52,22 @@
         "browser": {
           "$ref": "#/$defs/FillBrowser"
         },
+        "code_origins": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Linked addresses where the authenticator code of this approval may be filled as well.",
+          "title": "Code Origins"
+        },
         "created_at": {
           "title": "Created At",
           "type": "integer"
@@ -59,6 +75,19 @@
         "expires_at": {
           "title": "Expires At",
           "type": "integer"
+        },
+        "follows": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: the next step of a sign-in whose password was just approved.",
+          "title": "Follows"
         },
         "id": {
           "title": "Id",
@@ -75,6 +104,37 @@
           "const": "browser_fill",
           "title": "Kind",
           "type": "string"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "enum": [
+                "ask",
+                "code",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With login_origin. ask: the two addresses are not linked for this yet, and approving links them. code, all: they are, for codes only or for the password too.",
+          "title": "Link"
+        },
+        "login_origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the login is stored, when that is not `origin`. The vault keys are bound to it.",
+          "title": "Login Origin"
         },
         "methods": {
           "description": "password, totp or otp; nothing else is filled.",

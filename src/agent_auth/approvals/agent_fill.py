@@ -24,6 +24,7 @@ the extension collecting it. It never holds a secret.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import secrets
 import time
@@ -66,6 +67,8 @@ class Wish:
     claimed: bool = False
     gone: asyncio.Event = field(default_factory=asyncio.Event)  # the browser that took it on is no longer there
     browser: str = ""  # the one Chrome it is for, by name; "" only while no Chrome has said its name
+    login_origin: str = ""  # where the login is stored, when that is not `origin`
+    follows: bool = False  # this is its second question: the code, after the password was approved
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     taken_by: str = ""  # the name of the Chrome that took it
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
@@ -234,6 +237,7 @@ class AgentFills:
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
         ttl_s: float = WISH_TTL_S, button: str = "", browser: str | None = None,
+        login_origin: str = "",
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now = self._clock()
@@ -245,30 +249,30 @@ class AgentFills:
             raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
-        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80])
+        wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80], login_origin=login_origin)
         wish.browser, wish.named = self._for(browser), bool(browser)
         self._wish = wish
         self._arrived.set()
         self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind, browser=wish.browser)
         try:
-            try:
-                # Nobody collecting it soon means no extension is connected;
-                # say so now instead of after two minutes.
-                waited = 0.0
-                here = mark(wish.browser) in map(mark, self._listening()) if wish.browser else bool(self._polls)
-                silent = not here and self._clock() - self._heard_at > SILENT_S
-                while not wish.collected and waited < (COLLECT_SILENT_S if silent else COLLECT_S):
-                    await asyncio.sleep(0.2)
-                    waited += 0.2
-                    if wish.outcome.done():
-                        break
-                if not wish.collected and not wish.outcome.done():
-                    return self._end(wish, "unavailable", f"the agent-auth extension in {f'“{wish.browser}”' if wish.browser else 'Chrome'} is not connected. "
-                                     "The user must have it installed, linked to their phone, and Chrome open. If agent-auth was just installed or "
-                                     "updated, they must also reload the extension by hand in chrome://extensions. Tell them; do not reload it for them.")
-                return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), ttl_s))
-            except asyncio.TimeoutError:
-                return self._end(wish, "unavailable", "nothing came back from the browser in time")
+            # Nobody collecting it soon means no extension is connected;
+            # say so now instead of after two minutes.
+            waited = 0.0
+            here = mark(wish.browser) in map(mark, self._listening()) if wish.browser else bool(self._polls)
+            silent = not here and self._clock() - self._heard_at > SILENT_S
+            while not wish.collected and waited < (COLLECT_SILENT_S if silent else COLLECT_S):
+                await asyncio.sleep(0.2)
+                waited += 0.2
+                if wish.outcome.done():
+                    break
+            if not wish.collected and not wish.outcome.done():
+                return self._end(wish, "unavailable", f"the agent-auth extension in {f'“{wish.browser}”' if wish.browser else 'Chrome'} is not connected. "
+                                 "The user must have it installed, linked to their phone, and Chrome open. If agent-auth was just installed or "
+                                 "updated, they must also reload the extension by hand in chrome://extensions. Tell them; do not reload it for them.")
+            while (left := wish.expires_at - self._clock()) > 0:  # a second question makes it later
+                with contextlib.suppress(asyncio.TimeoutError):
+                    return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), left))
+            return self._end(wish, "unavailable", "nothing came back from the browser in time")
         finally:
             if not wish.outcome.done():
                 wish.outcome.cancel()
@@ -344,6 +348,29 @@ class AgentFills:
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.claimed = True
+        return wish
+
+    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str) -> Wish:
+        """The password was approved and filled, and the site now asks for a code. The same request goes on with that.
+
+        Once: whatever the page asks for after this, the agent has to ask for again.
+        """
+        wish = self._wish
+        if (
+            wish is None
+            or wish.id != wish_id
+            or not wish.claimed
+            or wish.follows
+            or wish.outcome.done()
+            or self._clock() >= wish.expires_at
+            or wish.kind != "fill"
+            or "password" not in wish.methods
+        ):
+            raise AgentFillRefused("no such request from the agent is waiting")
+        wish.origin, wish.methods, wish.login_origin = origin, methods, login_origin
+        wish.follows, wish.claimed = True, False
+        wish.expires_at = self._clock() + WISH_TTL_S
+        self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish
 
     def claim_kind(self, wish_id: str, origin: str, kind: str) -> Wish:

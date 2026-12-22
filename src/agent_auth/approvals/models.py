@@ -321,6 +321,27 @@ class FillRequest(BaseModel):
     )
     reason: str = Field(default="", max_length=200, description="The agent's own words. Unverified.")
     tab_title: str = Field(default="", max_length=120, description="The tab's title as Chrome reports it. Set by the page.")
+    # The next four are absent from the message when unused, so that the bytes of every other request stay as
+    # they always were.
+    login_origin: str | None = Field(
+        default=None, description="Where the login is stored, when that is not `origin`. The vault keys are bound to it."
+    )
+    link: Literal["ask", "code", "all"] | None = Field(
+        default=None,
+        description="With login_origin. ask: the two addresses are not linked for this yet, and approving links them. "
+        "code, all: they are, for codes only or for the password too.",
+    )
+    code_origins: list[str] | None = Field(
+        default=None, description="Linked addresses where the authenticator code of this approval may be filled as well."
+    )
+    follows: bool | None = Field(default=None, description="true: the next step of a sign-in whose password was just approved.")
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
+
+
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows"})
 
 
 class SignedFillRequest(BaseModel):
@@ -358,6 +379,15 @@ class FillDecision(BaseModel):
     never_for_agent: bool = Field(
         default=False,
         description="With a deny: stop the agent asking for fills on this site at all, until the owner allows it again.",
+    )
+    # Sent only in answer to a request that has a login_origin.
+    login_origin: str | None = Field(
+        default=None,
+        description="Echo of request.login_origin: the phone's signed word that its screen showed both addresses. "
+        "An approval without it is refused.",
+    )
+    link: Literal["code", "all"] | None = Field(
+        default=None, description="With an approval of link = ask: what the owner linked the two addresses for."
     )
 
 

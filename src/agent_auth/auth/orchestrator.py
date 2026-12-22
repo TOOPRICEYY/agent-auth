@@ -74,7 +74,9 @@ class Orchestrator:
         approvals: ApprovalService,
         audit: AuditLog,
         methods: list[AuthMethod] | None = None,
+        links=None,  # approvals/links.py: other addresses the owner linked
     ):
+        self.links = links
         self.vault = vault
         self.policy = policy
         self.approvals = approvals
@@ -185,6 +187,7 @@ class Orchestrator:
         ctx = AuthContext(
             session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
         )
+        ctx.code_origins = tuple(self.links.code_addresses(account.origin)) if self.links else ()
         site = self.policy.for_origin(ctx.origin)
         steps: list[str] = []
         mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
@@ -208,7 +211,9 @@ class Orchestrator:
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
 
-                if origin_of(page.url) != ctx.origin:
+                # The code may be asked for on another address of the site, if the owner linked the two.
+                linked = bool(steps) and challenge in (Challenge.TOTP, Challenge.OTP) and origin_of(page.url) in ctx.code_origins
+                if origin_of(page.url) != ctx.origin and not linked:
                     # Federated logins (Google, Okta) legitimately move to another
                     # origin. Until accounts can be linked to an identity provider,
                     # that is a human step rather than a guess.

@@ -148,6 +148,9 @@ OUTSIDE = """<h1>Sign in</h1><div><input name="username" form="login"></div><for
 TOGETHER = """<h1>Sign in</h1><form method="post" action="/together"><input name="username"><input name="password" type="password">
 <label>Authenticator code <input name="code" autocomplete="one-time-code" inputmode="numeric"></label><button>Sign in</button></form>"""
 
+# The password here, the code on another address of the same site (site.code_at), as eBay does it.
+FAR = """<h1>Sign in</h1><form method="post" action="/far"><input name="username"><input name="password" type="password"><button>Sign in</button></form>"""
+
 FRAMED_FORM = """<form method="post" action="/plain" target="_top"><input name="username"><input name="password" type="password"><button>Sign in</button></form>"""
 
 # Web components: the fields live in shadow trees, one of them closed.
@@ -194,6 +197,7 @@ class RealSite:
         self.posts: list[tuple[str, dict]] = []
         self.sessions: set[str] = set()
         self.tokens: set[str] = set()
+        self.code_at = ""  # another address of this site, where /far sends a good password for the code
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -236,7 +240,7 @@ class RealSite:
                 if path == "/stalling":
                     return self._page('<script src="/stall"></script>')
                 pages = {
-                    "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/outside": OUTSIDE, "/together": TOGETHER, "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
+                    "/spa": SPA, "/steps": STEPS, "/framed": FRAMED, "/busy": BUSY, "/sauce": SAUCE, "/outside": OUTSIDE, "/together": TOGETHER, "/far": FAR, "/plain-form": FAR.replace("/far", "/plain"), "/nameless": '<form method="post" action="/plain"><p>Hello</p><input name="password" type="password"><button>Sign in</button></form>', "/shadow": SHADOW % "open", "/shadow-closed": SHADOW % "closed",
                     "/r/name": R_NAME, "/r/code": CODE_FORM,
                 }
                 if path == "/refused":
@@ -280,6 +284,8 @@ class RealSite:
                         return self._go("/r/code" if known else "/r/name")
                     case "/r/code":
                         return self._go("/r/invoices" if code_ok else "/r/code", self._new_session() if code_ok else None)
+                    case "/far":
+                        return self._go(f"{site.code_at}/digits/ebay" if known else "/far")
                     case "/together":
                         return self._go("/r/invoices" if known and code_ok else "/together", self._new_session() if known and code_ok else None)
                     case "/busy" | "/plain":

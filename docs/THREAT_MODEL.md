@@ -336,6 +336,20 @@ the extension changes:
   not acceptable, and for any agent with DevTools-based tools, set
   `agent_fill = false` and use the hand-over
   ([details](CHROME_EXTENSION.md#agents-with-devtools)).
+- **Linked addresses: a wider place for one login, by your word only.** A
+  link lets a login stored for one address be used on one other address under
+  the same registered name. It is made only by an approval signed by the
+  owner's device, over a request that names both addresses, and that device
+  has to repeat the stored address in what it signs, so an app that does not
+  show it cannot approve. A link for codes never lets the password go there.
+  What it trusts: that the other address is run by the same people. On a site
+  that rents out names below its own and is missing from the Public Suffix
+  List, a tenant's address could be offered for linking; the phone shows it
+  in full. `links.json` is the broker's; writing it makes a link.
+- **Texted codes are only as private as your messages.** agent-auth takes them
+  from your phone, sealed to the extension, and never reads Messages. An
+  agent with access to Messages or mail on the computer can read them there,
+  and with the password already in, that is the whole second factor.
 - **For any program that can reach an open debugging port of that Chrome:
   every site's session.** Such a port gives out all cookies, the ones pages
   cannot read included, and can run the extension's own code with its keys.

@@ -477,7 +477,25 @@ function nextStep(documents, values, passwordSent) {
   return null;
 }
 
-/** Whether the site took what was sent: what the page shows once it has settled. Words for the agent. */
+/** The address the tab is on now, if it is asking for a code there and this extension may look; else null. */
+async function asksForCodeAt(tabId) {
+  const now = await originOf(tabId);
+  if (!now || !(await mayTouch(now.origin))) return null;
+  const until = Date.now() + DRAW_MS;
+  let seen = 0;
+  while (Date.now() < until && (await stillOn(tabId, now.origin))) {
+    const shows = await look(tabId, now.origin);
+    seen = shows.some((d) => d.code) && !shows.some((d) => d.password) ? seen + 1 : 0;
+    if (seen >= 2) return now.origin; // twice: not a page on its way out
+    await pause(300);
+  }
+  return null;
+}
+
+/**
+ * Whether the site took what was sent: what the page shows once it has settled.
+ * [status, words for the agent, the address that now asks for a code if one does].
+ */
 async function howItWent(tabId, origin, sentPassword) {
   const until = Date.now() + RESULT_MS;
   let calm = 0;
@@ -490,7 +508,11 @@ async function howItWent(tabId, origin, sentPassword) {
     } catch {
       return ["filled", "The tab was closed after that."];
     }
-    if (!(await stillOn(tabId, origin))) return ["filled", "The tab then moved on to another site, as single sign-on pages do: look there."];
+    if (!(await stillOn(tabId, origin))) {
+      const asks = sentPassword ? await asksForCodeAt(tabId) : null;
+      if (asks) return ["filled", `The page now asks for a code, on ${asks}: for an authenticator code, ask again with that address and fill=code; for one sent to the user, fill=phone_code.`, asks];
+      return ["filled", "The tab then moved on to another site, as single sign-on pages do: look there."];
+    }
     last = await look(tabId, origin);
     if (tab.status !== "complete" || !last.length) {
       calm = 0;
@@ -508,7 +530,7 @@ async function howItWent(tabId, origin, sentPassword) {
     const asking = !code && (last.some((d) => d.signIn) || (!sentPassword && last.some((d) => d.code)));
     calm = asking ? 0 : calm + 1;
     if (code && calm >= 2) {
-      return ["filled", "The page now asks for a code: for an authenticator code, ask again with fill=code; for one sent to the user, fill=phone_code."];
+      return ["filled", "The page now asks for a code: for an authenticator code, ask again with fill=code; for one sent to the user, fill=phone_code.", origin];
     }
     if (calm >= 3) return ["filled", "The page no longer asks for it."];
   }
@@ -547,6 +569,17 @@ async function agentFill(wish) {
     return done("nothing_filled", wantsPassword ? "There is no sign-in field on that page. The phone was not asked." : "That page does not ask for a code. The phone was not asked.");
   }
 
+  await askAndFill(wish, tab, site, done);
+}
+
+/**
+ * Ask the phone for what the wish names, put it into the tab and tell the
+ * agent how it went. When a password is followed by a page that asks for a
+ * code this approval did not cover, that is asked for in the same way, once,
+ * before the agent hears anything.
+ */
+async function askAndFill(wish, tab, site, done, before = "") {
+  const tabId = tab.id;
   const keys = await ensureKeys();
   const ask = newAsk();
   const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true };
@@ -578,18 +611,25 @@ async function agentFill(wish) {
       Math.floor(Date.now() / 1000),
     );
     values = await toFill(opened);
+    const filled = [];
+    // Where a value may go now: the approved site, and for a code after the password also what the owner linked.
+    const here = async () => {
+      const now = (await originOf(tabId))?.origin;
+      const linked = values.password === undefined && filled.includes("password") && opened.codeOrigins?.includes(now);
+      return now === site.origin || (linked && (await mayTouch(now))) ? now : null;
+    };
     // The tab may have moved on while the phone was asked: fill it only if it is still on the approved site.
     if (!(await stillOn(tabId, site.origin))) throw new Error("the tab left the site meanwhile, so nothing was filled");
 
-    const filled = [];
     let refused = null;
     const until = Date.now() + STEP_MS;
     let idle = 0;
     while ((values.password !== undefined || codeNow(values) !== undefined) && Date.now() < until) {
       // What still waits belongs to this visit to this site: elsewhere, even for a moment, ends it.
-      if (!(await stillOn(tabId, site.origin))) break;
-      // framesOf, inside look, sends nothing to a tab or frame that is anywhere but on the approved site.
-      const shows = await look(tabId, site.origin);
+      const at = await here();
+      if (!at) break;
+      // framesOf, inside look, sends nothing to a tab or frame that is anywhere but on that address.
+      const shows = await look(tabId, at);
       const step = nextStep(shows, values, filled.includes("password"));
       if (step?.[1].code !== undefined && values.otp === undefined) {
         const ms = waitForNextCode(values.codes, Date.now());
@@ -609,7 +649,7 @@ async function agentFill(wish) {
       const [doc, what] = step;
       let result = null;
       try {
-        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [site.origin, "fill", what, { submit: true }] });
+        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true }] });
       } catch (e) {
         // Gone between the look and the fill: look again. Not answering: it may have been filled, so never again.
         if (/not answering/.test(String(e?.message))) throw e;
@@ -643,17 +683,25 @@ async function agentFill(wish) {
         status = "not_accepted";
         said = "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. The password was not used and is no longer held.";
       } else {
-        const [ended, words] = await howItWent(tabId, site.origin, filled.at(-1) !== "code");
+        const [ended, words, asks] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
         status = ended;
+        if (asks && filled.includes("password")) {
+          values = {};
+          const step = await callHost({ type: "agent_step", request: wish.id, url: `${asks}/` }).catch(() => null);
+          if (step?.status === "ok") {
+            const now = await chrome.tabs.get(tabId);
+            return await askAndFill({ ...wish, origin: asks, methods: step.methods }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked for a code. `);
+          }
+        }
         said += ` ${words}`;
       }
     }
-    Object.assign(mine, { status: "done", detail: `The agent asked. ${said}` });
-    await done(status, said);
+    Object.assign(mine, { status: "done", detail: `The agent asked. ${before}${said}` });
+    await done(status, before + said);
   } catch (e) {
     const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);
     Object.assign(mine, { status: "failed", detail: `The agent asked to fill this page. It did not finish: ${why}.` });
-    await done("failed", `The fill did not finish: ${why}.`);
+    await done("failed", `${before}The fill did not finish: ${why}.`);
   } finally {
     values = {};
     badge(tabId, "");

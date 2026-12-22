@@ -14,6 +14,7 @@ from agent_auth import PORT, sealed
 from agent_auth.approvals import handover, signing
 from agent_auth.approvals.agent_fill import AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Method, SignedSessionDecision, Verdict
 from agent_auth.policy.engine import PolicyEngine
 from conftest import both_roles, phone_decide_session
@@ -163,7 +164,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
     def load(text=f'[site."{ORIGIN}"]\nfill_in_browser = true\n'):
         r.broker = SimpleNamespace(
             policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
-            agent_fills=wishes,
+            agent_fills=wishes, links=Links(tmp_path / "links.json", audit),
             handovers=handover.Handovers(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[r.channel],
                                          audit=audit, may_approve=ANYONE, on_never=wishes.block),
         )

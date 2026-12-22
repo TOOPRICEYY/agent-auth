@@ -502,6 +502,27 @@ def policy_block_remove(broker, args: dict, ctx: Ctx) -> dict:
     return {"origin": origin, "blocked": broker.policy.blocked(origin)}
 
 
+# -- addresses linked on the phone -------------------------------------------------
+
+
+def _links(broker):
+    if broker.links is None:
+        raise AdminError("unavailable", "this broker keeps no links")
+    return broker.links
+
+
+@op("links.list", Scope.READ, summary="Addresses where a login stored for another address of the site may be used too")
+def links_list(broker, args: dict, ctx: Ctx) -> dict:
+    return {"links": _links(broker).all()}
+
+
+@op("links.remove", Scope.WRITE, summary="Take a link back; the phone asks again the next time")
+def links_remove(broker, args: dict, ctx: Ctx) -> dict:
+    # Any approver may: it only takes something away. A link is made by approving a request that asks for it.
+    login, address = _origin(args, "login"), _origin(args, "address")
+    return {"login": login, "address": address, "removed": _links(broker).remove(login, address, by=ctx.device.device_id)}
+
+
 # -- how often the phone may ring -------------------------------------------------
 
 

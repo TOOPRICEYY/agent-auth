@@ -37,7 +37,7 @@ class OtpMethod:
             return StepResult(StepStatus.NEEDS_HUMAN, "no one-time code was relayed from the phone")
         if not code.isdigit() or not 4 <= len(code) <= 10:
             return StepResult(StepStatus.FAILED, "relayed code has an unexpected shape")
-        ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
+        ctx.check_code()
 
         await code_box.enter(ctx.page, code)
         return StepResult(StepStatus.ADVANCED, "entered relayed one-time code")
