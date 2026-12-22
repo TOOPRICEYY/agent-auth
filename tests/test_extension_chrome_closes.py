@@ -20,8 +20,8 @@ from test_extension_e2e import _SKIP, Rig, until
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 
 
-def pids(pattern: str) -> list[int]:
-    found = subprocess.run(["pgrep", "-f", "--", pattern], capture_output=True, text=True).stdout.split()
+def pids(pattern: str, *also: str) -> list[int]:
+    found = subprocess.run(["pgrep", *also, "-f", "--", pattern], capture_output=True, text=True).stdout.split()
     return [int(p) for p in found]
 
 
@@ -90,10 +90,10 @@ def test_only_the_process_that_brought_the_request_dying_is_noticed_too(rig):
     rig.page.goto(f"{rig.site.origin}/login")
     got = rig.agent_signs_in()
     until(lambda: waiting(rig), what="a request on the phone")
-    for pid in pids("agent_auth native-host"):
-        with open(f"/proc/{pid}/environ", "rb") as f:
-            if str(rig.home).encode() in f.read():
-                os.kill(pid, signal.SIGKILL)
+    hosts = [host for chrome in pids(f"user-data-dir={rig.profile}") for host in pids("agent_auth native-host", "-P", str(chrome))]
+    assert hosts, "no native host was started by this Chrome"
+    for pid in hosts:
+        os.kill(pid, signal.SIGKILL)
     ends_at_once(rig, got)
 
 

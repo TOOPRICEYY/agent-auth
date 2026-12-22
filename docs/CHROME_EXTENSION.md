@@ -22,6 +22,12 @@ passkey (below); the passkey's private key stays with the broker.
    **Load unpacked** and pick the folder the command printed
    (`agent-auth chrome path` prints it again).
 
+   **After every install or update of agent-auth**, press the extension's
+   reload button on that page yourself. Until then Chrome may not start the
+   extension at all, and the agent is told it is "not connected". Do not have
+   an agent do this with chrome-devtools-mcp's `reload_extension`: on a Mac,
+   the extension was no longer registered after Chrome next closed.
+
 3. Nothing to allow: any stored login may be used in this Chrome, each time
    after an approval on your phone. To keep a site out of it, turn off **Use
    in Chrome** for that site in the phone app, or in

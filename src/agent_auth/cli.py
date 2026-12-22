@@ -247,6 +247,7 @@ def main(argv: list[str] | None = None) -> None:
         print("Now, in the browser:")
         print("  1. Open chrome://extensions and switch on Developer mode.")
         print(f"  2. Load unpacked, and choose: {folder}")
+        print("     Already loaded? After an update, press its reload button there, by hand.")
         print("  3. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
         print()
         print("Every login used in this browser is approved on your phone first. For the agent to ask for one,")
