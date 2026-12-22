@@ -2043,7 +2043,7 @@ async def browser_agent_fill_step(body: AgentFillStep):
     offer = None
     if body.offer is not None:
         offer = {k: " ".join(str(body.offer.get(k) or "").split())[:most] for k, most in (("button", 80), ("says", 500))}
-    has_seed = not wish.to_text and any(a.label == wish.account and a.has_totp for a in broker.vault.accounts(stored_for))
+    has_seed = not wish.to_text and offer is None and any(a.label == wish.account and a.has_totp for a in broker.vault.accounts(stored_for))
     home = broker.policy.for_origin(stored_for)
     method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
     if method is None or (origin != stored_for and broker.links is None):

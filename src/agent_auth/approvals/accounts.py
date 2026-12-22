@@ -127,8 +127,8 @@ def alternatives(broker, request_id: str) -> tuple[object, list[Account]]:
     }
     if _through_chrome(broker, request, desk):
         wish = broker.agent_fills.under_way()
-        if wish is None or wish.follows or wish.texted or (wish.origin, wish.account) != (request.origin, request.account):
-            return request, []  # started from the extension's menu; or this account's password is in the page, or its code was texted
+        if wish is None or wish.follows or wish.offer or wish.texted or (wish.origin, wish.account) != (request.origin, request.account):
+            return request, []  # started from the extension's menu; or this account's password is in the page, or a text for it is offered or sent
         if wish.kind == "session":
             need = [m for m in holds if site.allows(m)]
         else:

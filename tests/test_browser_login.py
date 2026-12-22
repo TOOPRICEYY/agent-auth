@@ -106,6 +106,20 @@ async def test_a_code_goes_into_one_box_per_digit(page, devices, audit, phone, k
         site.close()
 
 
+async def test_trusting_the_device_is_not_agreed_to_for_the_owner(page, devices, audit, phone):
+    site = RealSite()
+    try:
+        _, _, orchestrator, _ = rig(site, devices, audit, lambda r: phone.decide(r))
+        await page.goto(f"{site.origin}/trusting")
+        account = Account(origin=site.origin, label="work", has_password=True, has_totp=True)
+        outcome = await orchestrator.login(session="demo", page=page, account=account, agent=AGENT)
+        assert outcome.status == "signed_in", outcome
+        (_, form), = site.posts
+        assert "trust" not in form and form["terms"] == "yes"
+    finally:
+        site.close()
+
+
 async def test_password_then_totp_with_one_approval(site, page, devices, audit, phone):
     vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
     await page.goto(site.origin + "/login")

@@ -10,8 +10,21 @@ from agent_auth.auth import detect, settle
 WAKE_S = 1.0  # how long a box that is switched off gets to come to life after the digit before it
 
 
+# Takes the tick out of "Trust this device" where the site put it in: whether later sign-ins need no code is the
+# owner's to decide, and nobody has asked them. (chrome_extension/page.js does the same.)
+UNTRUST = """() => {
+  const TRUST = /trust|remember|recogni[sz]e|don.?t ask|do not ask|keep me|this (device|browser|computer)/i;
+  for (const el of document.querySelectorAll("input[type=checkbox]")) {
+    const near = (el.parentElement?.innerText ?? "").length <= 160 ? el.parentElement?.innerText : "";
+    const said = [el.name, el.id, el.getAttribute("aria-label"), ...[...(el.labels ?? [])].map((l) => l.textContent), near].join(" ");
+    if (el.checked && TRUST.test(said)) el.click();
+  }
+}"""
+
+
 async def enter(page: Any, code: str) -> None:
     """Put the code in and send it on, once."""
+    await page.evaluate(UNTRUST)
     box = page.locator(detect.ONE_TIME_CODE).first
     row = page.locator("[data-agent-auth-digit]")
     if await page.evaluate(detect.MARK_DIGITS) != len(code):
