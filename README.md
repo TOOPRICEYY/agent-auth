@@ -217,7 +217,8 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
   `github.com.evil.example`, not `http://github.com`), checked again at the
   moment of typing.
 - Bind each approval to the exact request you read, by hash, with a device
-  signature the relay cannot forge. Requests expire after 2 minutes, at most 3
+  signature the relay cannot forge. Requests expire after 10 minutes (you can
+  change that) and leave the phone when the agent stops waiting; at most 3
   can be pending, and a Deny blocks that site and account for 10 minutes.
 - Count a device as an approver only if it was the first one paired or an
   existing phone signed for it after scanning its code. Adding a key to

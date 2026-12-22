@@ -95,8 +95,8 @@ paired later, is an approver; it is not a second administrator.
 | `vault.list` | read | `brief`, `query`, `limit` (1 to 1000), `offset` | `accounts[]`, `total` (before paging), `offset`. `brief` leaves out per-item detail; `query` keeps accounts whose site or name contains it |
 | `policy.get` | read | `custom_only` | defaults, `sites[]`, `blocked`, `settable`. With `custom_only`, only sites that have rules of their own |
 | `policy.site` | read | `origin` | `written`, `effective`, `custom`, `accounts[]` for one site, whether or not it has rules |
-| `prompts.get` | read | | `unanswered_wait_s` (how long a site waits after a request nobody answered), `default_s` (30), `min_s` (0), `max_s` (600) |
-| `prompts.set` | write | `unanswered_wait_s` (whole seconds, 0 to 600) | as `prompts.get`. Applies at once, also to sites already waiting. The wait after a Deny and the limit on prompts are not settable |
+| `prompts.get` | read | | `unanswered_wait_s` (how long a site waits after a request nobody answered), `default_s` (30), `min_s` (0), `max_s` (600); `answer_within_s` (how long a request waits for its answer), `answer_default_s` (600), `answer_min_s` (60), `answer_max_s` (1800) |
+| `prompts.set` | write | `unanswered_wait_s` (whole seconds, 0 to 600), `answer_within_s` (whole seconds, 60 to 1800); one or both, and one left out stays as it is | as `prompts.get`. Any approver may lengthen the first or shorten the second; the other way is the owner's. The first applies at once, also to sites already waiting; the second from the next request (not to pairing or key transfers). The wait after a Deny and the limit on prompts are not settable |
 | `chrome.status` | read | | `available`, and when set up: `native_host`, `browsers`, `extensions_allowed` |
 | other vault.*, policy.*, devices.pair_start, devices.grant_keys | | | see `mac_ops.py` |
 

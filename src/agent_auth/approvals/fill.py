@@ -41,7 +41,6 @@ from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_
 from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
-    FILL_TTL_S,
     FillBrowser,
     FillDecision,
     FillRequest,
@@ -52,6 +51,7 @@ from agent_auth.approvals.models import (
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
 FILL_METHODS = frozenset({Method.PASSWORD, Method.TOTP, Method.OTP})
 # Shorter than the agent's ten minutes: here the person is the one asking, and
@@ -126,6 +126,7 @@ def build_request(
     asked_by: str = "person",
     reason: str = "",
     tab_title: str = "",
+    answer_within_s: int = ANSWER_WITHIN_S,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -133,7 +134,7 @@ def build_request(
         id=secrets.token_urlsafe(16),
         broker_id=broker_id,
         created_at=now,
-        expires_at=now + FILL_TTL_S,
+        expires_at=now + answer_within_s,
         origin=origin,
         account=account,
         methods=methods,
@@ -207,7 +208,9 @@ class BrowserFills:
         on_never: Callable[[str], None] | None = None,
         locked: Callable[[], bool] | None = None,
         budget=None,
+        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
     ):
+        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
         self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
         self._budget = budget  # how often the phone may be rung at all (agent_auth.policy.budget)
         self._on_never = on_never  # the owner said: the agent may not ask on this site again
@@ -249,7 +252,7 @@ class BrowserFills:
         methods: list[Method],
         browser: FillBrowser,
         keys: list[WrappedKey],
-        timeout_s: float = FILL_TTL_S,
+        timeout_s: float | None = None,
         asked_by: str = "person",
         reason: str = "",
         tab_title: str = "",
@@ -285,8 +288,10 @@ class BrowserFills:
             asked_by=asked_by,
             reason=reason,
             tab_title=tab_title,
+            answer_within_s=self._answer_within_s(),
         )
         request = signed.request
+        timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "fill.requested",
             request_id=request.id,

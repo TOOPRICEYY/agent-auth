@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -463,19 +464,20 @@ async def test_an_extension_not_heard_from_is_reported_soon_and_one_that_may_com
 
 
 @pytest.mark.parametrize("tool", ["sign_in_my_browser", "fill_in_my_browser"])
-def test_the_agents_tools_say_which_chrome(monkeypatch, tool):
+async def test_the_agents_tools_say_which_chrome(monkeypatch, tool):
     from agent_auth import mcp_server
 
     sent = []
 
-    def post(path, json, timeout):
+    async def post(self, path, json):
         sent.append(json["browser"])
         return httpx.Response(200, json={"status": "filled", "detail": "ok"}, request=httpx.Request("POST", "http://x"))
 
-    monkeypatch.setattr(mcp_server, "http", SimpleNamespace(post=post))
-    call = getattr(mcp_server, tool)
-    assert call(url=ORIGIN) == "filled: ok"
+    monkeypatch.setattr(mcp_server.AsyncDaemonClient, "post", post)
+    monkeypatch.setattr(mcp_server, "auth_headers", dict)
+    call = partial(getattr(mcp_server, tool), SimpleNamespace(session=None))
+    assert await call(url=ORIGIN) == "filled: ok"
     monkeypatch.setattr(mcp_server, "MY_BROWSER", "Agent")  # AGENT_AUTH_BROWSER, set once for this agent
-    call(url=ORIGIN)
-    call(url=ORIGIN, browser="Chrome Ab3d")
+    await call(url=ORIGIN)
+    await call(url=ORIGIN, browser="Chrome Ab3d")
     assert sent == [None, "Agent", "Chrome Ab3d"]

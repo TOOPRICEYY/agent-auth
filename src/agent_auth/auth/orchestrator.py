@@ -38,6 +38,7 @@ from agent_auth.policy.engine import PolicyEngine, origin_of
 from agent_auth.vault.base import Account, Vault, VaultLocked
 
 MAX_STEPS = 6
+STALE_PAGE_S = 120  # a sign-in form open for longer than this while the phone was asked is loaded again
 
 
 def _moved_under_us(e: PlaywrightError) -> bool:
@@ -181,7 +182,7 @@ class Orchestrator:
             )
             return LoginOutcome(status, detail, tuple(steps))
 
-        interrupted = 0
+        interrupted, reopened = 0, False
         try:
             for _ in range(MAX_STEPS):
                 challenge = await detect_settled(page)
@@ -214,12 +215,19 @@ class Orchestrator:
                     # says: the approver must sign, so the approver must be asked.
                     ctx.approvals, ctx.agent, ctx.reason = self.approvals, agent, reason
                 elif site.needs_approval(method.method):
+                    asked = time.time()
                     try:
                         ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP, mine)
                     except ApprovalError as e:
                         return done(outcome_of(e), str(e))
                     if ctx.grant not in mine:
                         mine.append(ctx.grant)
+                        if not steps and not ctx.grant.otp and time.time() - asked > STALE_PAGE_S and not reopened:
+                            # The form has been open while the phone was asked, and many sites refuse one that is
+                            # old. Nothing was entered yet, so take a new one; the approval still counts for it.
+                            reopened = True
+                            await page.reload(wait_until="domcontentloaded")
+                            continue
                     try:
                         ctx.secrets = self.vault.unlock(ctx.origin, account.label, [method.method], ctx.grant.keys)
                     except VaultLocked as e:

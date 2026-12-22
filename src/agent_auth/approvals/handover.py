@@ -49,7 +49,6 @@ from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailab
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable, check_browser
 from agent_auth.approvals.models import (
-    SESSION_TTL_S,
     FillBrowser,
     Grant,
     GrantScope,
@@ -62,6 +61,7 @@ from agent_auth.approvals.models import (
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
 # What the broker may use to sign in on the way to a hand-over. A code relayed
 # from the phone is left out: it would be a second question on the same screen.
@@ -98,6 +98,7 @@ def build_request(
     asked_by: str = "agent",
     reason: str = "",
     tab_title: str = "",
+    answer_within_s: int = ANSWER_WITHIN_S,
 ) -> Pending:
     now = int(time.time()) if now is None else now
     reply, sender = signing.generate_private_key(), signing.generate_private_key()
@@ -106,7 +107,7 @@ def build_request(
         id=secrets.token_urlsafe(16),
         broker_id=broker_id,
         created_at=now,
-        expires_at=now + SESSION_TTL_S,
+        expires_at=now + answer_within_s,
         origin=origin,
         account=account,
         methods=methods,
@@ -231,7 +232,9 @@ class Handovers:
         on_never: Callable[[str], None] | None = None,
         locked: Callable[[], bool] | None = None,
         budget=None,
+        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
     ):
+        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
         self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
         self._budget = budget  # how often the phone may be rung at all (agent_auth.policy.budget)
         self._broker_id = broker_id
@@ -273,7 +276,7 @@ class Handovers:
         methods: list[Method],
         browser: FillBrowser,
         keys: list[WrappedKey],
-        timeout_s: float = SESSION_TTL_S,
+        timeout_s: float | None = None,
         asked_by: str = "agent",
         reason: str = "",
         tab_title: str = "",
@@ -299,8 +302,10 @@ class Handovers:
         pending = build_request(
             broker_id=self._broker_id, key=self._key, origin=origin, account=account, methods=methods,
             browser=browser, keys=keys, now=now, asked_by=asked_by, reason=reason, tab_title=tab_title,
+            answer_within_s=self._answer_within_s(),
         )
         request = pending.signed.request
+        timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "handover.requested", request_id=request.id, origin=origin, account=account,
             methods=[m.value for m in methods], asked_by=asked_by,

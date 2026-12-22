@@ -31,6 +31,7 @@ from typing import BinaryIO
 import httpx
 
 from agent_auth import BASE, HOME, browser_headers
+from agent_auth.waiting import LONGEST_S
 
 LISTENER = secrets.token_hex(8)  # tells this Chrome's wait for the agent from another's; means nothing else
 
@@ -40,8 +41,6 @@ HOST_NAME = "com.agentauth.fill"
 EXTENSION_ID = "ecmkbkoofakmhpolaildkllaghjkohkm"
 MAX_IN = 64 * 1024  # what we accept from Chrome
 MAX_OUT = 1024 * 1024  # Chrome's own limit for a message to the extension
-FILL_WAIT_S = 180.0
-SESSION_WAIT_S = 320.0  # the phone, then a whole sign-in in the broker's own browser
 WAITING = frozenset({"fill", "session", "passkey", "agent_next"})  # calls that wait for a person: no use once Chrome is gone
 
 
@@ -105,7 +104,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
             if message.get("agent_request") is not None:
                 body["agent_request"] = str(message["agent_request"])
                 body["tab_title"] = str(message.get("tab_title") or "")[:120]
-            r = http.post("/browser/fill", json=body, timeout=FILL_WAIT_S)
+            r = http.post("/browser/fill", json=body, timeout=LONGEST_S)
         elif kind == "session":
             body = {
                 "url": str(message.get("url", "")),
@@ -113,7 +112,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "agent_request": str(message.get("agent_request", "")),
                 "tab_title": str(message.get("tab_title") or "")[:120],
             }
-            r = http.post("/browser/session", json=body, timeout=SESSION_WAIT_S)
+            r = http.post("/browser/session", json=body, timeout=LONGEST_S)
         elif kind == "passkey":
             body = {
                 "url": str(message.get("url", "")),
@@ -123,7 +122,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "allow": [str(a)[:1400] for a in (message.get("allow") or [])][:20],
                 "tab_title": str(message.get("tab_title") or "")[:120],
             }
-            r = http.post("/browser/passkey", json=body, timeout=FILL_WAIT_S)
+            r = http.post("/browser/passkey", json=body, timeout=LONGEST_S)
         elif kind == "agent_next":
             r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80], "guard": guard_id()}, timeout=40.0)
         elif kind == "agent_done":

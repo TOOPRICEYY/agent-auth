@@ -25,7 +25,8 @@ from __future__ import annotations
 from typing import Any
 
 from agent_auth.approvals.models import AgentInfo, Method, WebAuthnOp, WebAuthnRequest
-from agent_auth.approvals.service import REQUEST_TTL_S, ApprovalError, ApprovalService
+from agent_auth.approvals.service import ApprovalError, ApprovalService
+from agent_auth.policy.budget import MAX_ANSWER_WITHIN_S
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.webauthn_bridge import WebAuthnBridge, WebAuthnCall
 from agent_auth.vault.base import EnclavePasskey
@@ -50,12 +51,12 @@ def _host(origin: str) -> str:
     return (urlsplit(origin).hostname or "").lower()
 
 
-def _approval_timeout(options: dict) -> float:
+def _approval_timeout(options: dict) -> float | None:
     # The page gives up after its own timeout; asking for longer is pointless.
     page_ms = options.get("timeout") or 0
     if isinstance(page_ms, int) and page_ms > 0:
-        return float(max(20, min(REQUEST_TTL_S, page_ms // 1000 - 5)))
-    return float(REQUEST_TTL_S)
+        return float(max(20, min(MAX_ANSWER_WITHIN_S, page_ms // 1000 - 5)))
+    return None  # as long as the owner set
 
 
 def _ids(entries: Any) -> list[str]:

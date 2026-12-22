@@ -452,7 +452,7 @@ async def _still_web(page) -> None:
 
 
 # One thing at a time per session. While the broker is signing in (the phone
-# may take two minutes to answer, and then a password is typed), no other call
+# may take many minutes to answer, and then a password is typed), no other call
 # may touch that session's browser: not a `browse` that navigates the page
 # under the login, not a `complete` or a revoke that closes it. Attached to a
 # browser of the person's own there is one browser for every session, so a
@@ -784,6 +784,7 @@ def _run_handoff(name: str, body: SignInIn, origin: str, page, channel) -> dict:
         session=name,
         reason=body.reason or "The agent needs you to sign in.",
         agent=AgentInfo(client=body.client, session=name),
+        answer_within_s=broker.policy.answer_within_s,
     )
 
     async def go() -> str:
@@ -1029,7 +1030,11 @@ async def accounts(url: str | None = None):
 
 
 @app.post("/sessions/{name}/login")
-async def login(name: str, body: LoginIn):
+async def login(name: str, body: LoginIn, request: Request):
+    return await _while_agent_waits(request, _login(name, body))
+
+
+async def _login(name: str, body: LoginIn):
     """Open the page and get past its login wall without the agent seeing a secret.
 
     Falls back to the human hand-off (sign_in / complete_sign_in) whenever the
@@ -1174,6 +1179,24 @@ async def _hung_up(request: Request) -> None:
         pass
 
 
+async def _while_agent_waits(request: Request, work):
+    """Run `work` for as long as the agent that asked is there to hear how it ended.
+
+    An agent can stop, or be stopped, while the phone is asked. The request
+    then comes off the phone at once: with minutes to answer it, it would
+    otherwise be approved for nobody.
+    """
+    task, end = asyncio.create_task(work), asyncio.create_task(_hung_up(request))
+    try:
+        await asyncio.wait({task, end}, return_when=asyncio.FIRST_COMPLETED)
+        return task.result() if task.done() else {"status": "unavailable", "detail": "the agent that asked has gone"}
+    finally:
+        end.cancel()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 async def _while_chrome_waits(request: Request, wish_id: str | None, work, late=None):
     """Run `work` for as long as the Chrome that asked is there to receive the result.
 
@@ -1195,7 +1218,7 @@ async def _while_chrome_waits(request: Request, wish_id: str | None, work, late=
             _broker().agent_fills.lost(wish.id)
         if task.done() and late is not None:
             late(task.result())
-        return {"status": "unavailable", "detail": "the browser that asked has closed"}
+        return {"status": "unavailable", "detail": "the browser that asked has closed, or the agent stopped waiting"}
     finally:
         for end in ends:
             end.cancel()
@@ -1335,7 +1358,11 @@ class AgentFillIn(BaseModel):
 
 
 @app.post("/browser/agent-fill")
-async def browser_agent_fill(body: AgentFillIn):
+async def browser_agent_fill(body: AgentFillIn, request: Request):
+    return await _while_agent_waits(request, _browser_agent_fill(body))
+
+
+async def _browser_agent_fill(body: AgentFillIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
     from agent_auth.approvals.models import Method
 
@@ -1392,7 +1419,7 @@ async def browser_agent_fill(body: AgentFillIn):
 # and what crosses to that Chrome is a session, never the password. See
 # approvals/handover.py.
 
-SESSION_WISH_S = 330  # the phone's two minutes, the sign-in itself, and the extension applying it
+SESSION_ROOM_S = 210  # on top of the time to answer: the sign-in itself, and the extension applying it
 
 
 def _session_methods(site, account) -> list:
@@ -1415,7 +1442,11 @@ class AgentSessionIn(BaseModel):
 
 
 @app.post("/browser/agent-session")
-async def browser_agent_session(body: AgentSessionIn):
+async def browser_agent_session(body: AgentSessionIn, request: Request):
+    return await _while_agent_waits(request, _browser_agent_session(body))
+
+
+async def _browser_agent_session(body: AgentSessionIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
 
     _refuse_blocked(body.url)
@@ -1450,7 +1481,7 @@ async def browser_agent_session(body: AgentSessionIn):
             methods=[m.value for m in _session_methods(site, account)],
             reason=body.reason,
             kind="session",
-            ttl_s=SESSION_WISH_S,
+            room_s=SESSION_ROOM_S,
             browser=body.browser, guard=body.guard,
         )
     except AgentFillRefused as e:
@@ -1613,7 +1644,7 @@ async def _hand_over(body: SessionIn, broker, wish, origin: str, account, method
 # the broker signs and hands back the assertion. The private key never leaves
 # this process. See auth/webauthn.py.
 
-PASSKEY_WISH_S = 240
+PASSKEY_ROOM_S = 120
 
 
 async def _agent_passkey(origin: str, site, body) -> dict:
@@ -1637,7 +1668,7 @@ async def _agent_passkey(origin: str, site, body) -> dict:
     try:
         return await broker.agent_fills.ask(
             origin=origin, url=origin + "/", account=labels[0], methods=["passkey"], reason=body.reason,
-            kind="passkey", ttl_s=PASSKEY_WISH_S, button=site.passkey_button, browser=body.browser, guard=body.guard,
+            kind="passkey", room_s=PASSKEY_ROOM_S, button=site.passkey_button, browser=body.browser, guard=body.guard,
         )
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}

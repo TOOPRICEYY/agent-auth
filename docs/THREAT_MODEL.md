@@ -66,8 +66,9 @@ It **can**:
 - Call `login` for any site and account in your vault, with a misleading
   `reason`. The phone labels the reason as unverified and shows the origin
   and account from the signed request, which the agent does not control.
-- Spam requests. At most 3 are pending, each expires in 2 minutes, and a Deny
-  locks that site and account out for 10 minutes.
+- Spam requests. At most 3 are pending, each expires after 10 minutes
+  (`answer_within_s`, at most 30), and a Deny locks that site and account out
+  for 10 minutes. See "A request that waits" below.
 - Do anything a signed-in session allows, once a login succeeds or a session
   already exists. Approval covers the login, not the actions after it.
 - Ride a timed grant: while one is live for a site, any login to it goes
@@ -185,7 +186,7 @@ delay messages, so it can deny service. If it runs without
 `RELAY_ADMIN_TOKEN`, anyone who can reach it can create mailboxes.
 
 It **cannot** forge or alter an approval (decisions are signed by the phone
-and bind the request by hash), replay one (single use, 2-minute expiry), read
+and bind the request by hash), replay one (single use, and only until the request expires), read
 released vault keys or one-time codes (sealed to a key made for that one
 request), or substitute its own key during pairing (the phone proves with an
 HMAC that it saw the QR code on your screen).
@@ -230,6 +231,36 @@ Hardware-backed keys are planned.
 If a phone is lost: `agent-auth devices --remove <id>` stops its approvals
 being accepted, but it does not take back what that phone can decrypt. Change
 the passwords and reset the TOTP seeds stored in the vault.
+
+### A request that waits
+
+A request waits 10 minutes for an answer, or as long as you set (1 to 30).
+Longer than the 2 minutes it used to be, which changes this:
+
+- **Approved for nobody, or for a task since dropped.** The request is tied to
+  the agent's call. When the agent stops, cancels, or does not come back for
+  90 seconds, or the Chrome it is for closes, the broker takes the request off
+  the phone and refuses an answer that is already on its way. An agent that
+  keeps waiting for something you no longer want is still answered by an
+  Approve, so the app shows how long ago the request was made. The exception
+  is signing in by hand (`sign_in`): it is not tied to a call, because you
+  tell the agent when you are done.
+- **The page moved on.** An approval names a site and account, not a moment.
+  The tab is checked again after the approval, codes are made after it, and
+  agent-auth's own browser loads a sign-in form afresh if it has stood open
+  for more than two minutes.
+- **More time to guess or copy.** An answer has to be signed by your phone for
+  that one request, so a longer life gives the relay nothing it can use but
+  the chance to deliver a real answer later, up to the expiry. What your
+  answer releases still works once and, for a once-only approval, for two
+  minutes after you give it.
+- **More requests side by side.** Not more than before: at most 3 wait, one
+  for Chrome, and the limit of 8 in ten minutes stands.
+- **A secret page kept longer.** While the agent's own Chrome waits for you it
+  stays paused, for the whole time.
+
+The agent cannot change the setting. Making it longer takes the owner's
+device and Face ID; any approver may make it shorter.
 
 ### Someone with your computer's disk, or a backup
 

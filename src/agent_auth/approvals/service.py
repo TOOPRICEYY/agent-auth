@@ -34,8 +34,9 @@ from agent_auth.approvals.models import (
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
-REQUEST_TTL_S = 120
+ONCE_S = 120  # how long a once-only approval may be used, from the moment it is given
 # After a Deny, the same origin+account cannot ask again for this long. This is
 # the defence against "push fatigue": an agent (or whoever is steering it)
 # re-asking until the human taps Approve to make it stop.
@@ -90,7 +91,9 @@ class ApprovalService:
         may_approve: Callable[[Device, str], bool] | None = None,
         locked: Callable[[], bool] | None = None,
         budget=None,
+        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
     ):
+        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
         # How often the phone may be rung at all (agent_auth.policy.budget). None: no limit beyond this class's own.
         self._budget = budget
         # Lockout (agent_auth.policy.lockout): while it returns True, nothing is asked and no grant is used.
@@ -214,6 +217,7 @@ class ApprovalService:
         keys: list[WrappedKey] | None = None,
         reply_private: ec.EllipticCurvePrivateKey | None = None,
         webauthn: WebAuthnRequest | None = None,
+        answer_within_s: float | None = None,
     ) -> SignedRequest:
         now = int(self._clock())
         if webauthn is not None:
@@ -229,7 +233,7 @@ class ApprovalService:
             id=secrets.token_urlsafe(16),
             broker_id=self.broker_id,
             created_at=now,
-            expires_at=now + REQUEST_TTL_S,
+            expires_at=now + int(answer_within_s or self._answer_within_s()),
             origin=origin,
             account=account,
             methods=methods,
@@ -307,7 +311,7 @@ class ApprovalService:
         else:
             # A once-only grant still needs a lifetime: long enough to finish the
             # login it was asked for, short enough to be useless afterwards.
-            expires = now + REQUEST_TTL_S
+            expires = now + ONCE_S
 
         grant = Grant(
             request_id=request.id,
@@ -382,8 +386,8 @@ class ApprovalService:
                            why="not an approver" if device is None else "bad signature")
         return False
 
-    async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
-        """Ask the human and wait. Returns a Grant or raises an ApprovalError."""
+    async def request(self, *, timeout_s: float | None = None, **kwargs) -> Grant:
+        """Ask the human and wait, `timeout_s` or as long as the owner set. Returns a Grant or raises an ApprovalError."""
         if self._locked():
             self._audit.append("approval.locked_out", origin=kwargs.get("origin", ""), account=kwargs.get("account", ""))
             raise ApprovalDenied("agent-auth is locked from an approver app; every sign-in is refused until it is lifted")
@@ -406,8 +410,9 @@ class ApprovalService:
         if self._budget is not None and (why := self._budget.spend(kwargs.get("origin", ""))):
             self._audit.append("approval.over_budget", origin=kwargs.get("origin", ""))
             raise ApprovalUnavailable(f"{why}. Do not retry; tell the user.")
-        signed_request = self.build_request(**kwargs)
+        signed_request = self.build_request(answer_within_s=timeout_s, **kwargs)
         request = signed_request.request
+        timeout_s = timeout_s or request.expires_at - request.created_at
 
         self._pending += 1
         self._inflight[request.id] = request

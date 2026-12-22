@@ -10,7 +10,7 @@ import httpx
 import pytest
 from mcp import types
 
-from agent_auth import chrome_guard
+from agent_auth import chrome_guard, waiting
 from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.audit.log import AuditLog
 from agent_auth.chrome_guard import HELD, PAUSED, STUCK, TOOLS, Guard, origin_of, prepare_profile, server_command, web_url
@@ -96,7 +96,7 @@ async def test_every_call_is_refused_while_the_phone_and_the_fill_are_under_way(
         before = len(b.calls)
         for name in TOOLS:
             got[name] = said(await g.use(name, {}))
-        got["sign_in_here"] = said(await g.use("sign_in_here", {"url": LOGIN, "fill": "password"}))
+        got["sign_in_here"] = said(await g.use("sign_in_here", {"url": LOGIN, "fill": "login"}))
         got["resume_browser"] = said(await g.use("resume_browser", {}))
         assert len(b.calls) == before  # nothing reached Chrome
 
@@ -109,9 +109,9 @@ async def test_a_call_already_under_way_is_waited_for_even_if_the_agent_gave_up_
     b = Browser(LOGIN)
     b.slow = asyncio.Event()
     g = guard(b)
-    waiting = asyncio.create_task(g.use("wait_for", {"pageId": 1, "text": ["x"]}))
+    call = asyncio.create_task(g.use("wait_for", {"pageId": 1, "text": ["x"]}))
     await asyncio.sleep(0.01)
-    waiting.cancel()
+    call.cancel()
     filling = asyncio.create_task(fill(g))
     await asyncio.sleep(0.05)
     assert g.asked == []  # the phone is not asked while that call can still look at the page
@@ -124,12 +124,12 @@ async def test_a_call_that_does_not_end_stops_the_fill_not_the_browser(monkeypat
     b = Browser(LOGIN)
     b.slow = asyncio.Event()
     g = guard(b)
-    waiting = asyncio.create_task(g.use("wait_for", {"pageId": 1, "text": ["x"]}))
+    call = asyncio.create_task(g.use("wait_for", {"pageId": 1, "text": ["x"]}))
     await asyncio.sleep(0.01)
     assert "phone was not asked" in await fill(g) and g.asked == []
     assert not (await g.use("take_snapshot", {"pageId": 1})).is_error
     b.slow.set()
-    await waiting
+    await call
 
 
 async def test_the_document_that_was_filled_is_gone_before_the_agent_is_back():
@@ -242,11 +242,39 @@ async def test_the_clear_up_happens_even_if_the_agent_cancels():
     asking = asyncio.create_task(fill(g))
     await started.wait()
     asking.cancel()
-    await asyncio.sleep(0)
     assert said(await g.use("take_snapshot", {"pageId": 1})) == PAUSED
-    go.set()
     await asyncio.sleep(0.05)
     assert not b.tabs[1]["marked"] and not (await g.use("take_snapshot", {"pageId": 1})).is_error
+
+
+async def test_an_agent_whose_call_ran_out_comes_back_to_the_same_request():
+    b, go = Browser(LOGIN), asyncio.Event()
+    g = guard(b, during=lambda _: go.wait())
+    ask = {"url": LOGIN, "fill": "password", "reason": "R"}
+    assert said(await g.use("sign_in_here", ask, hold_s=0.05)).startswith("waiting")
+    assert said(await g.use("take_snapshot", {"pageId": 1})) == PAUSED  # still: the login may be filled any moment
+    again = asyncio.create_task(g.use("sign_in_here", {**ask, "reason": "in other words"}))
+    await asyncio.sleep(0.05)
+    go.set()
+    assert said(await again).startswith("filled") and len(g.asked) == 1
+    assert not (await g.use("take_snapshot", {"pageId": 1})).is_error
+
+
+async def test_an_agent_that_does_not_come_back_ends_the_request_and_the_page_is_cleared(monkeypatch):
+    monkeypatch.setattr(waiting, "AWAY_S", 0.05)
+    b, ended = Browser(LOGIN), []
+
+    async def during(_):
+        b.tabs[1]["holds"] = True
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.append(True)  # in real life: the connection to the broker drops
+
+    g = guard(b, during=during)
+    assert said(await g.use("sign_in_here", {"url": LOGIN, "fill": "password"}, hold_s=0.05)).startswith("waiting")
+    await asyncio.sleep(0.2)
+    assert ended and not b.tabs[1]["holds"] and not (await g.use("take_snapshot", {"pageId": 1})).is_error
 
 
 async def test_with_no_tab_on_the_site_the_phone_is_not_asked():

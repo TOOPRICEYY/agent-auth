@@ -115,8 +115,8 @@ and bearer tokens would be readable in transit.
 
 With `RELAY_STATE` set (the installed service sets it), the list of mailboxes
 is saved, with tokens hashed, so a restart does not unpair anything. Requests
-in flight are kept in memory only; they expire within two minutes and the
-broker asks again. If a relay does lose its mailboxes, `agent-auth pair`
+in flight are kept in memory only; if it restarts, the
+broker puts back the ones still waiting. If a relay does lose its mailboxes, `agent-auth pair`
 notices and makes a new one; phones then need pairing again.
 
 Settings: [services/relay/README.md](../services/relay/README.md).

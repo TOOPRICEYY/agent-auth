@@ -34,8 +34,9 @@ from pathlib import Path
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
 from agent_auth.audit.log import AuditLog
 from agent_auth.files import write_private
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
-WISH_TTL_S = 200  # the phone's two minutes, the steps of the sign-in, and a look at how it went
+WISH_ROOM_S = 100  # on top of the time to answer: finding the tab, the steps of the sign-in, and a look at how it went
 COLLECT_S = 30  # an extension that is listening collects within its poll; longer means nobody is
 # The extension asks again as soon as one poll ends, and Chrome wakes it every
 # minute should it have stopped. Nothing heard for longer than that means it is
@@ -98,7 +99,9 @@ def key_mark(enc_public_key: str) -> str:
 
 
 class AgentFills:
-    def __init__(self, blocked_path: Path, audit: AuditLog, clock: Callable[[], float] = time.time):
+    def __init__(self, blocked_path: Path, audit: AuditLog, clock: Callable[[], float] = time.time,
+                 answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S):
+        self._answer_within_s = answer_within_s
         self._path = blocked_path
         self._audit = audit
         self._clock = clock
@@ -237,10 +240,10 @@ class AgentFills:
 
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
-        ttl_s: float = WISH_TTL_S, button: str = "", browser: str | None = None, guard: str = "",
+        room_s: float = WISH_ROOM_S, button: str = "", browser: str | None = None, guard: str = "",
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
-        now = self._clock()
+        now, ttl_s = self._clock(), self._answer_within_s() + room_s
         if self.blocked(origin):
             raise AgentFillRefused(
                 f"the owner has said the agent may not ask for fills on {origin}. Do not ask again; tell them."
@@ -259,7 +262,7 @@ class AgentFills:
         try:
             try:
                 # Nobody collecting it soon means no extension is connected;
-                # say so now instead of after two minutes.
+                # say so now instead of after the whole wait.
                 waited = 0.0
                 here = mark(wish.browser) in map(mark, self._listening()) if wish.browser else bool(self._polls)
                 silent = not guard and not here and self._clock() - self._heard_at > SILENT_S
@@ -275,6 +278,11 @@ class AgentFills:
                 return self._end(wish, **await asyncio.wait_for(asyncio.shield(wish.outcome), ttl_s))
             except asyncio.TimeoutError:
                 return self._end(wish, "unavailable", "nothing came back from the browser in time")
+            except asyncio.CancelledError:
+                # The agent has gone. A request still on the phone comes off it (daemon.py, _while_chrome_waits).
+                wish.gone.set()
+                self._end(wish, "withdrawn", "")
+                raise
         finally:
             if not wish.outcome.done():
                 wish.outcome.cancel()

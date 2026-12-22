@@ -513,26 +513,39 @@ def _prompts(broker) -> dict:
         "default_s": budget.UNANSWERED_QUIET_S,
         "min_s": 0,
         "max_s": engine.MAX_UNANSWERED_WAIT_S,
+        "answer_within_s": broker.policy.answer_within_s,
+        "answer_default_s": budget.ANSWER_WITHIN_S,
+        "answer_min_s": budget.MIN_ANSWER_WITHIN_S,
+        "answer_max_s": budget.MAX_ANSWER_WITHIN_S,
     }
 
 
-@op("prompts.get", Scope.READ, summary="How long a site waits after a request nobody answered")
+@op("prompts.get", Scope.READ, summary="How long a request waits for an answer, and a site after one nobody answered")
 def prompts_get(broker, args: dict, ctx: Ctx) -> dict:
     return _prompts(broker)
 
 
-@op("prompts.set", Scope.WRITE, summary="Change how long a site waits after a request nobody answered")
+@op("prompts.set", Scope.WRITE, summary="Change how long a request waits for an answer, or a site after one nobody answered")
 def prompts_set(broker, args: dict, ctx: Ctx) -> dict:
     from agent_auth.admin_api.core import require_owner
-    from agent_auth.policy.engine import MAX_UNANSWERED_WAIT_S
+    from agent_auth.policy.engine import PROMPT_SETTINGS
 
-    wait, before = args.get("unanswered_wait_s"), broker.policy.unanswered_wait_s
-    if type(wait) is not int or not 0 <= wait <= MAX_UNANSWERED_WAIT_S:
-        raise AdminError("bad_args", f"unanswered_wait_s must be a whole number of seconds from 0 to {MAX_UNANSWERED_WAIT_S}")
-    if wait < before:  # a longer wait is stricter, and any approver may tighten
+    new = {k: args[k] for k in PROMPT_SETTINGS if args.get(k) is not None}
+    if not new:
+        raise AdminError("bad_args", f"give one or more of: {', '.join(PROMPT_SETTINGS)}")
+    for key, value in new.items():
+        _, least, most = PROMPT_SETTINGS[key]
+        if type(value) is not int or not least <= value <= most:
+            raise AdminError("bad_args", f"{key} must be a whole number of seconds from {least} to {most}")
+    before = {k: getattr(broker.policy, k) for k in new}
+    # Any approver may tighten: a longer wait after silence, or less time to answer. Loosening is the owner's.
+    sooner = new.get("unanswered_wait_s", 0) < before.get("unanswered_wait_s", 0)
+    if sooner:
         require_owner(broker, ctx, "shorten the wait after an unanswered request")
-    _change(broker, ctx, lambda s: s.set_unanswered_wait(wait), "prompts.changed", unanswered_wait_s=wait, before=before)
-    if wait < before and broker.budget is not None:
+    if new.get("answer_within_s", 0) > before.get("answer_within_s", 0):
+        require_owner(broker, ctx, "let requests wait longer for an answer")
+    _change(broker, ctx, lambda s: s.set_prompts(**new), "prompts.changed", **new, before=before)
+    if sooner and broker.budget is not None:
         broker.budget.cut_waits()
     return _prompts(broker)
 

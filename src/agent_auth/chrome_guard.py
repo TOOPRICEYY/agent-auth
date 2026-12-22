@@ -49,6 +49,7 @@ from mcp.server.lowlevel import Server
 
 from agent_auth import ensure_home, native_host
 from agent_auth.policy import engine
+from agent_auth.waiting import HOLD_S, LONGEST_S, Waits, client_name, hold_for, still_waiting
 
 SERVER_PACKAGE = "chrome-devtools-mcp@1.17.0"  # pinned: TOOLS was checked against this version
 
@@ -85,7 +86,7 @@ CALL_S = 60.0
 OWN_CALL_S = 20.0  # for the guard's own calls: a page that does not answer in this time is closed
 LINGER_S = 40.0  # after an answer that leaves open whether the extension is still at work (its steps take up to 32 s)
 
-PAUSED = "paused: a login is being filled in this browser, so nothing in it can be read or used. Wait for sign_in_here to answer."
+PAUSED = "paused: a login is being filled in this browser, so nothing in it can be read or used. Call sign_in_here again with the same arguments to hear how it ended."
 HELD = (
     "paused: the page is waiting for a code and still holds the login, so nothing in it can be read or used. "
     "Call sign_in_here with fill=code or fill=phone_code, or resume_browser to give up on this sign-in (the page is loaded afresh)."
@@ -101,7 +102,8 @@ SIGN_IN = types.Tool(
         "Sign this browser in to a site that is open in one of its tabs, with a login the user stored in agent-auth. "
         "The user approves on their phone, which shows that you asked and your reason. You never see the password: "
         "until this answers, every other tool of this browser is paused, and afterwards the page may have been loaded "
-        "afresh, so take a new snapshot. It can take a few minutes.\n\n"
+        "afresh, so take a new snapshot. The user may take ten minutes to answer: if the answer is waiting, call this "
+        "again at once with the same arguments.\n\n"
         "fill: 'session' (try this first: agent-auth signs in elsewhere and hands over the session), 'password' "
         "(fills and sends the form; use it when session answers not_accepted or failed), 'login' (the same, and the "
         "authenticator code if the site asks for one), 'code' (authenticator code), 'phone_code' (a code the user "
@@ -172,15 +174,21 @@ class Guard:
         self._ask = ask
         self._shut = ""  # why the agent is cut off, in words for it; "" while the gate is open
         self._held: tuple[str, set[int]] | None = None  # the site and tabs still to be cleared, while shut between steps
+        self._waits = Waits()
+        self._asking: asyncio.Future | None = None  # the broker's answer, while it is awaited
+        self._given_up = False  # the agent no longer waits for this sign-in
         self._busy = False  # a sign-in or a clear-up is running
         self._under_way: set[asyncio.Task] = set()  # the agent's calls, which a fill waits for
         self._own_work: set[asyncio.Task] = set()  # sign-ins and clear-ups; held here so that they are not dropped half way
 
     # -- the agent's calls
 
-    async def use(self, name: str, arguments: dict) -> types.CallToolResult:
+    async def use(self, name: str, arguments: dict, hold_s: float = HOLD_S) -> types.CallToolResult:
         if name == SIGN_IN.name:
-            return await self._apart(self._sign_in(arguments), self._own_work)
+            key = tuple(str(arguments.get(k) or "") for k in ("url", "fill", "account"))
+            work = lambda: self._apart(self._sign_in(arguments), self._own_work)  # noqa: E731
+            # An agent that gives up takes the request off the phone. The clear-up after it still runs to its end.
+            return await self._waits.result(key, work, hold_s, stop=self._withdraw) or _text(still_waiting(name))
         if name == RESUME.name:
             return await self._apart(self._resume(), self._own_work)
         if name not in TOOLS:
@@ -213,6 +221,11 @@ class Guard:
 
     # -- signing in
 
+    def _withdraw(self) -> None:
+        self._given_up = True
+        if self._asking is not None:
+            self._asking.cancel()  # drops the connection, at which the broker takes the request off the phone
+
     async def _sign_in(self, a: dict) -> types.CallToolResult:
         kind, url = a.get("fill") or "session", a.get("url")
         if kind not in KINDS:
@@ -224,7 +237,7 @@ class Guard:
         origin = origin_of(url)
         if self._held and (self._shut == STUCK or origin != self._held[0] or kind not in ("code", "phone_code")):
             return _text(self._shut, error=True)
-        self._busy = True
+        self._busy, self._given_up = True, False
         carried, self._held = self._held, None
         self._shut = PAUSED
         tabs = set(carried[1]) if carried else set()
@@ -267,7 +280,7 @@ class Guard:
         if kind != "session":
             body["fill"] = kind
         try:
-            answer = await self._ask(path, body)
+            answer = await self._ask_unless_given_up(path, body)
             unsure = answer["status"] == "unavailable"
         except httpx.HTTPStatusError as e:
             answer, unsure = {"status": "failed", "detail": f"agent-auth refused the request ({e.response.status_code})."}, False
@@ -289,6 +302,18 @@ class Guard:
                 said += " The page was loaded afresh afterwards, so take a new snapshot."
         self._shut = ""
         return _text(said)
+
+    async def _ask_unless_given_up(self, path: str, body: dict) -> dict:
+        if not self._given_up:
+            self._asking = asyncio.ensure_future(self._ask(path, body))
+            try:
+                await asyncio.wait({self._asking})
+                if not self._asking.cancelled():
+                    return self._asking.result()
+            finally:
+                self._asking = None
+        # "unavailable", because the extension may have been at work already: the page is given time and then cleared.
+        return {"status": "unavailable", "detail": "the agent stopped waiting, so the request was taken back."}
 
     async def _resume(self) -> types.CallToolResult:
         if self._busy:
@@ -447,10 +472,10 @@ def server_command(
 
 async def _serve(command: list[str], guard_id: str) -> None:
     from agent_auth import auth_headers
-    from agent_auth.ensure import DaemonClient
+    from agent_auth.ensure import AsyncDaemonClient
 
     env = {**os.environ, native_host.GUARD_ENV: guard_id}
-    http = DaemonClient(auth_headers, timeout=400.0)
+    http = AsyncDaemonClient(auth_headers, timeout=LONGEST_S)
     async with (
         stdio_client(StdioServerParameters(command=command[0], args=command[1:], env=env)) as (read, write),
         ClientSession(read, write) as chrome,
@@ -461,7 +486,7 @@ async def _serve(command: list[str], guard_id: str) -> None:
             return await chrome.call_tool(name, arguments, read_timeout_seconds=timeout)
 
         async def ask(path: str, body: dict) -> dict:
-            r = await asyncio.to_thread(http.post, path, json={**body, "guard": guard_id})
+            r = await http.post(path, json={**body, "guard": guard_id})
             r.raise_for_status()
             return r.json()
 
@@ -470,8 +495,8 @@ async def _serve(command: list[str], guard_id: str) -> None:
         async def list_tools(_ctx, _params) -> types.ListToolsResult:
             return types.ListToolsResult(tools=[*map(narrowed, filter(lambda t: t.name in TOOLS, (await chrome.list_tools()).tools)), SIGN_IN, RESUME])
 
-        async def call_tool(_ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
-            result = await guard.use(params.name, params.arguments or {})
+        async def call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
+            result = await guard.use(params.name, params.arguments or {}, hold_for(client_name(ctx.session)))
             return types.CallToolResult(content=result.content, is_error=result.is_error)
 
         server = Server("agent-auth-chrome", on_list_tools=list_tools, on_call_tool=call_tool)
