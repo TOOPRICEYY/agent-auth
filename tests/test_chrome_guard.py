@@ -13,7 +13,7 @@ from mcp import types
 from agent_auth import chrome_guard, waiting
 from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.audit.log import AuditLog
-from agent_auth.chrome_guard import HELD, PAUSED, STUCK, TOOLS, Guard, origin_of, prepare_profile, server_command, web_url
+from agent_auth.chrome_guard import HELD, PAUSED, STUCK, TOOLS, WITHDRAWN, Guard, origin_of, prepare_profile, server_command, web_url
 
 SITE = "https://shop.example"
 LOGIN = f"{SITE}/login"
@@ -230,7 +230,7 @@ async def test_however_the_broker_answers_the_page_is_cleared_or_stays_shut(answ
     assert not b.tabs[1]["marked"]
 
 
-async def test_the_clear_up_happens_even_if_the_agent_cancels():
+async def test_the_clear_up_happens_even_if_the_agent_cancels(monkeypatch):
     b = Browser(LOGIN)
     started, go = asyncio.Event(), asyncio.Event()
 
@@ -242,7 +242,11 @@ async def test_the_clear_up_happens_even_if_the_agent_cancels():
     asking = asyncio.create_task(fill(g))
     await started.wait()
     asking.cancel()
-    assert said(await g.use("take_snapshot", {"pageId": 1})) == PAUSED
+    await asyncio.sleep(0)
+    monkeypatch.setattr(chrome_guard, "LINGER_S", 0.05)
+    # Not told to ask for the result: there is none, and asking would ring the phone again.
+    assert said(await g.use("take_snapshot", {"pageId": 1})) == WITHDRAWN == await fill(g)
+    await asyncio.sleep(0.05)
     await asyncio.sleep(0.05)
     assert not b.tabs[1]["marked"] and not (await g.use("take_snapshot", {"pageId": 1})).is_error
 

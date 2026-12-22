@@ -421,6 +421,10 @@ def test_the_time_to_answer_is_the_owners_to_lengthen_and_counts_from_the_next_r
     assert lives() == 600
     assert run(other, "prompts.set", {"answer_within_s": 60})["data"]["unanswered_wait_s"] == 30  # shorter is stricter
     assert lives() == 60
+    # A page may name a shorter time (a passkey's), never one past the owner's.
+    for asked, given in ((30.0, 30), (1195.0, 60)):
+        r = broker.approvals.build_request(**ask, answer_within_s=asked).request
+        assert r.expires_at - r.created_at == given
     # Both at once is one change: if either part is not theirs to make, neither happens.
     assert run(other, "prompts.set", {"answer_within_s": 90, "unanswered_wait_s": 60})["error"]["code"] == "owner_only"
     assert broker.policy.unanswered_wait_s == 30

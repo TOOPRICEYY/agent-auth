@@ -219,7 +219,7 @@ class ApprovalService:
         webauthn: WebAuthnRequest | None = None,
         answer_within_s: float | None = None,
     ) -> SignedRequest:
-        now = int(self._clock())
+        now, most = int(self._clock()), self._answer_within_s()
         if webauthn is not None:
             # A passkey signature answers one challenge, so there is nothing a
             # standing grant could reuse, and the key lives on the approver,
@@ -233,7 +233,7 @@ class ApprovalService:
             id=secrets.token_urlsafe(16),
             broker_id=self.broker_id,
             created_at=now,
-            expires_at=now + int(answer_within_s or self._answer_within_s()),
+            expires_at=now + int(min(answer_within_s or most, most)),
             origin=origin,
             account=account,
             methods=methods,
@@ -387,7 +387,7 @@ class ApprovalService:
         return False
 
     async def request(self, *, timeout_s: float | None = None, **kwargs) -> Grant:
-        """Ask the human and wait, `timeout_s` or as long as the owner set. Returns a Grant or raises an ApprovalError."""
+        """Ask the human and wait: as long as the owner set, or `timeout_s` if that is shorter. Returns a Grant or raises an ApprovalError."""
         if self._locked():
             self._audit.append("approval.locked_out", origin=kwargs.get("origin", ""), account=kwargs.get("account", ""))
             raise ApprovalDenied("agent-auth is locked from an approver app; every sign-in is refused until it is lifted")
@@ -412,7 +412,7 @@ class ApprovalService:
             raise ApprovalUnavailable(f"{why}. Do not retry; tell the user.")
         signed_request = self.build_request(answer_within_s=timeout_s, **kwargs)
         request = signed_request.request
-        timeout_s = timeout_s or request.expires_at - request.created_at
+        timeout_s = request.expires_at - request.created_at
 
         self._pending += 1
         self._inflight[request.id] = request

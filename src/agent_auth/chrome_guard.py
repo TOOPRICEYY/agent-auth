@@ -84,9 +84,13 @@ MAX_CALL_MS = 30_000  # the longest wait an agent may ask of one call, so that a
 DRAIN_S = 40.0
 CALL_S = 60.0
 OWN_CALL_S = 20.0  # for the guard's own calls: a page that does not answer in this time is closed
-LINGER_S = 40.0  # after an answer that leaves open whether the extension is still at work (its steps take up to 32 s)
+LINGER_S = 50.0  # after an answer that leaves open whether the extension is still at work (it may type for up to 37 s after an approval)
 
 PAUSED = "paused: a login is being filled in this browser, so nothing in it can be read or used. Call sign_in_here again with the same arguments to hear how it ended."
+WITHDRAWN = (
+    "paused: the last sign-in was withdrawn and the page is being cleared, so nothing in this browser can be read or used. "
+    "Try again in a minute. Do not ask to sign in again unless you still need it: that asks the user anew."
+)
 HELD = (
     "paused: the page is waiting for a code and still holds the login, so nothing in it can be read or used. "
     "Call sign_in_here with fill=code or fill=phone_code, or resume_browser to give up on this sign-in (the page is loaded afresh)."
@@ -222,7 +226,7 @@ class Guard:
     # -- signing in
 
     def _withdraw(self) -> None:
-        self._given_up = True
+        self._given_up, self._shut = True, WITHDRAWN
         if self._asking is not None:
             self._asking.cancel()  # drops the connection, at which the broker takes the request off the phone
 
@@ -233,7 +237,7 @@ class Guard:
         if not web_url(url) or not origin_of(url):
             return _text("url must be the sign-in page's http or https address.", error=True)
         if self._busy:
-            return _text(PAUSED, error=True)
+            return _text(WITHDRAWN if self._given_up else PAUSED, error=True)
         origin = origin_of(url)
         if self._held and (self._shut == STUCK or origin != self._held[0] or kind not in ("code", "phone_code")):
             return _text(self._shut, error=True)
@@ -248,7 +252,7 @@ class Guard:
             self._held, self._shut = self._held or (origin, tabs), STUCK
             raise
         finally:
-            self._busy = False
+            self._busy = self._given_up = False
 
     async def _sign_in_shut(self, kind: str, url: str, origin: str, a: dict, tabs: set[int]) -> types.CallToolResult:
         if self._under_way:
@@ -317,7 +321,7 @@ class Guard:
 
     async def _resume(self) -> types.CallToolResult:
         if self._busy:
-            return _text(PAUSED, error=True)
+            return _text(WITHDRAWN if self._given_up else PAUSED, error=True)
         if not self._held:
             return _text("The browser is not paused.")
         self._busy = True
