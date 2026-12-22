@@ -103,7 +103,15 @@ what is wrong until the file is fixed; it does not carry on with the old rules.
 **How often the phone can ring.** Whatever the policy, the broker sends at
 most 8 requests to your approvers in any ten minutes and 30 in any hour,
 counting logins, fills, hand-overs and hand-offs together, and a request
-nobody answered makes that site wait 30 seconds. The count is kept in
+nobody answered makes that site wait 30 seconds. Change that wait, from 0 to 600
+seconds, from the approver app or here:
+
+```toml
+[prompts]
+unanswered_wait_s = 30
+```
+
+The two limits and the wait after a Deny are fixed. The count is kept in
 `prompts.json` and survives a restart.
 
 **What policy cannot protect against.** An agent with a shell as your OS user

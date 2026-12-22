@@ -29,12 +29,13 @@ from agent_auth.files import locked, write_private
 
 SHORT_S, MAX_SHORT = 600, 8
 LONG_S, MAX_LONG = 3600, 30
-UNANSWERED_QUIET_S = 30
+UNANSWERED_QUIET_S = 30  # unless the owner sets another: unanswered_wait_s under [prompts] in policy.toml
 
 
 class PromptBudget:
-    def __init__(self, path: Path, clock: Callable[[], float] = time.time):
+    def __init__(self, path: Path, clock: Callable[[], float] = time.time, quiet_s: Callable[[], int] = lambda: UNANSWERED_QUIET_S):
         self._path = path
+        self._quiet_s = quiet_s  # asked each time: the owner can change it while the daemon runs
         self._clock = clock
 
     def _read(self) -> tuple[list[int], dict[str, int]]:
@@ -83,5 +84,12 @@ class PromptBudget:
     def unanswered(self, origin: str) -> None:
         with locked(self._path):
             sent, quiet = self._read()
-            quiet[origin] = int(self._clock()) + UNANSWERED_QUIET_S
+            quiet[origin] = int(self._clock()) + self._quiet_s()
             write_private(self._path, json.dumps({"sent": sent, "quiet": quiet}))
+
+    def cut_waits(self) -> None:
+        """After the wait was made shorter: sites already waiting wait no longer than the new one."""
+        with locked(self._path):
+            sent, quiet = self._read()
+            latest = int(self._clock()) + self._quiet_s()
+            write_private(self._path, json.dumps({"sent": sent, "quiet": {o: min(u, latest) for o, u in quiet.items()}}))

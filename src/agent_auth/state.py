@@ -147,7 +147,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
     channels = _CurrentRelay(home)
 
     lockout = Lockout(home / "lockout.json")
-    budget = PromptBudget(home / "prompts.json")
+    budget = PromptBudget(home / "prompts.json", quiet_s=lambda: policy.unanswered_wait_s)
     approvals = ApprovalService(
         broker_id=broker_id,
         key=key,

@@ -382,6 +382,36 @@ def test_a_later_approver_can_tighten_policy_but_not_relax_it(two):
     assert run(owner, "policy.block_remove", {"origin": site})["ok"] and not broker.policy.blocked(site)
 
 
+def test_the_wait_after_no_answer_is_set_from_the_phone(two, tmp_path):
+    broker, owner, other, run = two
+    site = "https://bank.example"
+    assert run(owner, "prompts.get")["data"] == {"unanswered_wait_s": 30, "default_s": 30, "min_s": 0, "max_s": 600}
+    assert run(other, "prompts.set", {"unanswered_wait_s": 600})["ok"]  # stricter: any approver
+    broker.budget.unanswered(site)
+    assert "nobody answered" in broker.budget.refusal(site)
+    assert run(other, "prompts.set", {"unanswered_wait_s": 0})["error"]["code"] == "owner_only"
+    for bad in (-1, 601, True, "30", None):
+        assert run(owner, "prompts.set", {"unanswered_wait_s": bad})["error"]["code"] == "bad_args"
+    assert "nobody answered" in broker.budget.refusal(site)
+
+    assert run(owner, "prompts.set", {"unanswered_wait_s": 0})["data"]["unanswered_wait_s"] == 0
+    assert broker.budget.refusal(site) is None  # the site that was waiting is let go too
+    broker.budget.unanswered(site)
+    assert broker.budget.refusal(site) is None
+    row = broker.audit.tail(1)[0]
+    assert (row["event"], row["before"], row["unanswered_wait_s"]) == ("prompts.changed", 600, 0)
+    # Kept across a restart, and not lost when another setting is written.
+    assert run(owner, "policy.set_site", {"origin": site, "set": {"approval": "always"}})["ok"]
+    assert load_broker(tmp_path).policy.unanswered_wait_s == 0
+
+
+def test_a_read_session_cannot_change_the_wait(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    out = run(api, app, app.call("prompts.set", {"unanswered_wait_s": 0}, session=True))
+    assert out["error"]["code"] == "needs_presence" and broker.policy.unanswered_wait_s == 30
+
+
 def test_an_approver_can_remove_itself_and_the_owner_can_remove_anyone(two):
     broker, owner, other, run = two
     assert run(owner, "devices.list")["data"]["devices"][0]["is_owner"] is True
