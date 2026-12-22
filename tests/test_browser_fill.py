@@ -352,8 +352,11 @@ def _policy(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_filling_is_off_until_the_site_is_named_in_policy(daemon_client, extension):
+def test_filling_is_off_where_the_owner_turned_it_off(daemon_client, extension, tmp_path):
     client, channel = daemon_client
+    from agent_auth import daemon
+
+    daemon._broker().policy = PolicyEngine.load(_policy(tmp_path, '[site."https://other.example"]\nfill_in_browser = false\n'))
     browser = extension.ask().model_dump()
     listed = client.get("/browser/accounts", params={"url": "https://other.example/login"}).json()
     assert listed["enabled"] is False and listed["accounts"] == [] and "fill_in_browser" in listed["detail"]
@@ -398,14 +401,31 @@ def test_the_daemon_refuses_what_is_not_stored_or_not_fillable(daemon_client, ex
     assert channel.delivered == []
 
 
+def test_a_site_with_no_rules_may_be_filled_but_only_with_something_stored(daemon_client, extension, tmp_path):
+    client, channel = daemon_client
+    from agent_auth import daemon
+
+    daemon._broker().policy = PolicyEngine()
+    fill_in = {"account": "work", "browser": extension.ask().model_dump()}
+    assert client.post("/browser/fill", json={**fill_in, "url": ORIGIN, "methods": ["password"]}).json()["status"] == "approved"
+    # Any page at all could otherwise have the phone ask for a code to be typed.
+    asked = len(channel.delivered)
+    listed = client.get("/browser/accounts", params={"url": "https://nothing.example/"}).json()
+    assert listed["enabled"] and listed["accounts"] == []
+    for methods in (["otp"], ["password"]):
+        assert client.post("/browser/fill", json={**fill_in, "url": "https://nothing.example/", "methods": methods}).json()["status"] == "refused"
+    assert len(channel.delivered) == asked
+
+
 def test_policy_must_spell_the_setting_right(tmp_path):
     with pytest.raises(ValueError, match="fill_in_browser must be true or false"):
         PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = "yes"\n'))
     with pytest.raises(ValueError, match="unknown site setting"):
         PolicyEngine.load(_policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browsers = true\n'))
-    everywhere = PolicyEngine.load(_policy(tmp_path, "[default]\nfill_in_browser = true\n"))
-    assert everywhere.for_origin("https://anything.example").fill_in_browser is True
-    assert PolicyEngine().for_origin(ORIGIN).fill_in_browser is False
+    assert PolicyEngine().for_origin(ORIGIN).fill_in_browser is True
+    closed = PolicyEngine.load(_policy(tmp_path, f'[default]\nfill_in_browser = false\n[site."{ORIGIN}"]\nfill_in_browser = true\n'))
+    assert closed.for_origin("https://anything.example").fill_in_browser is False
+    assert closed.for_origin(ORIGIN).fill_in_browser is True
 
 
 # -- the native messaging host -------------------------------------------------------------

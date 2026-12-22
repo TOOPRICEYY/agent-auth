@@ -92,10 +92,10 @@ class Chrome:
 @pytest.fixture(scope="module")
 def chrome(world):
     work = world.sites["work"]
-    # The owner's rules: fill only on the work site; the quiet site says nothing; the blocked one stays blocked.
+    # The owner's rules: none for the work site, which needs none; the quiet site kept out of Chrome; one blocked.
     w.write_service_file(
         "policy.toml",
-        f'[site."{work.origin}"]\nfill_in_browser = true\n\n[site."{world.sites["real"].origin}"]\nfill_in_browser = true\n\n'
+        f'[site."{world.sites["quiet"].origin}"]\nfill_in_browser = false\n\n'
         f'[site."{world.sites["blocked"].origin}"]\nblocked = true\n',
     )
     w.restart_daemon()
@@ -203,7 +203,7 @@ def test_fill_policy_off_site_never_rings_the_phone(world, chrome):
     pushes = len(phone.state()["pushes"])
     world.agent.call("fill_in_my_browser", url=f"{site.origin}/login", reason="not allowed here")
     time.sleep(2)
-    assert len(phone.state()["pushes"]) == pushes, "a site without fill_in_browser rang the phone"
+    assert len(phone.state()["pushes"]) == pushes, "a site kept out of Chrome rang the phone"
     assert chrome.page.input_value("input[name=password]") == ""
 
 

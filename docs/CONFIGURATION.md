@@ -50,6 +50,7 @@ Site keys are URLs and are reduced to their origin, so
 | `same_machine` | `true`, `false` | `false` | Whether an approver running on the same computer as the agent is accepted. See below |
 | `passkey_button` | text, up to 80 characters | none | The label of the button that starts a passkey sign-in, for sites the built-in patterns do not recognise |
 | `login_url` | an `https://` address on that site | none | The page the broker signs in on. Set, the broker goes there itself and the address the agent gave is not used for signing in. Per site only, never under `[default]`. See below |
+| `fill_in_browser` | `true`, `false` | `true` | Whether this site's login may be used in your own Chrome, each time after an approval. `false` turns off the fill, the hand-over and the passkey there. See below |
 | `manual_fill` | `true`, `false` | `true` | Where `fill_in_browser` is on: whether a fill may be started from the extension's own menu. See below |
 
 **Timed grants.** While a grant is live, the released vault keys stay in the
@@ -69,9 +70,10 @@ declares when pairing. It is a declaration, not proof; the stronger guarantee
 is that the keys are never sealed to it. Details:
 [ARCHITECTURE.md](ARCHITECTURE.md#approvers-phones-macs-and-the-separate-device-rule).
 
-**Filling into your own Chrome.** `fill_in_browser = true` lets the companion
-extension ask to fill that site's stored login into your own browser, after an
-approval on your phone. It is off unless set, for a site or under `[default]`.
+**Filling into your own Chrome.** The companion extension may ask to fill a
+site's stored login into your own browser, after an approval on your phone.
+That is on for every site unless you set `fill_in_browser = false`, for a site
+or under `[default]`.
 Only a password, an authenticator code or a typed code can be filled, and only
 the methods the site's `methods` allow. Where it is on, the agent may also ask
 for a fill of the tab in front (you approve each on the phone, which says the

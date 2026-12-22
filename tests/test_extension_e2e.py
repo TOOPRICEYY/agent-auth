@@ -118,7 +118,7 @@ class Rig:
             vault.set_password(self.site.origin, label, PasswordLogin(USERNAME, Secret(PASSWORD)))
         vault.set_totp(self.site.origin, "work", SEED)
         vault.set_password(self.other_origin, "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
-        (self.home / "policy.toml").write_text(f'[site."{self.site.origin}"]\nfill_in_browser = true\n')
+        (self.home / "policy.toml").write_text(f'[site."{self.site.origin}"]\nfill_in_browser = true\n[site."{self.other_origin}"]\nfill_in_browser = false\n')
         state.save_relay_config(
             self.home, {"base_url": relay_url, "mailbox_id": self.mailbox, "broker_token": box["broker_token"]}
         )
@@ -435,8 +435,8 @@ def test_only_frames_of_the_approved_origin_are_filled(rig):
         assert other.locator(f"input[name={field}]").input_value() == ""
 
 
-def test_a_site_not_named_in_policy_is_never_filled_and_never_rings_the_phone(rig):
-    rig.page.goto(f"{rig.other_origin}/login")  # a login is stored for it, but policy does not allow filling
+def test_a_site_the_owner_turned_off_is_never_filled_and_never_rings_the_phone(rig):
+    rig.page.goto(f"{rig.other_origin}/login")  # a login is stored for it, but the owner turned it off
     tab = rig.tab()
     listed = rig.send({"type": "state", "tabId": tab})
     assert listed["enabled"] is False and "fill_in_browser" in listed["detail"]

@@ -31,10 +31,12 @@ File: ~/.agent-auth/policy.toml
     login_url = "https://pages.example/account/login"   # the broker signs in on this page, whatever address the agent gives
 
     [site."https://news.example"]
-    fill_in_browser = true       # the Chrome extension may fill this site's login, after an approval
-    agent_fill = false           # ...but only when you click, never because the agent asked (default: it may ask)
+    agent_fill = false           # the Chrome extension fills here only when you click, never because the agent asked
     agent_session = false        # ...and the agent may not have your Chrome signed in by session hand-over either
     manual_fill = false          # ...or the reverse: no fills from the extension's menu, only ones the agent asked for
+
+    [site."https://bank.example"]
+    fill_in_browser = false      # nothing of this site's in your own Chrome at all: no fill, no hand-over, no passkey
 
 By default an approver must be a separate device from the computer the agent
 runs on. `same_machine = true` relaxes that for one site (or under [default]
@@ -82,11 +84,12 @@ class SitePolicy:
     # Per-site recipe: the label of the button that starts a passkey sign-in,
     # for sites whose wording the built-in patterns do not recognise.
     passkey_button: str = ""
-    # Whether the Chrome companion extension may ask to fill this site's
-    # login into your own browser. Off unless you name the site (or set it
-    # under [default]): a secret that only the agent's browser ever needed
-    # should not start appearing in the one you browse with.
-    fill_in_browser: bool = False
+    # Whether this site's login may be used in your own browser, through the
+    # Chrome companion extension. On unless you say otherwise: each use is
+    # approved on the phone, which is the gate, and a switch per site before it
+    # only made every first try fail. `false` closes a site (or, under
+    # [default], every site that does not say `true`).
+    fill_in_browser: bool = True
     # Where fill_in_browser is on: may the agent ask for a fill, as well as
     # you clicking? On unless you say otherwise. Each one is still approved on
     # the phone, which says the agent asked. What it costs: a page the agent

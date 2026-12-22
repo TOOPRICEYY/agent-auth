@@ -182,7 +182,7 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_session = false\n')
     off = (await ask_()).json()
     assert off["status"] == "off" and "agent_session = false" in off["detail"]
-    rig.load("")
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = false\n')
     assert (await ask_()).json()["status"] == "off"
     rig.load()
     assert (await ask_(account="nobody")).json()["status"] == "refused"
