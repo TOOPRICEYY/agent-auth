@@ -108,6 +108,12 @@ def chrome(world):
     c.close()
 
 
+@pytest.fixture(autouse=True)
+def _a_fresh_prompt_budget(world):
+    """These scenarios ring the phone more often than the broker allows in ten minutes (policy/budget.py)."""
+    (w.S_HOME / "prompts.json").unlink(missing_ok=True)
+
+
 def test_native_host_installed_for_the_agents_chromium(chrome):
     hosts = list((PROFILE / "NativeMessagingHosts").glob("*.json"))
     assert hosts, chrome.install_out
