@@ -14,7 +14,9 @@ const { withDangerousMod, withEntitlementsPlist, withInfoPlist, withXcodeProject
 const NAME = "CredentialExchangeExtension";
 const SOURCE = "CredentialProviderViewController.swift";
 const ENTITLEMENT = "com.apple.developer.authentication-services.autofill-credential-provider";
-const ACTIVITY = "ASCredentialExchangeActivity";
+// iOS opens the app with the first. Apple's setup instructions for Info.plist name
+// the second, and Bitwarden's app declares that one. Listing both costs nothing.
+const ACTIVITIES = ["ASCredentialExchangeActivity", "ASCredentialExchangeActivityType"];
 const FROM = path.join(__dirname, "..", "modules", "credential-exchange", "extension");
 
 const bundleId = (config) => `${config.ios.bundleIdentifier}.credential-exchange`;
@@ -26,7 +28,7 @@ function withAppSettings(config) {
   });
   return withInfoPlist(config, (c) => {
     const types = c.modResults.NSUserActivityTypes ?? [];
-    c.modResults.NSUserActivityTypes = [...new Set([...types, ACTIVITY])];
+    c.modResults.NSUserActivityTypes = [...new Set([...types, ...ACTIVITIES])];
     return c;
   });
 }

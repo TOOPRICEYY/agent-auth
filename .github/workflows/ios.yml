@@ -49,5 +49,6 @@ jobs:
             CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO > build.log 2>&1 \
             || { grep -E "error:|\*\* BUILD" build.log | sort -u | head -60; tail -40 build.log; exit 1; }
           app=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app)
-          plutil -p "$app/Info.plist" | grep ASCredentialExchangeActivity
+          plutil -p "$app/Info.plist" | grep '"ASCredentialExchangeActivity"'
+          plutil -p "$app/Info.plist" | grep '"ASCredentialExchangeActivityType"'
           plutil -p "$app"/PlugIns/CredentialExchangeExtension.appex/Info.plist | grep -A3 SupportsCredentialExchange
