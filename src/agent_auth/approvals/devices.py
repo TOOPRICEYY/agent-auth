@@ -23,12 +23,14 @@ agent out of the file altogether is what separate-user mode is for
 
 from __future__ import annotations
 
+import functools
 import json
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from agent_auth.approvals import signing
+from agent_auth.files import locked
 
 KINDS = ("phone", "mac")
 ENDORSEMENT_KIND = "approver_endorsement"
@@ -92,6 +94,22 @@ def endorsement(device: Device, endorser_id: str, endorsed_at: int) -> dict:
 
 class RegistryCorrupt(Exception):
     """The file names more than one root. Nothing in it can be trusted."""
+
+
+def _changes(method):
+    """One change at a time, across threads and processes.
+
+    Each reads the whole file, changes a record and writes it back. The CLI
+    and the daemon both do; a rename from the phone landing during a pairing
+    would otherwise write the list back without the new device.
+    """
+
+    @functools.wraps(method)
+    def held(self, *args, **kwargs):
+        with locked(self._path):
+            return method(self, *args, **kwargs)
+
+    return held
 
 
 class DeviceRegistry:
@@ -189,6 +207,7 @@ class DeviceRegistry:
 
     # -- changes --------------------------------------------------------------
 
+    @_changes
     def add(
         self,
         device_id: str,
@@ -227,6 +246,7 @@ class DeviceRegistry:
         self._save(devices)
         return device
 
+    @_changes
     def endorse(self, device_id: str, endorser_id: str, endorsed_at: int, sig: str) -> Device:
         """Attach an existing approver's signature to a waiting device."""
         devices = self._load()
@@ -243,6 +263,7 @@ class DeviceRegistry:
         self._save(devices)
         return device
 
+    @_changes
     def rename(self, device_id: str, name: str) -> Device | None:
         """Set the display name. The paired `name` stays as signed for."""
         devices = self._load()
@@ -252,6 +273,7 @@ class DeviceRegistry:
         self._save(devices)
         return devices[device_id]
 
+    @_changes
     def remove(self, device_id: str) -> bool:
         devices = self._load()
         device = devices.get(device_id)

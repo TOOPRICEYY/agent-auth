@@ -320,6 +320,9 @@ async def test_a_second_hand_off_cannot_start_while_the_first_is_still_opening_i
     class Page:
         url = "https://example.com/login"
 
+        def on(self, *a):
+            pass
+
         async def goto(self, *a, **kw):
             await page_may_open.wait()
 

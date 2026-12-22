@@ -10,6 +10,7 @@ into zero.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -17,12 +18,10 @@ import struct
 import time
 
 from agent_auth.approvals.models import Method
-from agent_auth.auth import detect
+from agent_auth.auth import detect, settle
 from agent_auth.auth.base import AuthContext, Challenge, StepResult, StepStatus
-from agent_auth.auth.send import send
 from agent_auth.vault.base import TotpSeed
 
-ROW_MS = 2500  # how long a row of one-digit boxes gets to send itself
 _DIGESTS = {"SHA1": hashlib.sha1, "SHA256": hashlib.sha256, "SHA512": hashlib.sha512}
 
 
@@ -61,9 +60,9 @@ class TotpMethod:
 
         # A code typed in the last couple of seconds of its window can expire in
         # transit. Waiting for the next window is cheaper than a failed attempt.
-        if seconds_left(seed) < 3:
-            await ctx.page.wait_for_timeout(3000)
-            # The page had three seconds to navigate. Check again where we are
+        if (left := seconds_left(seed)) < 3:
+            await asyncio.sleep(left + 0.2)
+            # The page had a moment to navigate. Check again where we are
             # before a fresh code is computed and typed.
             ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
 
@@ -80,28 +79,24 @@ class TotpMethod:
                     "probably not this account's, or this computer's clock is wrong",
                 )
             if step == ctx.sent["totp"]:
-                await ctx.page.wait_for_timeout(int(seconds_left(seed) * 1000) + 500)
-                ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
-                if await ctx.page.locator(detect.ONE_TIME_CODE).count() == 0:
+                if await settle.gone(ctx.page, detect.ONE_TIME_CODE, seconds_left(seed) + 0.5):
                     return StepResult(StepStatus.ADVANCED, "waited for the site")  # it was only slow
+                ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
                 step = int(time.time() // seed.period)
 
         box = ctx.page.locator(detect.ONE_TIME_CODE).first
         split = await box.get_attribute("maxlength") == "1"
-        if split:  # one box per digit: type, and the page moves the cursor along
+        sent_already = False
+        if split:
+            # One box per digit: type, and the page moves the cursor along. Such rows nearly always send
+            # themselves on the last digit, and pressing the button too would send the code twice.
+            typed = settle.mark(ctx.page)
             await box.press_sequentially(totp(seed))
+            sent_already = await settle.reaction(ctx.page, detect.ONE_TIME_CODE, typed)
         else:
             await box.fill(totp(seed))
         ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
         ctx.sent["totp"] = step
-        if split:
-            # Such rows nearly always send themselves on the last digit, and pressing too would send the
-            # code twice. Only one that is still there after a while wants its button pressed.
-            try:
-                await box.wait_for(state="hidden", timeout=ROW_MS)
-            except Exception:
-                await send(ctx.page, box)
-        else:
-            await send(ctx.page, box)
-        await ctx.page.wait_for_timeout(1500)
+        if not sent_already:
+            await settle.submit(ctx.page, box, detect.ONE_TIME_CODE)
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")

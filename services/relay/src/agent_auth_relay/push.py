@@ -203,8 +203,12 @@ class NoPush:
         return None
 
 
-def from_env() -> dict[str, PushProvider]:
-    """RELAY_PUSH: one of expo, apns, ntfy or none, or several separated by commas (apns,expo)."""
+def from_env(failed: set[str] | None = None) -> dict[str, PushProvider]:
+    """RELAY_PUSH: one of expo, apns, ntfy or none, or several separated by commas (apns,expo).
+
+    The names of those that could not be switched on are added to `failed`.
+    """
+    failed = set() if failed is None else failed
     providers: dict[str, PushProvider] = {"none": NoPush()}
     for chosen in {p.strip() for p in os.environ.get("RELAY_PUSH", "expo").split(",")}:
         if chosen == "expo":
@@ -217,13 +221,16 @@ def from_env() -> dict[str, PushProvider]:
             except (OSError, ValueError) as e:
                 # Logged, not fatal: a relay that will not start rings no phone at all.
                 log.error("APNs push is off: %s. Set APNS_KEY_FILE, APNS_TEAM_ID and APNS_TOPIC.", e)
+                failed.add("apns")
                 continue
             topic = os.environ.get("APNS_TOPIC", "")
             if not topic:
                 log.error("APNs push is off: APNS_TOPIC (the app's bundle id) is not set.")
+                failed.add("apns")
                 continue
             providers["apns"] = ApnsPush(key, topic)
             providers["apns-sandbox"] = ApnsPush(key, topic, sandbox=True)
         elif chosen and chosen != "none":
             log.error("RELAY_PUSH: unknown provider %r", chosen)
+            failed.add(chosen[:32])
     return providers

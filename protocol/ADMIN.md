@@ -69,8 +69,8 @@ paired later, is an approver; it is not a second administrator.
 - **read**: may be signed by a read session's key. `session.open {read_key, ttl_s}`
   (device key, at most 15 minutes, 4 per device) delegates an ephemeral P-256
   key that the app keeps in memory; reads are signed by it and use it as
-  `reply_key`. Unpairing a device ends its sessions. Sessions live in the
-  daemon's memory and end when it restarts.
+  `reply_key`. Unpairing a device ends its sessions. Sessions survive a
+  restart of the daemon (`admin_sessions.json`: public keys only) until they run out.
 
 ## Ops
 

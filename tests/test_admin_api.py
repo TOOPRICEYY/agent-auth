@@ -93,6 +93,27 @@ def test_session_then_reads(rig):
     assert "security.lockout" in status["data"]["ops"]
 
 
+def test_a_session_outlives_a_restart_of_the_broker(rig, tmp_path):
+    broker, api, app = rig
+    app.open_session(api)
+    kept = (tmp_path / "admin_sessions.json").read_text()
+    assert app.session in kept and "PRIVATE" not in kept
+    again = admin_for(load_broker(tmp_path))
+    assert again is not api
+    assert run(again, app, app.call("devices.list", session=True))["ok"]
+
+    # Ended is ended, after the next restart too.
+    again.end_sessions(app.phone.device_id)
+    third = admin_for(load_broker(tmp_path))
+    assert run(third, app, app.call("devices.list", session=True))["error"]["code"] == "session_expired"
+
+
+@pytest.mark.parametrize("contents", ["", "[{", "{}", '[{"id": "rs_x"}]', "null"])
+def test_a_damaged_sessions_file_only_costs_a_new_session(tmp_path, phone, contents):
+    (tmp_path / "admin_sessions.json").write_text(contents)
+    assert admin_for(load_broker(tmp_path)).sessions == {}
+
+
 def test_session_cannot_write(rig):
     broker, api, app = rig
     app.open_session(api)

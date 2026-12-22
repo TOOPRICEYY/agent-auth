@@ -250,6 +250,7 @@ def _no_installed_separate_user_mode(tmp_path, monkeypatch):
     from agent_auth import separate
 
     monkeypatch.setattr(separate, "CONFIG_DIR", tmp_path / "no-system-config")
+    monkeypatch.setenv("AGENT_AUTH_SYSTEM_CONFIG", str(tmp_path / "no-system-config"))  # and in programs a test starts
 
 
 class EnclavePhone(Phone):

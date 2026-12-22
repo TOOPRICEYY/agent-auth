@@ -24,12 +24,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -37,11 +39,14 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 from pydantic import BaseModel
 
 from agent_auth import HOME, ensure_home
 from agent_auth.hardening import check_request, harden_process, needs_admin, needs_browser
 
+log = logging.getLogger("agent_auth.daemon")
 NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 META_PATH = HOME / "meta.json"
 # True unless the user attached a browser they started themselves. The name is
@@ -146,15 +151,52 @@ async def _close(name: str) -> None:
             pass
 
 
+def _forget(name: str, ctx: BrowserContext) -> None:
+    if live.get(name) is ctx:
+        live.pop(name, None)
+        headed.discard(name)
+
+
 def _ensure_chromium() -> None:
+    """Download Playwright's Chromium unless the one this version of Playwright wants is here.
+
+    Each Playwright drives one exact Chromium. The marker therefore names the
+    version it was written for: after an upgrade the old browser is still on
+    disk, and is no use.
+    """
+    from importlib.metadata import version
+
     marker = ensure_home() / ".chromium"
-    if marker.exists():
+    want = version("playwright")
+    if marker.exists() and marker.read_text().strip() == want:
         return
     subprocess.run(
         [sys.executable, "-m", "playwright", "install", "chromium"],
         check=True,
     )
-    marker.write_text("ok\n")
+    marker.write_text(want + "\n")
+
+
+_chromium_lock = asyncio.Lock()
+
+
+async def _have_chromium() -> None:
+    """`_ensure_chromium`, off the event loop: a download takes minutes, and the phone and other sessions go on meanwhile."""
+    async with _chromium_lock:
+        await asyncio.to_thread(_ensure_chromium)
+
+
+async def _start_browser(path: Path, kwargs: dict) -> BrowserContext:
+    for again in (False, True):
+        try:
+            return await pw.chromium.launch_persistent_context(str(path), **kwargs)
+        except Exception as e:
+            if again or "channel" in kwargs or "Executable doesn't exist" not in str(e):
+                raise
+            # Playwright's Chromium was fetched once and is gone: it lives in a cache, and caches get cleaned.
+            (HOME / ".chromium").unlink(missing_ok=True)
+            await _have_chromium()
+    raise AssertionError("unreachable")
 
 
 async def _launch_isolated(path: Path, *, headless: bool) -> BrowserContext:
@@ -183,14 +225,15 @@ async def _launch_isolated(path: Path, *, headless: bool) -> BrowserContext:
         kwargs: dict = {"headless": headless, "viewport": {"width": 1280, "height": 860}, "accept_downloads": False}
         if ch:
             kwargs["channel"] = ch
-        else:
-            _ensure_chromium()
         try:
-            ctx = await pw.chromium.launch_persistent_context(str(path), **kwargs)
+            if not ch:
+                await _have_chromium()
+            ctx = await _start_browser(path, kwargs)
             active_channel = ch or "chromium"
             return ctx
         except Exception as e:
-            errors.append(f"{ch or 'chromium'}: {e}")
+            errors.append(f"{ch or 'chromium'}: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+            log.warning("could not start %s: %s", ch or "chromium", e)
     raise HTTPException(500, "No browser available. " + " | ".join(errors[-3:]))
 
 
@@ -228,6 +271,9 @@ async def _ctx_for(name: str, *, headless: bool) -> BrowserContext:
     await _close(name)
     ctx = await _launch_isolated(_profile(name), headless=headless)
     live[name] = ctx
+    # A browser that crashes, or is closed by the person, must not leave a dead
+    # entry behind: every later call for this session would fail on it.
+    ctx.on("close", lambda *_: _forget(name, ctx))
     if want_headed:
         headed.add(name)
     return ctx
@@ -335,9 +381,40 @@ def _web_url(url: str) -> str:
 
 
 async def _goto(page, url: str) -> None:
-    """Navigate, then make sure where the browser ended up is still a web page."""
-    await page.goto(_web_url(url), wait_until="domcontentloaded", timeout=45000)
+    """Navigate, then make sure where the browser ended up is still a web page.
+
+    A connection that broke on the way is tried once more. A page that cannot
+    be opened is PageUnavailable, in words the agent can pass on.
+    """
+    url = _web_url(url)
+    _seen(page)
+    for last in (False, True):
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            break
+        except PlaywrightTimeout:
+            raise PageUnavailable(url, "it did not load within 45 seconds") from None
+        except PlaywrightError as e:
+            why = _NET_ERROR.search(e.message)
+            if why and why[1] in _DROPPED and not last:
+                await asyncio.sleep(1)
+                continue
+            raise PageUnavailable(url, why[1] if why else "agent-auth's browser closed or crashed") from None
     await _still_web(page)
+
+
+class PageUnavailable(HTTPException):
+    def __init__(self, url: str, why: str):
+        parts = urlsplit(url)  # without the query, which can carry a token
+        super().__init__(502, f"Could not open {parts.scheme}://{parts.netloc}{parts.path}: {why}. It can be tried again.")
+
+
+_NET_ERROR = re.compile(r"net::(ERR_[A-Z0-9_]+)")
+_DROPPED = {
+    "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_REFUSED", "ERR_EMPTY_RESPONSE", "ERR_NETWORK_CHANGED",
+    "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED", "ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT",
+    "ERR_HTTP2_PROTOCOL_ERROR", "ERR_QUIC_PROTOCOL_ERROR",
+}
 
 
 async def _still_web(page) -> None:
@@ -379,6 +456,29 @@ def _holding(name: str, what: str, *, secret: bool = False):
         _busy.pop(key, None)
 
 
+_watched: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def _seen(page):
+    """Watch a page from before its first navigation (auth/settle.py), and close it if it crashes.
+
+    A crashed page stays in its browser and refuses everything; closed, the
+    next call gets a new one.
+    """
+    from agent_auth.auth import settle
+
+    settle.watch(page)
+    if page not in _watched:
+        _watched.add(page)
+        page.on("crash", lambda p: asyncio.ensure_future(_drop(p)))
+    return page
+
+
+async def _drop(page) -> None:
+    with contextlib.suppress(Exception):
+        await page.close()
+
+
 async def _page_for(ctx: BrowserContext, *, fresh: bool = False):
     """The page a call works in.
 
@@ -387,10 +487,10 @@ async def _page_for(ctx: BrowserContext, *, fresh: bool = False):
     earlier navigation is in the document the password goes into.
     """
     if not ISOLATED:
-        return await ctx.new_page()
+        return _seen(await ctx.new_page())
     if not fresh:
-        return ctx.pages[0] if ctx.pages else await ctx.new_page()
-    page = await ctx.new_page()
+        return _seen(ctx.pages[0] if ctx.pages else await ctx.new_page())
+    page = _seen(await ctx.new_page())
     for old in list(ctx.pages):
         if old is not page:
             try:
@@ -455,6 +555,44 @@ async def _startup():
 
     asyncio.get_running_loop().run_in_executor(None, start_if_linked, ensure_home())
     _start_admin_channel()
+    global _prefetch
+    _prefetch = asyncio.create_task(_fetch_browser_ahead())
+    global _log_task
+    _log_task = asyncio.create_task(_keep_log_short())
+
+
+_prefetch: asyncio.Task | None = None
+_log_task: asyncio.Task | None = None
+
+
+async def _keep_log_short() -> None:
+    from agent_auth.files import trim_log
+
+    while True:
+        await asyncio.to_thread(trim_log, HOME / "daemon.log")
+        await asyncio.sleep(3600)
+
+
+async def _fetch_browser_ahead() -> None:
+    """Where the broker uses a Chromium of its own, download it now and not during the first login.
+
+    That is separate-user mode on most Macs (browsers.py). An agent gives a
+    login three minutes; a first download can take all of them.
+    """
+    from agent_auth import browsers, separate
+
+    installed = separate.load()
+    if not ISOLATED or installed is None or not installed.is_service_process():
+        return
+    chosen = os.environ.get("AGENT_AUTH_CHANNEL", "").strip()
+    if chosen not in ("", "chromium", "bundled"):
+        return
+    if not chosen and any(browsers.unsafe_for_service(ch) is None for ch in ("chrome", "msedge")):
+        return
+    try:
+        await _have_chromium()
+    except Exception as e:  # offline, say: the first login tries again
+        log.warning("could not download the browser ahead of time: %s", type(e).__name__)
 
 
 _admin_task: asyncio.Task | None = None
@@ -480,16 +618,22 @@ async def _follow_admin_relay() -> None:
     current, task = None, None
     try:
         while True:
-            relay = load_relay_config(ensure_home())
-            where = (
-                (relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
-            )
-            if where != current or (task is not None and task.done()):
-                if task is not None:
-                    task.cancel()
-                current, task = where, None
-                if where is not None:
-                    task = asyncio.get_running_loop().create_task(serve(admin_for(_broker()), *where))
+            try:
+                relay = load_relay_config(ensure_home())
+                where = (
+                    (relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
+                )
+                if where != current or (task is not None and task.done()):
+                    if task is not None:
+                        task.cancel()
+                    current, task = None, None
+                    if where is not None:
+                        task = asyncio.get_running_loop().create_task(serve(admin_for(_broker()), *where))
+                    current = where
+            except Exception as e:
+                # A policy or relay file with a mistake in it. Without this the
+                # phone could not reach this computer until someone restarted it.
+                log.warning("admin channel not started: %s", e)
             await asyncio.sleep(ADMIN_RELAY_CHECK_S)
     finally:
         if task is not None:
@@ -578,6 +722,8 @@ async def _start_handoff(name: str, body: SignInIn) -> dict:
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         try:
             await _goto(page, body.url)
+        except PageUnavailable as e:
+            return {"ok": False, "message": e.detail}
         except HTTPException:
             raise
         except Exception as e:  # nothing to show, so do not ring the phone
@@ -661,7 +807,12 @@ def _broker():
     if _broker_state is None:
         from agent_auth.state import load_broker
 
-        _broker_state = load_broker()
+        try:
+            _broker_state = load_broker()
+        except (ValueError, TypeError) as e:  # what policy/engine.py raises for a file it cannot use
+            raise HTTPException(
+                503, f"agent-auth cannot start signing in: one of its files has an error, most likely policy.toml: {e}"
+            ) from e
     return _broker_state
 
 
@@ -765,8 +916,10 @@ async def browse(name: str, body: BrowseIn):
         else:
             ctx = await _ctx_for(name, headless=ISOLATED)
         page = await _page_for(ctx)
+        from agent_auth.auth import settle
+
         await _goto(page, url)
-        await asyncio.sleep(4)
+        await settle.drawn(page)
         await _still_web(page)
         _touch(name, url)
         return await _read_page(name, page)

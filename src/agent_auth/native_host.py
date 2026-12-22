@@ -26,7 +26,8 @@ from typing import BinaryIO
 
 import httpx
 
-from agent_auth import BASE, HOME, browser_headers
+from agent_auth import HOME, browser_headers
+from agent_auth import HOME, browser_headers
 
 HOST_NAME = "com.agentauth.fill"
 # The extension's ID follows from the public key in its manifest.json, so it
@@ -132,7 +133,7 @@ def main(argv: list[str]) -> int:
     if caller not in allowed_origins():
         write_message(stdout, {"status": "error", "detail": "this extension is not the one agent-auth was set up for"})
         return 1
-    from agent_auth.ensure import ensure_daemon
+    from agent_auth.ensure import DaemonClient, ensure_daemon
 
     try:
         ensure_daemon()
@@ -140,7 +141,7 @@ def main(argv: list[str]) -> int:
         # ensure_daemon gives up with SystemExit, which would end this host
         # without a word and leave the extension saying only "not connected".
         pass  # the first request reports it
-    with httpx.Client(base_url=BASE, timeout=30.0, headers=browser_headers(), trust_env=False) as http:
+    with DaemonClient(browser_headers, timeout=30.0) as http:
         while True:
             try:
                 message = read_message(stdin)
