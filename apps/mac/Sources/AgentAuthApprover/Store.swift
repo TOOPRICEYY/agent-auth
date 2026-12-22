@@ -17,6 +17,9 @@ struct Pairing: Equatable, Identifiable {
     var broker: Broker { Broker(id: brokerID, publicKey: brokerPublicKey) }
     var isThisMac: Bool { brokerMachine.isEmpty || Platform.machineID.isEmpty || brokerMachine == Platform.machineID }
 
+    /// Which way this app reaches the computer's admin API.
+    var route: AdminRoute { AdminRoute.choose(brokerMachine: brokerMachine, thisMachine: Platform.machineID) }
+
     var json: JSON {
         .object([
             "relay": .string(relay), "mailbox": .string(mailbox), "device_token": .string(deviceToken),

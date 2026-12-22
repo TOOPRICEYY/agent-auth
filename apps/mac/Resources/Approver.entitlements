@@ -2,12 +2,28 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Sandboxed: the app needs the network (to reach the relay) and nothing else. -->
+    <!-- Sandboxed: the app gets what is listed here and nothing else. -->
     <key>com.apple.security.app-sandbox</key>
     <true/>
+    <!-- The relay, and agent-auth on this Mac at 127.0.0.1. -->
     <key>com.apple.security.network.client</key>
     <true/>
+    <!-- The one file picked in the open panel: a password export, which is read
+         to import it and, if you ask, overwritten and deleted after. -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    <!-- Which port agent-auth on this Mac listens on. The folder belongs to root
+         and holds no secret this app could read. Without this a separate-user
+         install on another port than 19876 could not be found. -->
+    <key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
+    <array>
+        <string>/private/etc/agent-auth/client.json</string>
+        <string>/etc/agent-auth/client.json</string>
+    </array>
     <!-- Deliberately absent: disable-library-validation, get-task-allow,
-         apple-events, files. Their absence is part of the design. -->
+         apple-events, access to any other file. Their absence is part of the
+         design. It is also why a build signed for real use cannot start
+         agent-auth itself (a program it starts is held in this same sandbox):
+         there the app shows the command to run instead. -->
 </dict>
 </plist>

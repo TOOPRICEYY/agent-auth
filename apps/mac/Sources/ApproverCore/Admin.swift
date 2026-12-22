@@ -92,6 +92,9 @@ public enum Admin {
         public let id: String
         public let expiresAt: Int64
         public let transportKey: String
+        /// nil from a computer too old to say.
+        public let isOwner: Bool?
+        public let computer: String?
         let key: P256.Signing.PrivateKey
 
         public var signer: Signer {
@@ -178,7 +181,9 @@ public enum Admin {
         guard let id = data["session"]?.stringValue, let expires = data["expires_at"]?.intValue,
             let transport = data["transport_key"]?.stringValue, (try? B64U.decode(transport))?.count == 65
         else { throw Problem.unreadable }
-        return ReadSession(id: id, expiresAt: expires, transportKey: transport, key: key)
+        return ReadSession(
+            id: id, expiresAt: expires, transportKey: transport, isOwner: data["you_are_owner"]?.boolValue,
+            computer: data["computer"]?.stringValue, key: key)
     }
 }
 
@@ -192,21 +197,32 @@ public protocol AdminTransport: Sendable {
 public struct AdminTransportFailure: Error, Equatable {
     public let status: Int
     public let detail: String
+    /// The call may have reached the computer although no answer came back, so
+    /// "it was not done" would be a guess.
+    public let mayHaveRun: Bool
+
+    public init(status: Int, detail: String, mayHaveRun: Bool = false) {
+        self.status = status
+        self.detail = detail
+        self.mayHaveRun = mayHaveRun
+    }
 }
 
 /// The broker on this Mac, at its loopback address. Used when the pairing is with this same Mac.
 public struct LocalAdminTransport: AdminTransport {
     let url: URL
-    let session: URLSession
-
-    public init(port: Int = 19876) {
-        url = URL(string: "http://127.0.0.1:\(port)/admin/call")!
+    /// One for the app's life: a URLSession made per call is never given back.
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 90  // pairing and imports do real work
         config.httpCookieStorage = nil
         config.urlCache = nil
         config.connectionProxyDictionary = [:]  // never through a proxy: this is loopback
-        session = URLSession(configuration: config)
+        return URLSession(configuration: config)
+    }()
+
+    public init(port: Int = 19876) {
+        url = URL(string: "http://127.0.0.1:\(port)/admin/call")!
     }
 
     public func send(_ envelope: JSON, callID: String) async throws -> JSON {
@@ -217,7 +233,9 @@ public struct LocalAdminTransport: AdminTransport {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await Self.session.data(for: request)
+        } catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+            throw AdminTransportFailure(status: 0, detail: "agent-auth on this Mac did not answer", mayHaveRun: true)
         } catch {
             throw AdminTransportFailure(status: 0, detail: "agent-auth is not running on this Mac")
         }
@@ -241,14 +259,6 @@ public struct RelayAdminTransport: AdminTransport {
     }
 
     public func send(_ envelope: JSON, callID: String) async throws -> JSON {
-        do {
-            return try await relay.adminCall(envelope, callID: callID, waitSeconds: waitSeconds)
-        } catch let failure as RelayClient.Failure {
-            let detail =
-                failure.status == 404
-                ? "the relay is too old for admin calls; update it"
-                : failure.status == 0 ? "no answer from the computer in time; is agent-auth running there?" : ""
-            throw AdminTransportFailure(status: failure.status, detail: detail)
-        }
+        try await relay.adminCall(envelope, callID: callID, waitSeconds: waitSeconds)
     }
 }

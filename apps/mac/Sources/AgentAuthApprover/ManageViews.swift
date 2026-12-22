@@ -1,23 +1,29 @@
-import AppKit
 import ApproverCore
-import CoreImage
 import SwiftUI
 
 /// The Manage tab: everything the command line can show and change, from this Mac.
 /// Every change asks for Touch ID, and the system prompt names the change.
 struct ManageView: View {
+    @EnvironmentObject var model: AppModel
     @EnvironmentObject var control: ControlModel
+
+    /// Lists that would claim to be empty if shown before they arrived.
+    private var waitsForData: Bool {
+        control.section != .vault && control.section != .overview && !control.loaded.contains(control.section)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 if control.pairings.count > 1 {
-                    Picker("Computer", selection: $control.pairingID) {
+                    // Shows the first until another is chosen; an empty choice would look like none.
+                    Picker("Computer", selection: Binding(get: { control.pairing?.id }, set: { control.pairingID = $0 })) {
                         ForEach(control.pairings) { pairing in
-                            Text(verbatim: pairing.isThisMac ? "This Mac" : pairing.brokerID).tag(Optional(pairing.id))
+                            Text(verbatim: model.name(of: pairing)).tag(Optional(pairing.id))
                         }
                     }
                     .labelsHidden()
+                    .disabled(control.busy)
                     .padding(.bottom, 6)
                 }
                 ForEach(ControlModel.Section.allCases) { section in
@@ -32,6 +38,7 @@ struct ManageView: View {
                             .cornerRadius(6)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(control.section == section ? .isSelected : [])
                 }
                 Spacer()
             }
@@ -47,7 +54,15 @@ struct ManageView: View {
                 }
                 .padding(.bottom, 8)
                 if control.pairing == nil {
-                    Text("Pair this Mac with a computer first, under Computers.").foregroundColor(.secondary)
+                    Text("Pair this Mac with a computer first.").foregroundColor(.secondary)
+                    Button("Pair a computer…") {
+                        model.pairingAim = .thisMac
+                        model.tab = 1
+                    }
+                    Spacer()
+                } else if waitsForData {
+                    Text(control.busy ? "Loading…" : "Not loaded. Refresh asks for \(model.strengthLabel), then shows this for 15 minutes.")
+                        .foregroundColor(.secondary)
                     Spacer()
                 } else {
                     ScrollView {
@@ -66,17 +81,22 @@ struct ManageView: View {
                 }
                 if !control.message.isEmpty {
                     Divider()
-                    Text(verbatim: control.message)
-                        .font(.callout).foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 6)
+                    HStack(alignment: .top) {
+                        Text(verbatim: control.message)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Dismiss") { control.message = "" }.controlSize(.small)
+                    }
+                    .padding(.top, 6)
                 }
             }
             .padding(12)
         }
         .onAppear {
             // Opening Manage used to show empty sections until Refresh was pressed.
-            if control.pairing != nil && control.status == nil && !control.busy { control.refresh() }
+            if control.pairing != nil && !control.loaded.contains(control.section) && !control.busy { control.refresh() }
         }
         .onChange(of: control.section) { _ in control.refresh() }
         .onChange(of: control.pairingID) { _ in control.refresh() }
@@ -143,6 +163,50 @@ struct OverviewSection: View {
         let status = control.status
         let health = control.health
         let locked = status?["lockout"]?["locked"]?.boolValue == true
+        if status == nil {
+            Text(control.busy ? "Loading…" : "Not loaded. Refresh shows the state of this computer.").foregroundColor(.secondary)
+        } else {
+            details(status, health)
+        }
+        Card(title: "Stop the agent") {
+            if locked {
+                Text("Locked until \(when(status?["lockout"]?["until"])). Every sign-in is refused, and the agent cannot browse.")
+                    .foregroundColor(.orange)
+                Button("Unlock…") { control.unlock() }.disabled(control.busy || !control.mayLoosen)
+                if !control.mayLoosen { OwnerOnly() }
+            } else {
+                Text(
+                    "Ends every standing approval and open session now, and refuses every sign-in until the time is up. "
+                        + "Only the owner can unlock it early."
+                )
+                .foregroundColor(.secondary)
+                HStack {
+                    ForEach([1, 8, 24, 168], id: \.self) { hours in
+                        Button(hours < 24 ? "\(hours) h" : hours == 24 ? "1 day" : "\(hours / 24) days") { control.lock(hours: hours) }
+                            .accessibilityLabel(hours < 24 ? "Lock for \(hours) hours" : "Lock for \(hours / 24) days")
+                    }
+                }
+                .disabled(control.busy)
+            }
+        }
+        Card(title: "This Mac's isolation (doctor)") {
+            if Platform.isSandboxed {
+                // What this build starts is confined to its own sandbox, so its findings would be about the sandbox.
+                Text("Checks what an agent running as you could reach. Run it in Terminal on this Mac:").foregroundColor(.secondary)
+                CommandRow(text: "agent-auth doctor")
+            } else {
+                Text("Runs `agent-auth doctor` on this Mac as you, which checks what an agent running as you could reach.")
+                    .foregroundColor(.secondary)
+                Button("Run doctor") { control.runDoctor() }.disabled(control.busy)
+                if !control.doctor.isEmpty {
+                    Text(verbatim: control.doctor).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func details(_ status: JSON?, _ health: JSON?) -> some View {
         Card(title: "Broker") {
             Row(label: "Version", value: shown(status?["version"]))
             Row(label: "Isolation", value: shown(status?["isolation"]), warn: status?["isolation"]?.stringValue == "same-user")
@@ -154,43 +218,34 @@ struct OverviewSection: View {
                 label: "Audit log", value: status?["audit"]?["intact"]?.boolValue == false ? "ALTERED" : "intact, \(shown(status?["audit"]?["entries"])) entries",
                 warn: status?["audit"]?["intact"]?.boolValue == false)
         }
+        if let health {
+            reach(health)
+        }
+    }
+
+    private func reach(_ health: JSON) -> some View {
         Card(title: "Reaching your approvers") {
-            Row(label: "Relay", value: shown(health?["relay"]?["url"]))
-            Row(label: "Relay answering", value: shown(health?["relay"]?["up"]), warn: health?["relay"]?["up"]?.boolValue == false)
+            Row(label: "Relay", value: shown(health["relay"]?["url"]))
+            Row(label: "Relay answering", value: shown(health["relay"]?["up"]), warn: health["relay"]?["up"]?.boolValue == false)
             Row(
-                label: "Push", value: (health?["relay"]?["push"]?.arrayValue?.isEmpty ?? true) ? "off: requests wait until the app is opened" : shown(health?["relay"]?["push"]),
-                warn: health?["relay"]?["push"]?.arrayValue?.isEmpty ?? true)
-            Row(label: "Tailscale", value: health?["tailscale"]?["found"]?.boolValue == true ? "installed" : "not found here")
-            if let funnel = health?["tailscale"]?["funnel"]?.boolValue {
+                label: "Push", value: (health["relay"]?["push"]?.arrayValue?.isEmpty ?? true) ? "off: requests wait until the app is opened" : shown(health["relay"]?["push"]),
+                warn: health["relay"]?["push"]?.arrayValue?.isEmpty ?? true)
+            Row(label: "Tailscale", value: health["tailscale"]?["found"]?.boolValue == true ? "installed" : "not found here")
+            if let funnel = health["tailscale"]?["funnel"]?.boolValue {
                 Row(label: "Funnel", value: funnel ? "ON: the relay is on the public internet" : "off", warn: funnel)
             }
-            Row(label: "Agent's browser", value: shown(health?["daemon"]?["browser"]))
-            Row(label: "Waiting for you", value: shown(health?["waiting_approvals"]))
+            Row(label: "Agent's browser", value: shown(health["daemon"]?["browser"]))
+            Row(label: "Waiting for you", value: shown(health["waiting_approvals"]))
         }
-        Card(title: "Stop the agent") {
-            if locked {
-                Text("Locked until \(when(status?["lockout"]?["until"])). Every sign-in is refused, and the agent cannot browse.")
-                    .foregroundColor(.orange)
-                Button("Unlock…") { control.unlock() }.disabled(control.busy)
-            } else {
-                Text("Ends every standing approval and open session now, and refuses every sign-in until the time is up.")
-                    .foregroundColor(.secondary)
-                HStack {
-                    ForEach([1, 8, 24, 168], id: \.self) { hours in
-                        Button(hours < 24 ? "\(hours) h" : "\(hours / 24) d") { control.lock(hours: hours) }
-                    }
-                }
-                .disabled(control.busy)
-            }
-        }
-        Card(title: "This Mac's isolation (doctor)") {
-            Text("Runs `agent-auth doctor` as you, which checks what an agent running as you could reach.")
-                .foregroundColor(.secondary)
-            Button("Run doctor") { control.runDoctor() }.disabled(control.busy)
-            if !control.doctor.isEmpty {
-                Text(verbatim: control.doctor).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-            }
-        }
+    }
+}
+
+/// Why a control is off when this Mac is not the owner.
+struct OwnerOnly: View {
+    @EnvironmentObject var control: ControlModel
+
+    var body: some View {
+        Text(verbatim: control.ownerOnly).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -225,10 +280,11 @@ struct VaultSection: View {
             SecureField("Password", text: $password)
             SecureField("Authenticator seed or otpauth:// link (optional)", text: $totp)
             HStack {
-                Button("Store with Touch ID…") {
-                    control.saveLogin(url: url, label: label, username: username, password: password, totp: totp)
-                    password = ""
-                    totp = ""
+                Button("Store with \(control.app.strengthLabel)…") {
+                    control.saveLogin(url: url, label: label, username: username, password: password, totp: totp) {
+                        password = ""
+                        totp = ""
+                    }
                 }
                 .disabled(url.isEmpty || (password.isEmpty && totp.isEmpty) || control.busy)
                 Spacer()
@@ -236,8 +292,10 @@ struct VaultSection: View {
             Text("Passkeys for the agent: run `agent-auth passkey add <url>` in Terminal, which opens the site for you.")
                 .font(.caption).foregroundColor(.secondary)
         }
-        ImportCard()
-        if control.accounts.isEmpty {
+        ImportCard(importer: control.importer)
+        if !control.loaded.contains(.vault) {
+            Text(control.busy ? "Loading the stored logins…" : "The stored logins are not loaded. Choose Refresh.").foregroundColor(.secondary)
+        } else if control.accounts.isEmpty {
             Text("The vault is empty.").foregroundColor(.secondary)
         }
         if control.accounts.count > 8 {
@@ -298,6 +356,7 @@ struct AccountRow: View {
                 }
                 .fixedSize()
                 .disabled(control.busy)
+                .accessibilityLabel("Remove from \(origin), \(label)")
             }
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 Text(verbatim: Self.describe(item)).font(.callout)
@@ -315,60 +374,78 @@ struct AccountRow: View {
 
 struct SitesSection: View {
     @EnvironmentObject var control: ControlModel
+    /// nil: the defaults.
     @State private var selected: String? = nil
-    @State private var editingDefault = true
-    @State private var newSite = ""
+    @State private var typed = ""
+    @State private var problem = ""
+
+    /// The sites with rules of their own, by origin. An older computer lists the others too.
+    private static func own(_ policy: JSON) -> [String: JSON] {
+        var out: [String: JSON] = [:]
+        for site in policy["sites"]?.arrayValue ?? [] where site["custom"]?.boolValue != false {
+            if let origin = site["origin"]?.stringValue { out[origin] = site }
+        }
+        return out
+    }
 
     var body: some View {
-        let policy = control.policy
-        let sites = policy?["sites"]?.arrayValue ?? []
+        let policy = control.policy ?? .object([:])
+        let own = Self.own(policy)
+        let defaults = policy["default"]?["effective"] ?? .object([:])
+        let wanted = typed.trimmingCharacters(in: .whitespaces).lowercased()
+        let others = control.storedSites.filter { own[$0] == nil && (wanted.isEmpty || $0.contains(wanted)) }
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Button("Defaults (every site)") { editingDefault = true; selected = nil }
-                    .buttonStyle(.link)
-                ForEach(sites.compactMap { $0["origin"]?.stringValue }, id: \.self) { origin in
-                    let site = sites.first { $0["origin"]?.stringValue == origin }
-                    Button {
-                        editingDefault = false
-                        selected = origin
-                    } label: {
-                        HStack {
-                            Text(verbatim: origin).lineLimit(1)
-                            if site?["effective"]?["blocked"]?.boolValue == true { Text("blocked").foregroundColor(.orange) }
-                            if site?["custom"]?.boolValue == true { Text("•").foregroundColor(.accentColor) }
-                        }
-                    }
-                    .buttonStyle(.link)
-                }
                 HStack {
-                    TextField("Add a site", text: $newSite).frame(width: 150)
-                    Button("Add") {
-                        editingDefault = false
-                        selected = newSite.contains("://") ? newSite : "https://" + newSite
-                        newSite = ""
+                    TextField("Find or add a site", text: $typed).onSubmit(open)
+                    Button("Open", action: open).disabled(typed.isEmpty)
+                }
+                if !problem.isEmpty { Text(verbatim: problem).font(.caption).foregroundColor(.orange) }
+                row("Defaults (every site)", nil, blocked: false)
+                if !own.isEmpty { Text("With rules of their own").font(.caption).foregroundColor(.secondary) }
+                ForEach(own.keys.sorted().filter { wanted.isEmpty || $0.contains(wanted) }, id: \.self) { origin in
+                    row(origin, origin, blocked: own[origin]?["effective"]?["blocked"]?.boolValue == true)
+                }
+                if !others.isEmpty { Text("Following the defaults (\(others.count))").font(.caption).foregroundColor(.secondary) }
+                // Lazy, and scrolling on its own: an import can leave hundreds here.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(others, id: \.self) { origin in row(origin, origin, blocked: false) }
                     }
-                    .disabled(newSite.isEmpty)
                 }
-                Text("• has its own rules").font(.caption).foregroundColor(.secondary)
+                .frame(height: min(CGFloat(others.count) * 22, 300))
             }
-            .frame(width: 220, alignment: .leading)
+            .frame(width: 240, alignment: .leading)
             Divider()
-            if let policy {
-                if editingDefault {
-                    SiteEditor(origin: nil, effective: policy["default"]?["effective"] ?? .object([:]), policy: policy)
-                        .id("default")
-                } else if let selected {
-                    let site = sites.first { $0["origin"]?.stringValue == selected }
-                    SiteEditor(
-                        origin: selected, effective: site?["effective"] ?? policy["default"]?["effective"] ?? .object([:]),
-                        policy: policy, custom: site?["custom"]?.boolValue == true
-                    )
-                    .id(selected)
-                }
-            } else {
-                Text("Loading…").foregroundColor(.secondary)
+            let site = selected.flatMap { own[$0] }
+            let effective = site?["effective"] ?? defaults
+            SiteEditor(origin: selected, effective: effective, policy: policy, custom: site != nil)
+                // A new editor when the rules themselves change, so it never shows, or saves back, what was true before.
+                .id((selected ?? "default") + ((try? effective.canonicalString()) ?? ""))
+        }
+    }
+
+    private func open() {
+        guard let origin = SiteAddress.origin(from: typed) else {
+            problem = "Enter an address such as https://github.com."
+            return
+        }
+        problem = ""
+        typed = ""
+        selected = origin
+    }
+
+    private func row(_ title: String, _ origin: String?, blocked: Bool) -> some View {
+        Button {
+            selected = origin
+        } label: {
+            HStack {
+                Text(verbatim: title).fontWeight(selected == origin ? .bold : .regular).lineLimit(1)
+                if blocked { Text("blocked").foregroundColor(.orange) }
             }
         }
+        .buttonStyle(.link)
+        .accessibilityAddTraits(selected == origin ? .isSelected : [])
     }
 }
 
@@ -386,11 +463,12 @@ struct SiteEditor: View {
     @State private var sameMachine: Bool
     @State private var browser: [String: Bool]
 
-    static let browserSettings = ["fill_in_browser", "agent_fill", "agent_session"]
+    static let browserSettings = ["fill_in_browser", "manual_fill", "agent_fill", "agent_session"]
 
     static func explain(_ key: String) -> String {
         switch key {
         case "fill_in_browser": return "The Chrome extension may fill this login, after an approval"
+        case "manual_fill": return "You may start that fill from the extension's menu"
         case "agent_fill": return "The agent may ask for that fill (not only you)"
         case "agent_session": return "The agent may ask to sign your Chrome in with a session"
         default: return key
@@ -403,7 +481,7 @@ struct SiteEditor: View {
         self.policy = policy
         self.custom = custom
         _approval = State(initialValue: effective["approval"]?.stringValue ?? "always")
-        _ttlMinutes = State(initialValue: Int((effective["max_grant_ttl_s"]?.intValue ?? 3600) / 60))
+        _ttlMinutes = State(initialValue: Self.minutes(effective))
         _methods = State(initialValue: Set((effective["methods"]?.arrayValue ?? []).compactMap(\.stringValue)))
         _approvers = State(initialValue: Set((effective["approvers"]?.arrayValue ?? []).compactMap(\.stringValue)))
         _sameMachine = State(initialValue: effective["same_machine"]?.boolValue ?? false)
@@ -412,11 +490,14 @@ struct SiteEditor: View {
         _browser = State(initialValue: flags)
     }
 
+    private static func minutes(_ effective: JSON) -> Int { Int((effective["max_grant_ttl_s"]?.intValue ?? 3600) / 60) }
+
     /// Only what was changed is written, so the rest keeps following the defaults.
     private var changes: [String: JSON] {
         var set: [String: JSON] = [:]
         if approval != effective["approval"]?.stringValue { set["approval"] = .string(approval) }
-        if Int64(ttlMinutes * 60) != effective["max_grant_ttl_s"]?.intValue { set["max_grant_ttl"] = .string("\(ttlMinutes)m") }
+        // Against the minutes first shown: a limit that is not whole minutes must not count as a change.
+        if ttlMinutes != Self.minutes(effective) { set["max_grant_ttl"] = .string("\(ttlMinutes)m") }
         if methods != Set((effective["methods"]?.arrayValue ?? []).compactMap(\.stringValue)) {
             set["methods"] = .array(methods.sorted().map(JSON.string))
         }
@@ -432,6 +513,10 @@ struct SiteEditor: View {
         let allMethods = (policy["methods"]?.arrayValue ?? []).compactMap(\.stringValue)
         let kinds = (policy["approver_kinds"]?.arrayValue ?? []).compactMap(\.stringValue)
         let blocked = effective["blocked"]?.boolValue == true
+        let refused =
+            !control.mayLoosen
+            && !OwnerRule.tightens(
+                set: changes, unset: [], methodsNow: Set((effective["methods"]?.arrayValue ?? []).compactMap(\.stringValue)))
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: origin ?? "Defaults for every site").font(.headline)
             if let origin {
@@ -439,6 +524,7 @@ struct SiteEditor: View {
                     Toggle(
                         "Never let the agent ask for this site",
                         isOn: Binding(get: { blocked }, set: { control.setBlocked(origin, $0) }))
+                        .disabled(control.busy || (blocked && !control.mayLoosen))
                     Spacer()
                 }
             }
@@ -468,11 +554,16 @@ struct SiteEditor: View {
             Text("Narrowing who may approve does not re-seal what is already stored; it stops those approvers being asked.")
                 .font(.caption).foregroundColor(.secondary)
             HStack {
-                Button("Save with Touch ID…") { control.saveSite(origin, set: changes, unset: []) }
-                    .disabled(changes.isEmpty || approvers.isEmpty || control.busy)
+                Button("Save with \(control.app.strengthLabel)…") { control.saveSite(origin, set: changes, unset: []) }
+                    .disabled(changes.isEmpty || approvers.isEmpty || control.busy || refused)
                 if let origin, custom {
-                    Button("Use the defaults…") { control.resetSite(origin) }.disabled(control.busy)
+                    Button("Use the defaults…") { control.resetSite(origin) }.disabled(control.busy || !control.mayLoosen)
                 }
+            }
+            if approvers.isEmpty { Text("Choose at least one kind of approver.").font(.caption).foregroundColor(.orange) }
+            if !control.mayLoosen {
+                if refused { Text("These changes loosen the rules, so they cannot be saved from here.").font(.caption).foregroundColor(.orange) }
+                OwnerOnly()
             }
         }
     }
@@ -481,26 +572,26 @@ struct SiteEditor: View {
 // MARK: Devices
 
 struct DevicesSection: View {
+    @EnvironmentObject var model: AppModel
     @EnvironmentObject var control: ControlModel
     @State private var renaming: String? = nil
     @State private var newName = ""
 
     var body: some View {
-        Card(title: "Pair a new approver") {
-            Text("Shows a code for the agent-auth app on a phone or another Mac to scan. A new device then needs the vault keys from one that has them.")
-                .font(.callout).foregroundColor(.secondary)
-            Button("Start pairing…") { control.startPairing() }.disabled(control.busy)
-            if let link = control.pairingLink {
-                if let image = PairingCode.image(for: link) {
-                    Image(nsImage: image).interpolation(.none).resizable().frame(width: 220, height: 220)
-                }
-                Text("Valid for 5 minutes. Show it only to the device you are pairing.").font(.caption).foregroundColor(.secondary)
-                Button("Hide code") { control.pairingLink = nil }
+        HStack {
+            Button("Add a phone or another Mac…") {
+                model.pairingAim = .anotherDevice
+                model.tab = 1
             }
+            .disabled(control.busy || !control.mayLoosen)
+            Spacer()
         }
+        if !control.mayLoosen { OwnerOnly() }
         ForEach(Array(control.devices.enumerated()), id: \.offset) { _, device in
             let id = device["device_id"]?.stringValue ?? ""
             let name = device["name"]?.stringValue ?? id
+            let isYou = device["is_you"]?.boolValue == true
+            let pending = device["pending"]?.boolValue == true
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Image(systemName: device["kind"]?.stringValue == "mac" ? "laptopcomputer" : "iphone")
@@ -510,12 +601,13 @@ struct DevicesSection: View {
                             control.rename(id, to: newName)
                             renaming = nil
                         }
-                        .disabled(newName.isEmpty)
+                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty || newName.count > 64 || control.busy)
                         Button("Cancel") { renaming = nil }
                     } else {
                         Text(verbatim: name).bold()
-                        if device["is_you"]?.boolValue == true { Text("this app").foregroundColor(.secondary) }
-                        if device["pending"]?.boolValue == true {
+                        if isYou { Text("this Mac").foregroundColor(.secondary) }
+                        if device["is_owner"]?.boolValue == true { Text("owner").foregroundColor(.secondary) }
+                        if pending {
                             Text("not confirmed yet: a phone must sign for it").foregroundColor(.orange)
                         }
                     }
@@ -525,12 +617,21 @@ struct DevicesSection: View {
                             renaming = id
                             newName = name
                         }
-                        Button("Give it the vault keys…") { control.grantKeys(id, name: name) }
+                        Button(pending ? "Confirm it and give it the vault keys…" : "Give it the vault keys…") {
+                            control.grantKeys(id, name: name)
+                        }
+                        .disabled(!control.mayLoosen || !control.canGiveKeys(to: id))
                         Divider()
-                        Button("Remove this approver…") { control.unpair(id, name: name) }
+                        Button(isYou ? "Remove this Mac as an approver…" : "Remove this approver…") { control.unpair(id, name: name) }
+                            .disabled(!isYou && !control.mayLoosen)
                     }
                     .fixedSize()
                     .disabled(control.busy)
+                    .accessibilityLabel("Actions for \(name)")
+                }
+                if pending, control.mayLoosen, !control.canGiveKeys(to: id) {
+                    Text("Confirming a device takes a phone that already approves, because it has to scan the new device's code.")
+                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Text(verbatim: shown(device["kind"]) + ", paired " + when(device["paired_at"]))
                     .font(.callout).foregroundColor(.secondary)
@@ -539,19 +640,6 @@ struct DevicesSection: View {
             .background(Color.secondary.opacity(0.06))
             .cornerRadius(6)
         }
-    }
-}
-
-enum PairingCode {
-    static func image(for link: String) -> NSImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(Data(link.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let drawn = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 4, y: 4)) else { return nil }
-        let representation = NSCIImageRep(ciImage: drawn)
-        let image = NSImage(size: representation.size)
-        image.addRepresentation(representation)
-        return image
     }
 }
 
@@ -602,10 +690,10 @@ struct ActivitySection: View {
             HStack {
                 TextField("Event starts with (e.g. approval.)", text: $control.auditEvent)
                 TextField("Site (exact origin)", text: $control.auditOrigin)
-                Button("Filter") { control.run("Could not load the log") { try await control.loadAudit(reset: true) } }
+                Button("Filter") { control.run("Could not load the log") { try await control.loadAudit(reset: true) } }.disabled(control.busy)
             }
             HStack {
-                Button("Verify the chain") { control.verifyAudit() }
+                Button("Verify the chain") { control.verifyAudit() }.disabled(control.busy)
                 if let check = control.auditCheck {
                     Text(verbatim: check).foregroundColor(check.hasPrefix("Intact") ? .green : .red)
                 }
@@ -619,7 +707,7 @@ struct ActivitySection: View {
                 }
             }
             if control.auditNext != nil {
-                Button("Older…") { control.run("Could not load the log") { try await control.loadAudit(reset: false) } }
+                Button("Older…") { control.run("Could not load the log") { try await control.loadAudit(reset: false) } }.disabled(control.busy)
             }
         }
     }

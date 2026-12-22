@@ -25,6 +25,8 @@ public enum Decide {
         case noReplyKey
         /// A passkey request can only be approved with the Enclave's answer attached.
         case missingPasskeyResult
+        /// Its time ran out, perhaps while the Touch ID prompt was up.
+        case expired
     }
 
     /// Move each vault key this Mac holds from "sealed to me" to "sealed to
@@ -56,14 +58,17 @@ public enum Decide {
         webauthn: JSON? = nil
     ) throws -> JSON {
         let approve = choice.verdict == .approve
+        if now >= request.expiresAt { throw Problem.expired }
         if approve, request.webauthn != nil, webauthn == nil { throw Problem.missingPasskeyResult }
         let ttl = approve ? max(0, min(choice.ttl, request.maxTTL)) : 0
         var otp = JSON.null
-        if approve, request.wantsOTP, !choice.otp.isEmpty {
+        // Codes are pasted with a stray space or copied as "482 913".
+        let code = choice.otp.filter { !$0.isWhitespace }
+        if approve, request.wantsOTP, !code.isEmpty {
             if request.replyKey.isEmpty { throw Problem.noReplyKey }
             // Sealed so the relay, which carries this decision, cannot read the code.
             let box = try Sealed.seal(
-                to: request.replyKey, plaintext: Data(choice.otp.utf8), info: try Sealed.otpInfo(requestID: request.id))
+                to: request.replyKey, plaintext: Data(code.utf8), info: try Sealed.otpInfo(requestID: request.id))
             otp = .object(["epk": .string(box.epk), "ct": .string(box.ct)])
         }
         let released = approve ? try releaseKeys(request, deviceID: deviceID, keys: keys) : []

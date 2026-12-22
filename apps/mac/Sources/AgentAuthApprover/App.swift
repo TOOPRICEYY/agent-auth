@@ -16,7 +16,40 @@ enum Main {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
+        app.mainMenu = MainMenu.make()
         app.run()
+    }
+}
+
+/// A menu bar app shows no menu of its own, but without one ⌘V, ⌘C, ⌘A, ⌘W and
+/// ⌘Q do nothing: macOS finds shortcuts by looking through the main menu.
+/// Pasting the pairing link is the first thing anyone does here.
+@MainActor
+enum MainMenu {
+    static func make() -> NSMenu {
+        let main = NSMenu()
+        func add(_ title: String, _ items: [(String, Selector, String)]) {
+            let menu = NSMenu(title: title)
+            for (name, action, key) in items { menu.addItem(withTitle: name, action: action, keyEquivalent: key) }
+            let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            holder.submenu = menu
+            main.addItem(holder)
+        }
+        add("agent-auth approver", [("Quit agent-auth approver", #selector(NSApplication.terminate(_:)), "q")])
+        add(
+            "Edit",
+            [
+                ("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"),
+                ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
+                ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a"),
+            ])
+        add(
+            "Window",
+            [
+                ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+                ("Close", #selector(NSWindow.performClose(_:)), "w"),
+            ])
+        return main
     }
 }
 
@@ -27,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var statusItem: NSStatusItem?
     var window: NSWindow?
     var watcher: Task<Void, Never>?
+    private var shownWaiting = -1
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -43,7 +77,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSSound.beep()
             // On whatever tab the window was left, the request is what it opens on.
             self?.model.tab = 0
-            self?.showWindow()
+            // Not while a Touch ID or password prompt is up: that must keep the keyboard.
+            self?.present(takingFocus: self?.model.prompting == 0)
+        }
+        model.onNotice = { text in
+            NSAccessibility.post(
+                element: NSApplication.shared, notification: .announcementRequested,
+                userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
         }
         model.start()
         if model.phase != .ready || model.settings.pairings.isEmpty { showWindow() }
@@ -59,12 +99,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func updateIcon() {
         let waiting = model.pending.count
+        guard waiting != shownWaiting else { return }
+        shownWaiting = waiting
         let name = waiting > 0 ? "lock.shield.fill" : "lock.shield"
-        statusItem?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: "agent-auth approver")
+        statusItem?.button?.image = NSImage(systemSymbolName: name, accessibilityDescription: waiting > 0 ? "agent-auth approver, \(waiting) waiting" : "agent-auth approver")
         statusItem?.button?.title = waiting > 0 ? " \(waiting)" : ""
     }
 
-    @objc func showWindow() {
+    @objc func showWindow() { present(takingFocus: true) }
+
+    private func present(takingFocus: Bool) {
         if window == nil {
             let created = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
@@ -75,6 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             created.center()
             created.delegate = self
             window = created
+        }
+        guard takingFocus else {
+            window?.orderFrontRegardless()
+            return
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

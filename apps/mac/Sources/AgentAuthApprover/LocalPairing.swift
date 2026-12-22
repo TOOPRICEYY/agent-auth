@@ -1,6 +1,4 @@
-import AppKit
 import ApproverCore
-import CoreImage
 import Foundation
 
 /// Starting a pairing with the agent-auth on this Mac, from the app.
@@ -21,6 +19,19 @@ enum LocalPairing {
             "/opt/homebrew/bin/agent-auth",
             "/usr/local/bin/agent-auth",
         ]
+    }
+
+    /// Whether this build can start a pairing by itself, and there is an agent-auth here to start it with.
+    static var isAvailable: Bool {
+        if Platform.isSandboxed { return false }
+        do {
+            _ = try broker()
+            return true
+        } catch Failure.notInstalled {
+            return false
+        } catch {
+            return true  // there is one, and trying it says what is wrong with it
+        }
     }
 
     static func broker() throws -> LocalBroker {
@@ -86,17 +97,5 @@ enum LocalPairing {
                 }
             }
         }
-    }
-
-    /// The link as a code a phone can scan.
-    static func code(for link: String) -> NSImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(Data(link.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let drawn = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 4, y: 4)) else { return nil }
-        let representation = NSCIImageRep(ciImage: drawn)
-        let image = NSImage(size: representation.size)
-        image.addRepresentation(representation)
-        return image
     }
 }

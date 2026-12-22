@@ -52,6 +52,15 @@ public enum LocalImport {
     /// Larger than any real export; the broker refuses above 20 MB anyway.
     public static let maxFileBytes = 20 * 1024 * 1024
 
+    /// Whether an export fits in one call through the relay, which carries at
+    /// most 256 KB. The file is sealed inside a sealed call, and each layer
+    /// adds a third, so what fits is a good deal smaller. (Calls to an
+    /// agent-auth on this same Mac do not go through the relay.)
+    public static func fitsRelay(bytes: Int, sites: Int = 0) -> Bool {
+        func sealed(_ n: Int) -> Int { (n + 28) * 4 / 3 + 200 }
+        return sealed(sealed(bytes) + sites * 50) + 1000 <= 256 * 1024
+    }
+
     /// `https://host[:port]` (or `http://localhost`), lower case, nothing else.
     public static func isOrigin(_ text: String) -> Bool {
         // Underscores too: the broker's origin_of accepts them (vault_internal.example).
