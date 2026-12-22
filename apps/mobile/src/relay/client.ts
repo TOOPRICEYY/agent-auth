@@ -33,6 +33,65 @@ export class RelayUnsure extends Error {
 // A request that is not a long poll should be quick. Without a limit, a relay
 // that is down holds the screen until the system gives up, about a minute.
 const TIMEOUT_MS = 10_000;
+// The list is asked for often and is safe to ask for twice, so a silent
+// connection is given up sooner and the question put again on another.
+const FIRST_TRY_MS = 5_000;
+// How long one answer is tried for while nothing gets through.
+const DECIDE_FOR_MS = 60_000;
+
+interface Call {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+}
+interface Reply {
+  status: number;
+  text: string;
+}
+
+async function viaFetch(call: Call, signal: AbortSignal): Promise<Reply> {
+  const response = await fetch(call.url, { method: call.method, headers: call.headers, body: call.body, signal });
+  return { status: response.status, text: await response.text() };
+}
+
+function viaXhr(call: Call, signal: AbortSignal): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const fail = () => reject(new TypeError("network"));
+    xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+    xhr.onerror = fail;
+    xhr.onabort = fail;
+    signal.addEventListener("abort", () => xhr.abort());
+    xhr.open(call.method, call.url);
+    for (const [name, value] of Object.entries(call.headers)) xhr.setRequestHeader(name, value);
+    xhr.send(call.body);
+  });
+}
+
+// Relays whose connection last fell silent under fetch. iOS keeps one
+// connection per relay open and puts every new call on it, also after the
+// network under it has changed and nothing comes back. There, fetch (Expo's)
+// and XMLHttpRequest (React Native's) hold separate URLSessions, so changing
+// from one to the other is a fresh connection.
+const useXhr = new Set<string>();
+
+/** One call and its whole reply, on whichever connection to this relay last worked. */
+async function exchange(relay: string, call: Call, limitMs: number): Promise<Reply> {
+  const xhr = useXhr.has(relay) && typeof XMLHttpRequest !== "undefined";
+  const abort = new AbortController();
+  // The reply's body is inside the limit too: a connection can stall half way through it.
+  const timer = setTimeout(() => {
+    if (xhr) useXhr.delete(relay);
+    else useXhr.add(relay);
+    abort.abort();
+  }, limitMs);
+  try {
+    return await (xhr ? viaXhr : viaFetch)(call, abort.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The phone's side of the relay API (services/relay/README.md). */
 export class RelayClient {
@@ -43,25 +102,20 @@ export class RelayClient {
   ) {}
 
   /** `waitS` is how long the relay itself may hold the request open (a long poll). */
-  private async call(method: string, path: string, body?: unknown, allow404 = false, waitS = 0): Promise<Response> {
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS + waitS * 1000);
+  private async call(method: string, path: string, body?: unknown, allow404 = false, waitS = 0, limitMs = TIMEOUT_MS): Promise<{ status: number; json: () => unknown }> {
+    const url = `${this.baseUrl.replace(/\/$/, "")}/v1/mailboxes/${this.mailbox}${path}`;
+    const headers = { Authorization: `Bearer ${this.deviceToken}`, "Content-Type": "application/json" };
+    const text = body === undefined ? undefined : JSON.stringify(body);
     const started = Date.now();
-    let response: Response;
+    let reply: Reply;
     try {
-      response = await fetch(`${this.baseUrl.replace(/\/$/, "")}/v1/mailboxes/${this.mailbox}${path}`, {
-        method,
-        headers: { Authorization: `Bearer ${this.deviceToken}`, "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: abort.signal,
-      });
+      reply = await exchange(this.baseUrl, { method, url, headers, body: text }, limitMs + waitS * 1000);
     } catch {
       throw new RelayUnreachable(this.baseUrl.replace(/^https?:\/\//, "").replace(/\/.*$/, ""), Date.now() - started > 1500);
-    } finally {
-      clearTimeout(timer);
     }
-    if (!response.ok && !(allow404 && response.status === 404)) throw new RelayRefused(response.status);
-    return response;
+    const ok = reply.status >= 200 && reply.status < 300;
+    if (!ok && !(allow404 && reply.status === 404)) throw new RelayRefused(reply.status);
+    return { status: reply.status, json: () => JSON.parse(reply.text) as unknown };
   }
 
   async sendPairing(message: PairingDevice & { proof: string }): Promise<void> {
@@ -80,8 +134,12 @@ export class RelayClient {
   }
 
   async pending(): Promise<PendingEnvelope[]> {
-    const response = await this.call("GET", "/requests");
-    return ((await response.json()) as { requests: PendingEnvelope[] }).requests;
+    const ask = (limitMs?: number) => this.call("GET", "/requests", undefined, false, 0, limitMs);
+    const response = await ask(FIRST_TRY_MS).catch((e: unknown) => {
+      if (e instanceof RelayUnreachable) return ask();
+      throw e;
+    });
+    return ((response.json()) as { requests: PendingEnvelope[] }).requests;
   }
 
   /**
@@ -93,21 +151,28 @@ export class RelayClient {
   async postAdmin(envelope: unknown, waitS: number): Promise<unknown | null> {
     const response = await this.call("POST", `/admin?wait=${waitS}`, { envelope }, false, waitS);
     if (response.status !== 200) return null;
-    return ((await response.json()) as { envelope?: unknown }).envelope ?? null;
+    return ((response.json()) as { envelope?: unknown }).envelope ?? null;
   }
 
   /** Long-poll for an admin result. Null when none came within `waitS`. */
   async adminResult(callId: string, waitS: number): Promise<unknown | null> {
     const response = await this.call("GET", `/admin/${encodeURIComponent(callId)}/result?wait=${waitS}`, undefined, false, waitS);
     if (response.status === 204) return null;
-    return ((await response.json()) as { envelope: unknown }).envelope;
+    return ((response.json()) as { envelope: unknown }).envelope;
   }
 
-  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedFillDecision | SignedSessionDecision | SignedHandoffDecision): Promise<void> {
+  /**
+   * Send one signed answer, again and again while the relay cannot be reached,
+   * for about a minute and never past `expiresAt`: a phone moving between
+   * networks can be cut off for that long. The computer takes the first copy
+   * that counts and ignores the rest.
+   */
+  async decide(requestId: string, signed: SignedDecision | SignedTransferDecision | SignedFillDecision | SignedSessionDecision | SignedHandoffDecision, expiresAt = Infinity): Promise<void> {
     let maybeSent = false;
-    // Sent again after a dropped connection: it is one signed answer, and the
-    // computer takes the first copy that counts and ignores the rest.
+    // Counted in time spent trying, not by the clock: iOS can suspend the app in between.
+    let spent = 0;
     for (let attempt = 0; ; attempt++) {
+      const started = Date.now();
       try {
         await this.call("POST", `/requests/${encodeURIComponent(requestId)}/decision`, { envelope: signed });
         return;
@@ -115,8 +180,12 @@ export class RelayClient {
         if (maybeSent && e instanceof RelayRefused && e.status < 500) throw new RelayUnsure();
         if (!(e instanceof RelayUnreachable) && !(e instanceof RelayRefused && e.status >= 500)) throw e;
         maybeSent ||= e instanceof RelayRefused || e.mayHaveArrived;
-        if (attempt === 2) throw e instanceof RelayUnreachable ? new RelayUnreachable(e.host, maybeSent) : e;
-        await new Promise((r) => setTimeout(r, 700));
+        const pause = Math.min(700 * 2 ** attempt, 3000);
+        spent += Math.min(Date.now() - started, TIMEOUT_MS) + pause;
+        if (spent >= DECIDE_FOR_MS || Date.now() + pause >= expiresAt * 1000) {
+          throw e instanceof RelayUnreachable ? new RelayUnreachable(e.host, maybeSent) : e;
+        }
+        await new Promise((r) => setTimeout(r, pause));
       }
     }
   }
@@ -129,7 +198,7 @@ export class RelayClient {
     const r = await this.call("GET", `/streams/${encodeURIComponent(streamId)}/down?after=${after}&wait=${waitS}`, undefined, true, waitS);
     if (r.status === 404) return "ended";
     if (r.status === 204) return null;
-    return (await r.json()) as { seq: number; data: string };
+    return (r.json()) as { seq: number; data: string };
   }
 
   async streamUp(streamId: string, message: { seq: number; data: string }): Promise<void> {

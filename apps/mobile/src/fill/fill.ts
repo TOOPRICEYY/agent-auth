@@ -70,7 +70,7 @@ export function checkFill(
   if (nowS >= request.expires_at) return "expired";
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
-  if (!linkMakesSense(request)) return "malformed";
+  if (!linkMakesSense(request) || !textMakesSense(request)) return "malformed";
   return null;
 }
 
@@ -87,6 +87,27 @@ function linkMakesSense(request: FillRequest): boolean {
   if (link === "code") return !request.methods.includes("password");
   return link === "ask" || link === "all";
 }
+
+/** Texting a code: only for a code alone that the agent asked for, and either still to be asked of the site or done. */
+function textMakesSense(request: FillRequest): boolean {
+  const { can_text, text_offer, texted } = request;
+  if (can_text === undefined && text_offer === undefined && texted === undefined) return true;
+  if (!askedByAgent(request) || request.methods.length !== 1 || request.methods[0] !== "otp") return false;
+  if (texted !== undefined) return texted === true && can_text === undefined && text_offer === undefined;
+  if (can_text !== true) return false;
+  if (text_offer === undefined) return true;
+  const { button, says } = text_offer ?? {};
+  return typeof button === "string" && button.trim() !== "" && button.length <= 80 && typeof says === "string" && says.length <= 500;
+}
+
+/** Whether `next` carries on after `asked` was answered with "text me instead". */
+export const continuesTexting = (asked: FillRequest, next: FillRequest): boolean =>
+  next.id !== asked.id &&
+  next.broker_id === asked.broker_id &&
+  next.origin === asked.origin &&
+  next.account === asked.account &&
+  next.created_at >= asked.created_at &&
+  (next.texted === true || (next.text_offer !== undefined && asked.text_offer === undefined));
 
 /** How far an approval may link the two addresses. A password in the request needs the wider link. */
 export function linkChoices(request: FillRequest): LinkScope[] {
@@ -121,6 +142,25 @@ export function macInput(decision: Omit<FillDecision, "browser_mac"> | FillDecis
   return canonicalBytes({ purpose: "agent-auth/fill-mac/v1", decision: body });
 }
 
+/** "Text me instead": nothing is shared, so it is a deny that says what to do next. */
+export function buildTextInstead(request: FillRequest, deviceId: string, nowS: number): FillDecision {
+  if (!request.can_text) throw new Error("This site did not offer to text a code.");
+  return {
+    v: 1,
+    kind: "browser_fill",
+    request_id: request.id,
+    request_hash: sha256B64u(canonicalBytes(request)),
+    verdict: "deny",
+    device_id: deviceId,
+    decided_at: nowS,
+    keys: [],
+    otp: null,
+    asked_by: "agent",
+    instead: "text",
+    browser_mac: "",
+  };
+}
+
 export function buildFillDecision(
   request: FillRequest,
   deviceId: string,
@@ -136,6 +176,7 @@ export function buildFillDecision(
   link?: LinkScope,
 ): FillDecision {
   const approve = verdict === "approve";
+  if (approve && request.text_offer) throw new Error("There is nothing to fill in yet.");
   const keys: ReleasedKey[] = [];
   let sealedOtp = null;
   if (approve) {

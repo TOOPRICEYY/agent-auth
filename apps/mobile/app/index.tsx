@@ -18,6 +18,8 @@ import { useTheme } from "@/ui/theme";
 // While this screen is open the list keeps itself current, so a request shows
 // up without a push and without pulling down.
 const POLL_MS = 15_000;
+// Sooner while a computer cannot be reached: the network may be back any moment.
+const REACH_AGAIN_MS = 5_000;
 
 /** What a request card says, by kind. */
 function describe(found: Found): { title: string; detail: string; urgent: boolean } {
@@ -27,7 +29,9 @@ function describe(found: Found): { title: string; detail: string; urgent: boolea
     case "fill":
       return {
         title: found.signed.request.origin,
-        detail: `Fill in Chrome as ${found.signed.request.account}${found.signed.request.login_origin ? `, saved for ${found.signed.request.login_origin}` : ""} · Chrome shows ${found.signed.request.browser.code}`,
+        detail: found.signed.request.text_offer
+          ? `The site offers to text ${found.signed.request.account} a code · Chrome shows ${found.signed.request.browser.code}`
+          : `Fill in Chrome as ${found.signed.request.account}${found.signed.request.login_origin ? `, saved for ${found.signed.request.login_origin}` : ""} · Chrome shows ${found.signed.request.browser.code}`,
         urgent: false,
       };
     case "session":
@@ -65,9 +69,12 @@ export default function InboxScreen() {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   // Only the newest refresh may write: a slow older one must not overwrite it.
   const latest = useRef(0);
+  const asking = useRef(false);
+  const cutOff = (inbox?.unreachable ?? 0) > 0;
 
   const refresh = useCallback(async (byHand = false) => {
     const mine = ++latest.current;
+    asking.current = true;
     if (byHand) setPulling(true);
     try {
       const current = await loadPairings();
@@ -96,6 +103,7 @@ export default function InboxScreen() {
     } catch {
       // Storage could not be read; the next refresh tries again.
     } finally {
+      if (mine === latest.current) asking.current = false;
       if (byHand) setPulling(false);
     }
   }, []);
@@ -105,19 +113,25 @@ export default function InboxScreen() {
   useFocusEffect(
     useCallback(() => {
       void refresh();
-      const poll = setInterval(() => {
-        if (AppState.currentState === "active") void refresh();
-      }, POLL_MS);
       const app = AppState.addEventListener("change", (s) => {
         if (s === "active") void refresh();
       });
       const push = Notifications.addNotificationReceivedListener(() => void refresh());
       return () => {
-        clearInterval(poll);
         app.remove();
         push.remove();
       };
     }, [refresh]),
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      const poll = setInterval(() => {
+        // Not over one still waiting for its answer: that would throw its answer away.
+        if (AppState.currentState === "active" && !asking.current) void refresh();
+      }, cutOff ? REACH_AGAIN_MS : POLL_MS);
+      return () => clearInterval(poll);
+    }, [refresh, cutOff]),
   );
 
   // An answer that arrived after its screen was left: its card goes now, not at the next poll.

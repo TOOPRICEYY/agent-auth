@@ -170,7 +170,7 @@ export function SendingLabel({ id }: { id: string }) {
   const answer = useOutbox().find((a) => a.id === id && a.state === "sending");
   return answer ? (
     <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
-      Sending to {answer.computer}. Not {answer.verdict === "approve" ? "approved" : "denied"} yet, keep this open.
+      Sending to {answer.computer}. Not {{ approve: "approved", deny: "denied", text: "asked for" }[answer.verdict]} yet, keep this open.
     </Text>
   ) : null;
 }
