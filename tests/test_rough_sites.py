@@ -27,7 +27,7 @@ from test_approvals import FakeChannel
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(chromium_path() is None, reason="no Chromium available")]
 
 ORIGIN = "https://shop.example"
-USER, PASSWORD = "gabriel", "correct horse battery staple"
+USER, PASSWORD = "someone", "correct horse battery staple"
 HOME = "<h1>Welcome back</h1><p>Your orders</p>"
 FIELDS = '<input name="username" autocomplete="username"><input name="password" type="password">'
 PLAIN = f'<h1>Sign in</h1><form method="post" action="/account">{FIELDS}<button>Sign in</button></form>'

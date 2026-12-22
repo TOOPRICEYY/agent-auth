@@ -5,6 +5,7 @@ Skipped when no Chromium is available (set AGENT_AUTH_TEST_CHROMIUM).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -103,6 +104,22 @@ async def test_already_signed_in_asks_for_nothing(site, page, devices, audit, ph
     await page.goto(site.origin + "/home")
     outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
     assert outcome.status == "signed_in" and channel.delivered == []
+
+
+async def test_eight_sessions_signing_in_at_once(site, page, devices, audit, phone):
+    """Several agents on one computer, each at its own page of the same busy browser."""
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    account = vault.accounts()[0]
+
+    async def one(n: int):
+        context = await page.context.browser.new_context()
+        own = await context.new_page()
+        await own.goto(site.origin + "/login")
+        return await orchestrator.login(session=f"s{n}", page=own, account=account, agent=AGENT, reason="test")
+
+    outcomes = await asyncio.gather(*(one(n) for n in range(8)))
+    assert [o.status for o in outcomes] == ["signed_in"] * 8, outcomes
+    assert len(channel.delivered) == 8
 
 
 # -- passkeys -----------------------------------------------------------------

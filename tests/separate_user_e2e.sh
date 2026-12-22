@@ -88,6 +88,9 @@ if scripts/install-separate-user.sh --user "$AGENT" --no-relay --python "$OWNED/
 fi
 grep -q "Refusing" /tmp/aa-install.log || fail "the installer failed for another reason: $(tail -1 /tmp/aa-install.log)"
 [ ! -e "$RAN" ] || fail "the installer ran a Python the agent can modify, in order to reject it"
+# An install that fails leaves the one that was there, whole.
+grep -q "back in place" /tmp/aa-install.log && [ ! -e /opt/agent-auth.previous ] || fail "a failed install did not put the old version back"
+as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after a failed install"
 
 # The installer is root. Nothing the agent could have planted may run as root
 # during it: not a tool found through the caller's PATH, and not the package's
@@ -111,8 +114,14 @@ PATH="$OWNED/bin:$PATH" "$SRC/scripts/install-separate-user.sh" --user "$AGENT" 
 [ "$(cat /tmp/aa-build-uid)" = "$(id -u agentauth)" ] || fail "package build code ran as uid $(cat /tmp/aa-build-uid), not as the service account"
 as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after installing through the service account"
 rm -rf "$OWNED" "$SRC" /tmp/aa-build-uid
+# A broker that is running is stopped: it would go on with the old code for days.
+START="/opt/agent-auth/venv/bin/python -I -c 'from agent_auth.ensure import ensure_daemon; ensure_daemon()'"
+as_agent "$START"
+OLD="$(pgrep -u agentauth -f 'agent-auth serve' | head -1)"
 scripts/install-separate-user.sh --user "$AGENT" --no-relay >/dev/null
 as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after reinstall"
+[ ! -e "/proc/$OLD" ] || fail "the old broker still runs after an upgrade"
+as_agent "$START" || fail "the broker does not start after an upgrade"
 
 # --migrate carries the whole pairing across: the broker's identity (two files)
 # and the relay it reaches the phone through. Missing any one, the phone you
