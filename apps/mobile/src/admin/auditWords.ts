@@ -24,6 +24,7 @@ const WORDS: Record<string, string> = {
   "admin.vault.set_default": "Changed which login a site uses",
   "admin.requests.switch_account": "Asked again for another account",
   "account.default_changed": "A site's default login was changed",
+  "account.default_kept": "Kept the default login the agent chose",
   "request.account_switched": "A request was changed to another account",
   "approval.switched": "Asked again for another account",
   "approval.timeout": "Nobody answered",
