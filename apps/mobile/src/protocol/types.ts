@@ -270,6 +270,12 @@ export interface FillRequest {
   code_origins?: string[];
   /** The next step of a sign-in this phone just approved. */
   follows?: boolean;
+  /** The site can text a code instead. A deny with `instead: "text"` asks for that. */
+  can_text?: boolean;
+  /** The site's own button for that, and what it says beside it. Written by the web page: show it as such. Nothing to type yet. */
+  text_offer?: { button: string; says: string };
+  /** The site has been told to text the code this request asks for. */
+  texted?: boolean;
 }
 
 /** What a linked address may get from a login: only its codes, or the password too. */
@@ -298,6 +304,8 @@ export interface FillDecision {
   asked_by?: "agent";
   /** With a deny of an agent's request: the agent may not ask on this site again. */
   never_for_agent?: boolean;
+  /** With a deny of a request that has `can_text`: have the site text a code. */
+  instead?: "text";
   /** With an approval: this phone's signed word that its screen named the address the login is saved for. */
   login_origin?: string;
   /** With an approval of a "ask" link: how far to link the two addresses. */

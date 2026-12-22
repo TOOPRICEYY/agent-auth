@@ -4,5 +4,6 @@ import { BrowserRequestScreen } from "@/approvals/BrowserRequestScreen";
 
 export default function Screen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  return <BrowserRequestScreen mode="fill" id={id} />;
+  // A follow-up request replaces this one in place, and must start with an empty screen.
+  return <BrowserRequestScreen key={id} mode="fill" id={id} />;
 }

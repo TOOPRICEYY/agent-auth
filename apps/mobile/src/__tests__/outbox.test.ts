@@ -62,15 +62,16 @@ describe("sending an answer to the relay", () => {
     vi.unstubAllGlobals();
   });
   const replies = (...list: (number | "hang" | "down")[]) =>
+    // Once the list runs out the network stays down.
     vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
-      const next = list.shift();
+      const next = list.shift() ?? "down";
       if (next === "down") return Promise.reject(new TypeError("network"));
       if (next === "hang") return new Promise((_, no) => init.signal!.addEventListener("abort", () => no(new Error("aborted"))));
       return Promise.resolve(new Response("{}", { status: next }));
     });
   const run = async () => {
     const result = relay.decide("r1", answer).then(() => "sent", (e: unknown) => e);
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(80_000);
     return result;
   };
 
@@ -82,17 +83,56 @@ describe("sending an answer to the relay", () => {
   it("knows nothing arrived when the relay was never reached", async () => {
     replies("down", 404);
     expect(await run()).toMatchObject({ status: 404 });
-    replies("down", "down", "down");
+    replies();
     expect(await run()).toMatchObject({ mayHaveArrived: false });
   });
 
   it("remembers an early silence when the last try failed at once", async () => {
-    replies("hang", "down", "down");
+    replies("hang");
     expect(await run()).toMatchObject({ mayHaveArrived: true });
   });
 
   it("succeeds once the relay takes it", async () => {
     replies("down", 202);
     expect(await run()).toBe("sent");
+  });
+
+  it("outlasts half a minute without a network, but not the request", async () => {
+    replies(...Array<"down">(10).fill("down"), 202);
+    expect(await run()).toBe("sent");
+    replies("down", "down", "down", "down", "down", 202);
+    const soon = Math.floor(Date.now() / 1000) + 4;
+    const late = relay.decide("r1", answer, soon).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(await late).toBeInstanceOf(RelayUnreachable);
+  });
+
+  it("leaves a silent connection for a fresh one", async () => {
+    const used: string[] = [];
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      used.push("fetch");
+      return new Promise((_, no) => init.signal!.addEventListener("abort", () => no(new Error("aborted"))));
+    });
+    vi.stubGlobal(
+      "XMLHttpRequest",
+      class {
+        status = 200;
+        responseText = '{"requests":[]}';
+        onload = () => {};
+        open() {}
+        abort() {}
+        setRequestHeader() {}
+        send() {
+          used.push("xhr");
+          this.onload();
+        }
+      },
+    );
+    const other = new RelayClient("https://other.example", "mbx", "token");
+    const first = other.pending();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await first).toEqual([]);
+    expect(await other.pending()).toEqual([]);
+    expect(used).toEqual(["fetch", "xhr", "xhr"]);
   });
 });

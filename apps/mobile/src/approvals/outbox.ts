@@ -15,7 +15,8 @@ export interface Answer {
   /** What was answered, as the person knows it: a site, or a device's name. */
   subject: string;
   computer: string;
-  verdict: Verdict;
+  /** "text": have the site text a code. */
+  verdict: Verdict | "text";
   expiresAt: number;
   /** "unsent": the relay did not take it. "unsure": it may have, and its word never came back. */
   state: "sending" | "unsent" | "unsure";
@@ -86,16 +87,16 @@ export async function deliver(
 
 /** One sentence for an answer that did not make it. */
 export function outcomeText(answer: Answer, nowS: number): string {
-  const what = answer.verdict === "approve" ? "approval" : "denial";
+  const what = { approve: "approval of", deny: "denial of", text: "request for a text from" }[answer.verdict];
   const open = answer.expiresAt > nowS;
   if (answer.state === "unsure") {
     return (
-      `Your ${what} of ${answer.subject} may not have reached ${answer.computer}: the connection dropped before it was confirmed.` +
+      `Your ${what} ${answer.subject} may not have reached ${answer.computer}: the connection dropped before it was confirmed.` +
       (open ? " Open it to send it again." : " Check there whether it went through.")
     );
   }
   return (
-    `Your ${what} of ${answer.subject} did not reach ${answer.computer}.` +
+    `Your ${what} ${answer.subject} did not reach ${answer.computer}.` +
     (open ? " Open it to try again." : answer.verdict === "approve" ? " Nothing was approved from this phone." : " The request has since run out.")
   );
 }
