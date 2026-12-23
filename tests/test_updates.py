@@ -252,6 +252,14 @@ def test_a_power_cut_half_way(computer, phone, switched):
     assert s["phase"] == "idle" and s["installed"]["commit"] == (B if switched else A) and s["last"]["ok"] is switched
 
 
+def test_a_start_with_nothing_to_do_keeps_the_last_answer(computer):
+    u = computer()
+    u.handle({"kind": "nonsense"})
+    said = status(computer.state)["error"]
+    computer().recover()
+    assert said and status(computer.state)["error"] == said
+
+
 def test_a_new_updater_has_to_be_agreed_to(computer, phone):
     u = computer({"scripts/updater.py": b"new updater"})
     u.handle({"kind": "check"})

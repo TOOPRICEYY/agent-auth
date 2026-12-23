@@ -692,7 +692,9 @@ class Updater:
             if self.m.current() == p["after"]["name"]:
                 self.m.restart()  # it may still be the old one that is running
             self._settle()
-        self.save()
+        # Started with nothing to do, it repeats what the last run told the phone.
+        said = read_json(self.dir / "outbox/status.json", {})
+        self.save("idle", said.get("error", "") if said.get("phase") == "idle" else "")
 
     def handle(self, request: dict) -> None:
         kind = request.get("kind")

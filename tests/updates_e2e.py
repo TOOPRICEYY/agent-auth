@@ -9,6 +9,7 @@ account. Stand-ins: a phone (a key and the admin calls it signs), and GitHub
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -157,10 +158,15 @@ class Computer:
 
 
 def updater() -> None:
-    """What systemd does when the inbox is not empty. This machine may have no systemd."""
+    """What systemd does when the inbox is not empty. This machine may have no systemd.
+
+    Where it has, the real service may have taken the request already, and this run then
+    leaves at once. So wait until whoever has the lock is done."""
     r = sh(sys.executable, "-I", PREFIX / "updater/updater.py", "run", check=False, cwd="/", env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
     (WORK / "updater.log").open("a").write(r.stdout + r.stderr)
     assert r.returncode == 0, r.stderr
+    with (STATE / "lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
 
 
 def slip_in(request: dict) -> dict:

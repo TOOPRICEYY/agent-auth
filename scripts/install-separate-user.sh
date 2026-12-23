@@ -873,6 +873,8 @@ PLIST
       cat > "$UPDATER_UNIT.service" <<UNIT
 [Unit]
 Description=agent-auth updater (acts only on an update approved on a phone)
+# Several requests in a few seconds must not make systemd give up on it for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
