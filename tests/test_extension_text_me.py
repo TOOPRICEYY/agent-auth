@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("agent_auth_relay.app")
 
 from fakesite import PASSWORD, USERNAME  # noqa: E402
-from realsites import CONSENT, TEXTED, RealSite  # noqa: E402
+from realsites import CONSENT, STOP, TEXTED, RealSite  # noqa: E402
 from test_extension_e2e import _SKIP, Rig, until  # noqa: E402
 
 from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
@@ -94,6 +94,36 @@ def test_a_page_that_first_asks_how_to_send_a_code_is_put_to_the_owner_with_its_
     assert answer["status"] == "filled", answer
     rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
     assert rig.codes.texts == ["sms"]
+
+
+@pytest.mark.parametrize("asked", ["login", "phone_code"])
+def test_plain_buttons_under_a_question_about_the_code_are_put_to_the_owner(rig, asked):
+    """MyChart. Whether the page comes after the password or the agent asks for the code by itself."""
+    if asked == "login":
+        rig.site.code_page = "/text/mychart"
+        rig.page.goto(f"{rig.site.origin}/far")
+        answer = rig.agent_asks(account="no-seed", fill="login")
+        second = rig.phone_answers_code(rig.phone_answers(), answer, text_instead=True)
+    else:
+        rig.page.goto(f"{rig.codes.origin}/text/mychart")
+        answer = rig.agent_asks(origin=rig.codes.origin, account="no-seed", fill="phone_code")
+        second = rig.phone_answers(text_instead=True)
+    offer = second.request.text_offer
+    assert offer.button == "Text to my phone" and STOP in offer.says and "email" not in offer.says, offer
+    third = rig.phone_answers_code(second, answer, otp=TEXTED)
+    assert third.request.texted
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
+    assert len(rig.codes.texts) == 1
+
+
+@pytest.mark.parametrize("page", ["/text/sale", "/text/receipt"])
+def test_texts_that_are_not_about_signing_in_are_left_alone(rig, page):
+    rig.page.goto(f"{rig.codes.origin}{page}")
+    answer = rig.agent_asks(origin=rig.codes.origin, account="no-seed", fill="phone_code")
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "nothing_filled" and rig.pending_ids() == [], answer
 
 
 @pytest.mark.parametrize("page, why", [("/text/two", "more than one phone number"), ("/text/none", "no such option was found")])

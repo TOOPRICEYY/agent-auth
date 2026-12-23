@@ -390,19 +390,21 @@ class AgentFills:
 
         Also when the owner answered a question for a code with "text me instead": with `offer`, to show them what
         the site says about that; without, when it has been told to. A page that begins by asking how to send a code
-        comes with `offer` at once.
+        comes with `offer` at once, also when all the agent asked for was the code that such a page sends.
         Each once: whatever the page asks for after this, the agent has to ask for again.
         """
         wish = self._wish
         if (
             wish is None
             or wish.id != wish_id
-            or not wish.claimed
             or wish.outcome.done()
             or self._clock() >= wish.expires_at
             or wish.kind != "fill"
             or (offer is not None and wish.offer is not None)
-            or not (wish.to_text or (not wish.follows and "password" in wish.methods))
+            or not (
+                (wish.claimed and (wish.to_text or (not wish.follows and "password" in wish.methods)))
+                or (not wish.claimed and wish.collected and offer is not None and wish.methods == ["otp"])
+            )
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.follows, wish.claimed = wish.follows or "password" in wish.methods, False

@@ -264,10 +264,17 @@ export function onPage(origin, step, what = {}, how = {}) {
     .filter(can)
     .map((el) => ({ el, text: words(el) }))
     .filter(({ text }) => text && text.length <= 160 && !NEVER.test(text));
+  /** Does something on the page put the question itself: how do you want the code? Then a plain "Text to my phone" answers it. */
+  const asksHow = () => everything.some((el) => {
+    if (!el.matches("h1, h2, h3, h4, h5, h6, legend, label, p, span, div, [role=heading]")) return false;
+    const text = tidy(el.textContent);
+    return text.length <= 140 && /\b(code|identity|it.?s (really )?you)\b/i.test(text) &&
+      /\b(how|where|which)\b.*\b(receive|get|send|sent|deliver\w*|verify|confirm)\b|\b(choose|select|pick)\b.*\b(ways?|methods?|options?|how|where)\b/i.test(text) && shown(el);
+  });
   /** Is this the page that asks how to send a code, with a text among the ways? Strict, since a signed-in page may offer texts of its own. */
   const offersText = () =>
     /verif|security code|one.?time|two.?(step|factor)|2.?step|(confirm|prove|make sure) it.?s (really )?you|authenticat/i.test(document.body?.innerText ?? "") &&
-    choicesHere().some(({ el, text }) => TEXT.test(text) && (isRadio(el) || MASKED.test(`${text} ${beside(el)}`) || /\b(code|verif\w*)\b/i.test(text)));
+    choicesHere().some(({ el, text }) => TEXT.test(text) && (isRadio(el) || MASKED.test(`${text} ${beside(el)}`) || /\b(code|verif\w*)\b/i.test(text) || asksHow()));
 
   if (step === "text") {
     // At most one press per call. `what.pressed`: what was pressed before. `what.agreed`: the owner has seen what

@@ -625,7 +625,8 @@ async function agentFill(wish) {
   const wantsPassword = wish.methods.includes("password");
   // Look before ringing the phone. A page may still be drawing itself, so "nothing here" has to last.
   const usable = (documents) =>
-    wantsPassword ? documents.some((d) => (d.password ? d.canSend : d.name)) : documents.some((d) => d.code);
+    wantsPassword ? documents.some((d) => (d.password ? d.canSend : d.name)) : documents.some((d) => d.code || (sentOut && d.texts));
+  const sentOut = wish.methods.length === 1 && wish.methods[0] === "otp";
   if (!(await watch(tabId, site.origin, DRAW_MS, usable))) {
     if (!(await stillOn(tabId, site.origin))) return done("wrong_tab", NO_TAB);
     const seen = await look(tabId, site.origin);
@@ -642,6 +643,16 @@ async function agentFill(wish) {
     return done("nothing_filled", wantsPassword ? "There is no sign-in field on that page. The phone was not asked." : "That page does not ask for a code. The phone was not asked.");
   }
 
+  if (sentOut && !(await look(tabId, site.origin)).some((d) => d.code)) {
+    // The page first asks how to send the code. The owner is shown what it says about a text before one is sent.
+    const way = { pressed: [], sent: false, agreed: false };
+    const offer = (await haveItTexted(tabId, site.origin, way))?.offer;
+    const step = offer && (await callHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, offer }).catch(() => null));
+    if (step?.status !== "ok") {
+      return done("text_me", `The page asks how to send the code, and that could not be answered automatically${STUCK_SAID[way.stuck] && !offer ? ` (${STUCK_SAID[way.stuck]})` : ""}. The phone was not asked. Ask the user which way they want, choose that on the page, then ask again with fill=phone_code.`);
+    }
+    return askAndFill({ ...wish, methods: step.methods, way }, tab, site, done);
+  }
   await askAndFill(wish, tab, site, done);
 }
 
