@@ -46,7 +46,7 @@ HOME = VAR / "agent-auth/.agent-auth"
 UNIT = Path("/Library/LaunchDaemons/com.agentauth.updater.plist" if MAC else "/etc/systemd/system/agent-auth-updater.path")
 SERVICES = MAC or Path("/run/systemd/system").exists()  # the system starts the updater itself; a container has nothing that does
 WORK = Path("/tmp/aa-updates")
-PORT = 19876
+PORT, RELAY_PORT = 19876, 8787
 
 
 def sh(*args, check=True, **k):
@@ -257,12 +257,22 @@ def up() -> bool:
     return False
 
 
+def relay() -> str:
+    """The relay that answers, by process, or "" where there is none to run. A phone reaches the computer through it alone."""
+    if not SERVICES:
+        return ""
+    assert httpx.get(f"http://127.0.0.1:{RELAY_PORT}/healthz", trust_env=False, timeout=5).json()["ok"] is True
+    return sh("pgrep", "-U", "_agentauthrelay" if MAC else "agentauthrelay", "-f", "agent-auth-relay").stdout.strip()
+
+
 def running() -> str:
     return os.readlink(PREFIX / "venv").split("/")[1]
 
 
 def install(gh: GitHub, *args, check=True):
-    return sh(gh.src / "scripts/install-separate-user.sh", "--user", AGENT, "--no-relay", *args, check=check, env={**os.environ})
+    # With a relay wherever something can run it. No phone comes through it here, so its address need not exist.
+    relay = ["--relay-url", "https://relay.invalid"] if SERVICES else ["--no-relay"]
+    return sh(gh.src / "scripts/install-separate-user.sh", "--user", AGENT, *relay, *args, check=check, env={**os.environ})
 
 
 def said(what: str) -> None:
@@ -378,12 +388,14 @@ def main() -> None:
     # And now for real.
     before = json.loads((PREFIX / "chrome-extension/manifest.json").read_text())["version_name"]
     approved = pc.approval(s)
+    old_relay = relay()
     t = time.time()
     assert pc.approve(approved)["ok"]
     updater()
     assert up()
     s = pc.status()
     assert running() == second[:12] and s["installed"]["commit"] == second and s["last"]["ok"] and s["previous"]["commit"] == first, s
+    assert not SERVICES or relay() != old_relay  # up again, as a new process
     assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid)
     assert open_to_others(PREFIX) == [] and left_behind() == []
     tried = Path("/tmp/aa-updates-tried").read_text().split("\n")[:-1] if MAC or shutil.which("crontab") else []
@@ -420,9 +432,28 @@ def main() -> None:
     s = pc.status()
     assert running() == second[:12] and s["installed"]["commit"] == second and s["last"]["to"] == dies and not s["last"]["ok"], s
     said("a version that dies when it runs is replaced by the one before it")
+    gh.write("src/agent_auth/cli.py", main_cli)
+    if SERVICES:
+        # The broker is well and only the relay is not. Left like that, no phone could reach this computer to mend it.
+        app = "services/relay/src/agent_auth_relay/app.py"
+        good_app = (gh.src / app).read_text()
+        for what, bad in (
+            ("dies when it runs", good_app.replace("def main() -> None:\n", "def main() -> None:\n    raise SystemExit(3)\n", 1)),
+            ("runs but fails", good_app.replace("async def healthz():\n", "async def healthz():\n        raise RuntimeError('broken')\n", 1)),
+        ):
+            assert bad != good_app
+            gh.write(app, bad)
+            no_relay = gh.commit(f"A relay that {what}")
+            s = pc.check()
+            pc.approve(pc.approval(s))
+            updater()
+            assert up() and relay()
+            s = pc.status()
+            assert running() == second[:12] and s["last"]["to"] == no_relay and not s["last"]["ok"], s
+            said(f"a version whose relay {what} is replaced by the one before it, relay included")
+        gh.write(app, good_app)
 
     # An older version, put in place of the newest by whoever holds the repository.
-    gh.write("src/agent_auth/cli.py", main_cli)
     gh.git("checkout", "-q", "-f", "-B", "main", first)
     gh.commit("An old one, with something added")
     s = pc.check()
@@ -482,7 +513,7 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException:
-        for log in (Path("/var/log/agent-auth-updater.log"), HOME / "daemon.log", STATE / "outbox/status.json"):
+        for log in (Path("/var/log/agent-auth-updater.log"), HOME / "daemon.log", VAR / "agent-auth-relay/relay.log", STATE / "outbox/status.json"):
             if log.exists():
                 print(f"--- {log}\n{log.read_text()[-4000:]}", file=sys.stderr)
         raise
