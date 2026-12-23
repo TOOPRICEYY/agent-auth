@@ -23,7 +23,7 @@ const HEADING: Record<string, string> = {
   ways: "The page asks how to go on",
   code: "The page asks for a code",
   question: "The page asks a question",
-  wait: "The page waits for you in another app",
+  wait: "The page waits for you to do something elsewhere",
 };
 
 interface AskProps {
@@ -78,11 +78,12 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
       {waits ? (
         <>
           <Text style={plain}>
-            Open the site&apos;s own app, on this phone or wherever you have it
-            {number ? ", choose or type this number, and approve there." : ", and approve there."}
+            {number
+              ? "Open the site's own app, on this phone or wherever you have it, choose or type this number, and approve there."
+              : "Do what the page says below, such as approving in the site's own app, or opening a link it sent you."}
           </Text>
           <Text style={[plain, rs.bold]}>
-            Do that only if you expected this and that app asks about the same site and sign-in. If not, deny here and there.
+            Do that only if you expected this and it is about the same site and sign-in. If not, deny here and there.
           </Text>
         </>
       ) : bare ? (
@@ -94,7 +95,7 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
       {bare ? (
         <Text style={plain}>What you do there is what signs Chrome in. The button below only tells Chrome to go on, and sends nothing of yours.</Text>
       ) : waits ? (
-        <Text style={plain}>Once you have approved there, the page should go on by itself and this request closes.</Text>
+        <Text style={plain}>Once that is done, the page should go on by itself and this request closes.</Text>
       ) : null}
       {says || (show && !number) ? (
         <>

@@ -418,7 +418,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       ) : null}
       {fill?.again === true && !offer ? (
         <Text style={[rs.body, rs.left, { color: theme.text }]}>
-          The page asks for a code once more. The last one was not taken, or the site wants another.
+          {ask && ask.kind !== "code"
+            ? "The page asks once more. Your last answer was not taken, or something on the page changed."
+            : "The page asks for a code once more. The last one was not taken, or the site wants another."}
         </Text>
       ) : null}
       {fill?.texted ? (
