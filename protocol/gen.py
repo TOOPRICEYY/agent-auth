@@ -188,6 +188,7 @@ def main() -> None:
             WrappedKey(item="itm_test", device_id="dev_other", epk=wrapped.epk, ct="AAAA"),
         ],
         asked_by="agent",
+        asked_on="page",
         reason="Signing in to read your invoices.",
         tab_title="Sign in – Example",
     ).model_dump(mode="json")

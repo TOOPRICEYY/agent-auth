@@ -96,6 +96,7 @@ def build_request(
     keys: list[WrappedKey],
     now: int | None = None,
     asked_by: str = "agent",
+    asked_on: str = "",
     reason: str = "",
     tab_title: str = "",
     answer_within_s: int = ANSWER_WITHIN_S,
@@ -116,6 +117,7 @@ def build_request(
         sender_key=signing.public_key_b64u(sender),
         keys=keys,
         asked_by=asked_by,
+        asked_on=asked_on,
         reason=reason[:200],
         tab_title=tab_title[:120],
     )
@@ -283,6 +285,7 @@ class Handovers:
         keys: list[WrappedKey],
         timeout_s: float | None = None,
         asked_by: str = "agent",
+        asked_on: str = "",
         reason: str = "",
         tab_title: str = "",
     ) -> tuple[Pending, SessionDecision, Grant]:
@@ -306,14 +309,14 @@ class Handovers:
         self._busy = True
         pending = build_request(
             broker_id=self._broker_id, key=self._key, origin=origin, account=account, methods=methods,
-            browser=browser, keys=keys, now=now, asked_by=asked_by, reason=reason, tab_title=tab_title,
+            browser=browser, keys=keys, now=now, asked_by=asked_by, asked_on=asked_on, reason=reason, tab_title=tab_title,
             answer_within_s=self._answer_within_s(),
         )
         request = self._asking = pending.signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "handover.requested", request_id=request.id, origin=origin, account=account,
-            methods=[m.value for m in methods], asked_by=asked_by,
+            methods=[m.value for m in methods], asked_by=asked_by, **({"asked_on": asked_on} if asked_on else {}),
         )
         try:
             try:

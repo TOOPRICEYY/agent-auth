@@ -141,8 +141,11 @@ is level 2, or level 0.
 ### Other local users and local web pages
 
 - Other OS users cannot read `~/.agent-auth` (mode `0700`, files `0600`).
-- The daemon listens on `127.0.0.1` only. Every request needs the bearer token
-  from `daemon.token`, which only you can read.
+- The daemon listens on `127.0.0.1` only. Every request needs a bearer
+  token from a file only you can read, with two exceptions: the control
+  centre's calls, which a paired device signs, and the blank page at
+  `/agent-auth/sign-in`, which is the same few words for everyone and does
+  nothing by itself.
 - Requests whose `Host` header is not `127.0.0.1` or `localhost` are refused.
   This stops DNS rebinding, where a web page re-points its own domain at
   127.0.0.1 so your browser will talk to local services for it.
@@ -421,8 +424,29 @@ the extension changes:
   the password itself. At level 1 it adds nothing: a shell as you can start
   another Chrome on the same profile. See
   [CHROME_EXTENSION.md](CHROME_EXTENSION.md#a-chrome-of-the-agents-own-with-a-guard).
+- **The sign-in page: an agent with only a browser can ask too.** agent-auth
+  serves a page on 127.0.0.1 whose buttons the extension draws
+  ([how it works](CHROME_EXTENSION.md#asking-from-a-page-for-an-agent-with-only-a-browser)).
+  A press asks for a session hand-over or a passkey, never a fill, for a site
+  that is open in a tab of that Chrome and allowed in the extension. What this
+  adds, and what holds it:
+  - *Anything that can click in that Chrome can make the phone ring.* That
+    includes an agent you gave no MCP tools. The approval is still the gate,
+    and the page's own limit (3 in ten minutes, 12 in an hour, ten quiet minutes
+    for a site after a Deny) keeps it from spending the limit the others share.
+  - *A hostile page can talk the agent into pressing.* It can only be for a
+    site already open, and the phone names that site. What is left is you
+    approving a sign-in you did not need: the agent then has a session there.
+    Compare the site with what you asked the agent to do.
+  - *A web page cannot press for itself.* The page refuses to be framed, runs no
+    script, keeps no link to a window that opened it, and takes nothing from
+    its address. The buttons live in the extension's own script world and the
+    call needs the extension's token. Another program on this computer
+    answering at the same path on another port is told nothing.
+  - *The phone cannot say who pressed.* It says where the request came from.
+    A stolen extension token could make the same request (see the known gaps).
 - **For a web page: nothing new to ask with.** Pages cannot message the
-  extension. A secret is filled only into frames of the origin Chrome itself
+  extension or press the buttons on agent-auth's page. A secret is filled only into frames of the origin Chrome itself
   reports for the tab, which is the origin the phone showed and the stored
   item is bound to. What a page can do is read a field once it is filled on
   that page, as with any password manager.

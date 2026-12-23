@@ -538,11 +538,15 @@ def test_the_extension_id_follows_from_the_key_in_its_manifest():
     manifest = json.loads((native_host.extension_dir() / "manifest.json").read_text())
     digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
     assert "".join(chr(ord("a") + int(c, 16)) for c in digest) == native_host.EXTENSION_ID
-    # As little reach as possible: no content scripts, nothing a page can talk to, and no site access
-    # until the person grants it on the options page (which is what lets the agent ask at all).
+    # As little reach as possible: nothing a page can talk to, one content script, on agent-auth's own page only, and no
+    # site access until the person grants it on the options page (which is what lets the agent ask at all).
     assert sorted(manifest["permissions"]) == ["activeTab", "alarms", "nativeMessaging", "scripting"]
     assert sorted(manifest["optional_host_permissions"]) == ["http://127.0.0.1/*", "http://localhost/*", "https://*/*"]
-    for absent in ("host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"):
+    from agent_auth.approvals import ask_page
+
+    [script] = manifest["content_scripts"]
+    assert script["matches"] == [f"http://127.0.0.1{ask_page.PATH}"] and "all_frames" not in script and "world" not in script
+    for absent in ("host_permissions", "externally_connectable", "web_accessible_resources"):
         assert absent not in manifest
 
 

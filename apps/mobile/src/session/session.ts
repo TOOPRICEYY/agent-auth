@@ -50,6 +50,23 @@ export function sessionWith(request: SessionRequest): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : (parts[0] ?? "");
 }
 
+/**
+ * For the screen: how the request came about. From agent-auth's page nobody can
+ * know who pressed the button, so it says that and not "the agent asked".
+ */
+export function sessionAskedBy(request: SessionRequest): { title: string; body: string } {
+  const after = "It will be able to do there whatever you could.";
+  return request.asked_on === "page"
+    ? {
+        title: "Asked from the agent-auth page in this Chrome.",
+        body: `An agent using that Chrome, or someone sitting at it, pressed the button. Approve only if you want it signed in to this site, as this account, now. ${after.replace("It", "An agent there")}`,
+      }
+    : {
+        title: "Requested by the agent, not by you.",
+        body: `Nobody clicked in Chrome. Approve only if you want the agent signed in to this site, as this account, now. ${after}`,
+      };
+}
+
 /** What `browser_mac` covers: the whole decision except the MAC itself. */
 export function sessionMacInput(decision: Omit<SessionDecision, "browser_mac"> | SessionDecision): Uint8Array {
   const { browser_mac: _, ...body } = decision as SessionDecision;

@@ -92,6 +92,47 @@ agent ask" grant on the options page (which now includes Chrome's cookie
 permission for those sites), and is turned off per site with
 `agent_session = false`. The phone's "never for this site" covers it too.
 
+## Asking from a page, for an agent with only a browser
+
+`sign_in_my_browser` is an MCP tool, so it takes an agent that can call MCP
+tools. Claude's own Chrome extension, used by itself, has none: it can open
+pages, read them and click. It cannot click agent-auth's toolbar menu either,
+because Chrome keeps extensions out of each other's pages. For such an agent
+there is a page:
+
+    http://127.0.0.1:19876/agent-auth/sign-in
+
+(another port if you set `AGENT_AUTH_PORT`). It works in a Chrome that has the
+extension, on the computer agent-auth runs on. Tell the agent, for example:
+"When a site asks you to sign in, leave it open, open
+http://127.0.0.1:19876/agent-auth/sign-in in another tab, and press the button
+for that site." What happens then:
+
+1. The page lists the sites that are open in this Chrome's tabs, that you
+   allowed under **Let the agent ask**, and that have a login that works
+   without typing a password into the page. It never lists what else is
+   stored.
+2. The agent may write a reason, and presses **Sign in to ... as ...** or
+   **Use the passkey for ...**.
+3. The page shows four digits. Your phone shows the same ones, with the site,
+   the account and "Asked from the agent-auth page in this Chrome". It does not say who
+   pressed, because agent-auth cannot know: an agent and a person at that
+   Chrome look the same.
+4. On Approve, the site's tab is signed in by the hand-over described above, or
+   by the passkey, and the page says how it ended. Closing the page takes the
+   request off your phone.
+
+Passwords and codes cannot be put into a page this way, only sessions and
+passkeys. So a site where the hand-over does not work
+(eBay is one) and that has no stored passkey still needs `fill_in_my_browser` or
+[the guard](#a-chrome-of-the-agents-own-with-a-guard).
+
+The page has a limit of its own, on top of the one all requests share: 3
+requests in ten minutes and 12 in an hour. After a Deny, that site cannot be
+asked for from the page for ten minutes. `agent_session = false` and
+`agent_fill = false` turn off the two kinds of button for a site. A Chrome that
+belongs to the guard has no such page.
+
 ## Letting the agent ask for a fill
 
 An agent that drives your Chrome (through a browsing extension of its own, for
@@ -331,9 +372,13 @@ The points that carry the security:
   off per site with `agent_fill = false`). The phone still decides, and
   nothing in Chrome can approve.
 - **The extension asks for little.** No access to any site until you click
-  its button (`activeTab`), no standing content scripts (one is registered for
-  a single page load when a passkey page needs it), no network access of its
-  own, and no page can send it a message.
+  its button (`activeTab`), no script on any site's pages (one is registered for
+  a single page load when a passkey page needs it), and no network access of its
+  own. One script stands ready, on agent-auth's own page at
+  `127.0.0.1/agent-auth/sign-in` and nowhere else, to draw the buttons there.
+  Chrome matches that address on every port, so the extension first checks the
+  full address with the native host and tells any other page nothing. No page
+  can send the extension a message.
 
 What is kept, and for how long: nothing once filled. If part of an approved
 login had no field yet (the password on a username-first sign-in, or the
@@ -460,6 +505,7 @@ What it does not cover:
 | Its protocol checks | `lib.js` there; tests in `tests/extension/` run under Node |
 | Native messaging host | `agent-auth native-host`, `src/agent_auth/native_host.py` |
 | Broker side | `src/agent_auth/approvals/fill.py`, `/browser/accounts` and `/browser/fill` in the daemon |
+| The page to ask from | `src/agent_auth/approvals/ask_page.py`, `ask.js` in the extension, `/browser/page/*` in the daemon |
 | Phone side | `apps/mobile/src/fill/fill.ts`, `apps/mobile/app/fill/[id].tsx` |
 | Wire format | `protocol/schemas/SignedFill*.schema.json`, vectors in `protocol/testvectors/` |
 
@@ -472,7 +518,9 @@ connect, and a launcher at `~/.agent-auth/chrome-native-host`.
 `tests/test_extension_e2e.py` and `tests/test_extension_real_pages.py` (pages
 shaped like real sites: single-page apps, sign-ins over several steps, web
 components, frames, codes split over boxes, passkeys on load) drive a real browser with the extension, the
-native host, the daemon, a relay and a stand-in phone. It needs Chromium or
+native host, the daemon, a relay and a stand-in phone.
+`tests/test_extension_ask_page.py` does the same for the page to ask from, and
+has a hostile page try to press its buttons. They need Chromium or
 Chrome for Testing: Google's own build of Chrome (137 and later) ignores the
 `--load-extension` switch, so the test skips there and says why. In Google
 Chrome the extension is tested by hand: **Load unpacked**, as above.

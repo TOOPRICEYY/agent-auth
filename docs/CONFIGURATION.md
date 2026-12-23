@@ -163,6 +163,7 @@ That keeps out other OS users. It does not keep out programs running as you.
 | `browser.token` | Bearer token for the calls the Chrome extension makes (collecting an approved fill or session). The agent's token does not open them | Yes |
 | `links.json` | Addresses you linked on your phone, where a login of another address may be used too | Integrity matters: adding a row widens where a login may go |
 | `prompts.json` | When the approvers were last asked, for the limit on how often the phone can ring | No |
+| `page-prompts.json` | The same for requests from the sign-in page, which has a lower limit of its own | No |
 | `profiles/<name>/` | Each session's browser profile, cookies included | Yes: signed-in sessions |
 | `meta.json` | Session names, last URL, timestamps | Low |
 | `audit.jsonl` | Hash-chained event log, no secrets | Reveals activity |

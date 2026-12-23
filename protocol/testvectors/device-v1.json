@@ -117,7 +117,7 @@
       "v": 1,
       "kind": "browser_session",
       "request_id": "sess_test_0001",
-      "request_hash": "x4MHNWGlJu9YeCZZTpWzVygMXTgyzJg38WU6DuQltUA",
+      "request_hash": "yjIkQJS9vgVhaTU5chNSncdtNl1u-bxNNYzR3nBX9Kk",
       "verdict": "approve",
       "device_id": "dev_test",
       "decided_at": 1800000010,
@@ -129,8 +129,8 @@
         }
       ],
       "never_for_agent": false,
-      "browser_mac": "d500dJJgZaShj-0OeKxysSY9eUflwd4I7mmFElGVJdc"
+      "browser_mac": "yR9HA0yYToKsFh27C3tLQxDP59s63n4doU6eVKuCxsY"
     },
-    "sig": "5i-Bxrbs_pYR2yBdJsJFLAwCx_fwRT6K6GiBOuyo1P8zqWb06x8M725OrIZWkjSkqUkSOjJLAf8o1NzaeLx8CQ"
+    "sig": "ZOmLbHLNYNoa7EVOZNEm4oAaxnjc5zQw1ymnz9Ow75oOt8of5iS3A8GpSgwkSrIeNp_s83jJbbZf8XPrdsBZ_Q"
   }
 }

@@ -9,6 +9,9 @@
   "optional_permissions": ["cookies"],
   "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
   "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    { "matches": ["http://127.0.0.1/agent-auth/sign-in"], "js": ["ask.js"], "css": ["ask.css"], "run_at": "document_end" }
+  ],
   "action": { "default_title": "agent-auth", "default_popup": "popup.html" },
   "options_ui": { "page": "options.html", "open_in_tab": true },
   "content_security_policy": {

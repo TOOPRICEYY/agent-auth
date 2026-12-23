@@ -66,7 +66,8 @@ edits policy. Those are CLI commands a person runs.
 **Broker daemon** (`daemon.py` and the packages beside it). The trusted core.
 Owns the browser, the vault file, policy, the approval state machine and the
 audit log. Local only: bound to `127.0.0.1`, every call needs a bearer token
-from a file only you can read (`~/.agent-auth/daemon.token`), and requests
+from a file only you can read (`~/.agent-auth/daemon.token`; a device-signed control
+centre call and the blank sign-in page are the exceptions), and requests
 whose `Host` header is not localhost are refused. The last one stops DNS
 rebinding, where a web page re-points its own domain at 127.0.0.1 so your
 browser lets it talk to local services.

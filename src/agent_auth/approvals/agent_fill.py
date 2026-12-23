@@ -78,6 +78,7 @@ class Wish:
     texted: bool = False  # it has: this question is for the texted code
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
+    asked_on: str = ""  # "page": asked with a button on agent-auth's own page (ask_page.py), not through a tool
     taken_by: str = ""  # the name of the Chrome that took it
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
@@ -250,7 +251,7 @@ class AgentFills:
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
         room_s: float = WISH_ROOM_S, button: str = "", browser: str | None = None, guard: str = "",
-        login_origin: str = "", sent_out: bool = False,
+        login_origin: str = "", sent_out: bool = False, asked_on: str = "",
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now, ttl_s = self._clock(), self._answer_within_s() + room_s
@@ -264,11 +265,13 @@ class AgentFills:
             raise AgentFillRefused("another fill is already waiting; one at a time")
         wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80], login_origin=login_origin, sent_out=sent_out)
         wish.guard = guard
+        wish.asked_on = asked_on
         wish.browser = self._guarded.get(guard, ("", 0))[0] if guard else self._for(browser)
         wish.named = bool(browser)
         self._wish = wish
         self._arrived.set()
-        self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind, browser=wish.browser)
+        self._audit.append("agent_fill.asked", wish=wish.id, origin=origin, account=account, methods=methods, kind=kind, browser=wish.browser,
+                           **({"asked_on": asked_on} if asked_on else {}))
         try:
             try:
                 # Nobody collecting it soon means no extension is connected;

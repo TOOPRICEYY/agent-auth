@@ -36,7 +36,7 @@ import type {
   SignedSessionRequest,
   SignedTransferRequest,
 } from "../protocol/types";
-import { buildSessionDecision, checkSession, sessionMacInput, sessionWith } from "../session/session";
+import { buildSessionDecision, checkSession, sessionAskedBy, sessionMacInput, sessionWith } from "../session/session";
 import {
   TransferMismatch,
   buildTransferDecision,
@@ -535,6 +535,11 @@ describe("a session hand-over", () => {
       expect(checkSession({ ...session, request: { ...session.request, ...change } }, brokerKey, LIVE)).toBe("bad_signature");
     }
     expect(sessionWith(session.request)).toBe("your password and an authenticator code");
+    // Where it was asked is in the signed request, and the screen claims no more than that.
+    expect(session.request.asked_on).toBe("page");
+    expect(sessionAskedBy(session.request).title).toBe("Asked from the agent-auth page in this Chrome.");
+    // A broker from before the field, or one of the agent's own tools: as it always was.
+    expect(sessionAskedBy({ ...session.request, asked_on: undefined }).title).toBe("Requested by the agent, not by you.");
   });
 
   it("releases the item key to the broker, and nothing secret to Chrome", () => {
