@@ -122,7 +122,22 @@ def mac_input(decision: FillDecision | dict) -> bytes:
 
 def plain(text: str) -> str:
     """Words from the page or the agent, as the phone may show them: one line, nothing invisible, nothing that turns the text around."""
-    return " ".join("".join(" " if c.isspace() else c for c in text if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs")).split())
+    out: list[str] = []
+    marks = 0
+    for c in text:
+        kind = unicodedata.category(c)
+        if c.isspace():
+            c = " "
+        elif kind in ("Cc", "Cf", "Co", "Cs", "Cn") or _UNSEEN.match(c):
+            continue
+        marks = marks + 1 if kind in ("Mn", "Me") else 0
+        if marks <= 2:  # an accent or two, not a line drawn through the word
+            out.append(c)
+    return " ".join("".join(out).split())
+
+
+# Drawn as nothing though not a control character: fillers, variation selectors, the blank Braille cell.
+_UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u0335-\u0338\U000e0000-\U000e0fff]")
 
 
 def build_request(
