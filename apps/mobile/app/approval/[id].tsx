@@ -24,6 +24,7 @@ import {
   GoneView,
   Loading,
   NoKeysCard,
+  ReasonCard,
   SendingLabel,
   CodeCard,
   SentView,
@@ -183,13 +184,6 @@ function ApprovalScreen({ id }: { id: string }) {
         </Text>
       </Card>
 
-      {request.reason ? (
-        <Card>
-          <Text style={[rs.label, { color: theme.muted }]}>The agent says (unverified)</Text>
-          <Text style={[rs.body, rs.left, { color: theme.text }]}>“{request.reason}”</Text>
-        </Card>
-      ) : null}
-
       {request.webauthn ? (
         <Card>
           <Text style={[rs.label, { color: theme.muted }]}>Passkey held on this phone</Text>
@@ -210,6 +204,8 @@ function ApprovalScreen({ id }: { id: string }) {
           ) : null}
         </Card>
       ) : null}
+
+      <ReasonCard reason={request.reason} />
 
       {keyless ? <NoKeysCard /> : null}
 
