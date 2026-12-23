@@ -66,7 +66,7 @@ def test_a_press_the_phone_and_the_tab_is_signed_in(rig):
     rig.ask.locator(".code").wait_for()
     shown = rig.ask.inner_text(".code")
     request = rig.phone_answers_session().request
-    assert (request.asked_on, request.reason, request.account, request.origin) == ("page", "Reading your invoices.", "work", rig.site.origin)
+    assert (request.asked_on, request.reason, request.account, request.origin) == ("page", "[page /account] Reading your invoices.", "work", rig.site.origin)
     assert request.browser.code == shown
     until(lambda: ": signed in." in status(rig), 60, "the page to say so")
     rig.page.wait_for_url("**/home")

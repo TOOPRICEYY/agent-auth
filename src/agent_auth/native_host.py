@@ -103,6 +103,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
         elif kind == "fill":
             body = {k: message.get(k) for k in ("url", "account", "methods", "browser")}
             body["guard"] = guard_id()
+            body["page"] = str(message.get("page") or "")[:2048]
             if message.get("agent_request") is not None:
                 body["agent_request"] = str(message["agent_request"])
                 body["tab_title"] = str(message.get("tab_title") or "")[:120]
@@ -121,6 +122,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "agent_request": str(message.get("agent_request", "")),
                 "challenge": str(message.get("challenge", ""))[:2048],
                 "rp_id": str(message.get("rp_id", ""))[:253],
+                "page": str(message.get("page") or "")[:2048],
                 "allow": [str(a)[:1400] for a in (message.get("allow") or [])][:20],
                 "tab_title": str(message.get("tab_title") or "")[:120],
             }

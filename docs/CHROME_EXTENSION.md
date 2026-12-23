@@ -160,11 +160,13 @@ What happens when it asks:
 1. The agent names a site, what to fill (`login` for the whole sign-in,
    `password`, `code` for an authenticator code, or `phone_code` for one you
    type on the phone) and a reason. With several accounts stored it also names
-   the account, unless one is the site's default. It does not name a tab, a frame or an address to open.
+   the account, unless one is the site's default. It does not name a tab or a frame, and nothing is opened for it.
 2. The extension picks **a tab on the site named**, by Chrome's own record of
-   each tab's address: the tab in front if it is on that site, otherwise the
-   one used most recently. It need not be in front, so the agent can work in a
-   background tab. If no tab is open on the site, it stops: your phone is not
+   each tab's address: a tab on the very page the agent named, otherwise the
+   one with the sign-in form. If several different pages of the site have one,
+   it takes none and the agent must name one, because any website can open a
+   page of another site in a new tab. The phone shows the page's path. The tab
+   need not be in front, so the agent can work in a background tab. If no tab is open on the site, it stops: your phone is not
    asked and the agent is told "wrong tab". The same if the page has no
    sign-in field after five seconds, is for signing up, or has a password
    field with neither a form nor a sign-in button. After you approve, the tab

@@ -136,11 +136,11 @@ async def test_a_guarded_chrome_has_no_such_page(rig):
 async def test_the_phone_is_told_where_it_came_from(rig):
     await rig.ask_and_collect()
     [signed] = rig.sessions.delivered
-    assert (signed.request.asked_on, signed.request.asked_by, signed.request.reason) == ("page", "agent", "R")
+    assert (signed.request.asked_on, signed.request.asked_by, signed.request.reason) == ("page", "agent", "[page /signin] R")
     rig.vault.save_passkey(ORIGIN, "work", make_passkey()[0])
     await rig.ask_and_collect(how="passkey")
     [signed] = rig.logins.delivered
-    assert signed.request.reason.startswith("Asked from the agent-auth page")
+    assert signed.request.reason.startswith("[page /signin] Asked from the agent-auth page")
 
 
 async def test_the_agents_own_tool_cannot_claim_to_be_the_page(rig):

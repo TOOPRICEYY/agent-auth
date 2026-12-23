@@ -207,7 +207,7 @@ async def test_the_whole_path_and_the_agent_learns_only_how_it_ended(rig):
     assert answer["status"] == "approved"
     # What the phone was shown: the agent asked, in the agent's words, on the page Chrome named.
     request = rig.channel.delivered[-1].request
-    assert (request.asked_by, request.reason, request.tab_title) == ("agent", REASON, "Sign in – Example")
+    assert (request.asked_by, request.reason, request.tab_title) == ("agent", f"[page /login] {REASON}", "Sign in – Example")
     # The extension can check the phone's MAC over exactly what the daemon passed on.
     assert answer["decision"]["asked_by"] == "agent"
     done = await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": "filled", "detail": "Filled the password and submitted the form."})
@@ -222,7 +222,7 @@ async def test_the_reason_on_the_phone_is_the_agents_not_whatever_the_extension_
     wish = await rig.collect()
     await rig.fill_for(wish, reason="You asked for this.", asked_by="person")  # unknown fields are simply not read
     request = rig.channel.delivered[-1].request
-    assert (request.asked_by, request.reason) == ("agent", REASON)
+    assert (request.asked_by, request.reason) == ("agent", f"[page /login] {REASON}")
     asking.cancel()
 
 

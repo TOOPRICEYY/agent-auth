@@ -102,10 +102,10 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
     it ended, nothing else. The user may take ten minutes to answer: if the
     answer is waiting, call this again at once with the same arguments.
 
-    `url` is the sign-in page's address. You do not choose a tab: a tab on
-    that site is used (the one in front if it is, else the one used last); it
-    need not be in front. If no tab is open on the site, the answer is
-    wrong_tab: open it first.
+    `url` is the full address of the sign-in page. A tab on that page is used,
+    else the tab of that site with the sign-in form; it need not be in
+    front. wrong_tab: no tab is open on the site (open it first), or several
+    pages with a form are (give the full address of the one you opened).
     `account` is needed only when several are stored for the site and none is
     its default. The user may pick another on their phone; the answer says so.
     `browser` is the name of the Chrome you are driving, needed only when
@@ -139,8 +139,8 @@ async def fill_in_my_browser(
     you but how it ended.
 
     `url` is the page's address; only its site (scheme, host, port) is used.
-    You do not choose a tab: a tab on that site is filled (the one in front
-    if it is, else the one used last); it need not be in front.
+    A tab on the very page `url` names is filled, else the tab of that site with
+    the sign-in form; it need not be in front.
     `fill` is "login" (the whole sign-in: username and password, sent on at
     once, step by step where the name is asked for first, and the
     authenticator code if one is stored), "password" (the same without the

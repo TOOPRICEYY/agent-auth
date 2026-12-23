@@ -538,7 +538,7 @@ def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
     answer = rig.agent_asks()
     seen = rig.phone_answers(before=lambda: until(lambda: rig.badge(tab), what="the digits on the toolbar button"))
     # The phone was told who asked, in whose words, about which page; and the digits are the ones Chrome shows.
-    assert (seen.request.asked_by, seen.request.reason) == ("agent", "Reading your invoices.")
+    assert (seen.request.asked_by, seen.request.reason) == ("agent", "[page /login] Reading your invoices.")
     assert (seen.request.origin, seen.request.account, seen.request.methods) == (rig.site.origin, "work", ["password"])
     assert seen.request.tab_title == "Sign in" or seen.request.tab_title  # whatever the page calls itself, as Chrome reports it
     # The page then asks for a code. The phone is asked for it at once, as an approval of its own.
