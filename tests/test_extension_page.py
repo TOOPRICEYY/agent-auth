@@ -292,3 +292,14 @@ def test_only_a_button_that_just_shows_other_ways_is_pressed_unasked(browser, na
     page = _page(browser, f"<h1>Enter the code from your app</h1><input name=code autocomplete=one-time-code><button>{name}</button>")
     did = _run(page, "text", {"opening": True, "agreed": None, "sent": False, "pressed": [], "idle": 0})["did"]
     assert did == (name if pressed else None)
+
+
+@pytest.mark.parametrize("step", ["look", "text"])
+def test_a_page_whose_body_has_not_come_yet_is_looked_at_without_an_error(browser, step):
+    """The extension looks as soon as there is a document; one shop's body took nine seconds."""
+    page = _page(browser, "<h1>Enter the code from your app</h1><input name=code autocomplete=one-time-code><button>Verify</button>")
+    page.evaluate("window.late = document.body; document.body.remove()")
+    way = {"opening": True, "agreed": None, "sent": False, "pressed": [], "idle": 0}
+    assert _run(page, step, way)["code"] is False
+    page.evaluate("document.documentElement.append(late)")
+    assert _run(page, step, way)["code"] is True

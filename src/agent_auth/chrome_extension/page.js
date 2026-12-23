@@ -380,7 +380,8 @@ export function onPage(origin, step, what = {}, how = {}) {
     if (el instanceof HTMLElement && inside(el)) parts.unshift(written(el, "::before")), parts.push(written(el, "::after"));
     return tidy(parts.join(""));
   };
-  const blocks = (root) => [root, ...(root instanceof HTMLElement && inside(root) ? below(inside(root)) : []), ...below(root)]
+  // Without a root there are none: the body of a page may still be on its way.
+  const blocks = (root) => (!root ? [] : [root, ...(root instanceof HTMLElement && inside(root) ? below(inside(root)) : []), ...below(root)])
     .filter((e) => e instanceof HTMLElement && !e.matches("script, style, select, textarea, noscript") && !inline(e) && shown(e))
     .map((e) => ({ el: e, text: own(e) }))
     .filter(({ text }) => text)
