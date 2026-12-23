@@ -5,7 +5,7 @@ import { ActivityIndicator, AppState, FlatList, Linking, Pressable, RefreshContr
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { clearAnsweredNotifications } from "@/notifications/push";
-import { type Found, type Inbox, emptyInbox, fetchInbox, forgetRequest, knownInbox } from "@/approvals/inbox";
+import { type Found, type Inbox, emptyInbox, emptyText, fetchInbox, forgetRequest, knownInbox } from "@/approvals/inbox";
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { routeFor } from "@/approvals/useRequest";
@@ -261,7 +261,7 @@ export default function InboxScreen() {
           </View>
         ) : (
           <View style={styles.empty}>
-            <Text style={[styles.body, { color: theme.muted }]}>Nothing waiting for you.</Text>
+            <Text style={[styles.body, { color: theme.muted }]}>{emptyText(inbox.unreachableComputers, pairings.length)}</Text>
           </View>
         )
       }

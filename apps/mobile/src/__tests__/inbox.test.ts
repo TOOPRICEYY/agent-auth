@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { answering, emptyInbox, fetchInbox, forgetRequest, knownInbox } from "../approvals/inbox";
+import { answering, emptyInbox, emptyText, fetchInbox, forgetRequest, knownInbox } from "../approvals/inbox";
 import type { Pairing } from "../storage/pairingStore";
 
 // What counts as verified is classify's job, tested with real signatures in protocol.test.ts.
 vi.mock("../approvals/classify", () => ({ classify: (signed: unknown) => ({ kind: "approval", signed }) }));
-vi.mock("../storage/pairingStore", () => ({}));
+vi.mock("../storage/pairingStore", () => ({ computerLabel: (p: { computerName?: string }) => p.computerName }));
 
 const mini = { brokerId: "b1", relay: "https://relay.example", mailbox: "m", deviceToken: "t", deviceId: "d", brokerPublicKey: "k" } as Pairing;
 const later = Math.floor(Date.now() / 1000) + 600;
@@ -52,5 +52,13 @@ describe("the list of open requests", () => {
     // The relay hides it as soon as it has the answer, maybe before this phone hears back.
     relay([]);
     expect((await fetchInbox([mini])).withdrawn).toEqual([]);
+  });
+
+  it("does not report nothing waiting for a computer that did not answer", () => {
+    const [desk, laptop] = ["desk", "laptop"].map((computerName) => ({ ...mini, computerName }));
+    expect(emptyText([], 2)).toBe("Nothing waiting for you.");
+    expect(emptyText([desk], 1)).toBe("Can't tell whether desk has a request for you.");
+    expect(emptyText([desk, laptop], 2)).toBe("Can't tell whether desk or laptop has a request for you.");
+    expect(emptyText([desk], 2)).toBe("Can't tell whether desk has a request for you. Nothing is waiting from your other computer.");
   });
 });
