@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("agent_auth_relay.app")
 
 from fakesite import PASSWORD, SEED, USERNAME  # noqa: E402
+from quick import PAGE_CLOCK  # noqa: E402
 from realsites import RealSite  # noqa: E402
 from test_extension_e2e import _SKIP, Rig, until  # noqa: E402
 
@@ -27,6 +28,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=
 def rig(tmp_path_factory):
     r = Rig.__new__(Rig)
     r.codes = RealSite()
+    r.codes.clock = PAGE_CLOCK
     try:
         r.__init__(tmp_path_factory.mktemp("linked"), RealSite())
         r.site.code_at = r.codes.origin

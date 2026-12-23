@@ -1,6 +1,6 @@
 """What the test_failures_* files share: a site that can be made to misbehave at any step, a daemon with short waits, and a chat at the sign-in page.
 
-The daemon is a process of its own, so its waits are shortened by a sitecustomize it loads first, not with monkeypatch.
+The daemon is a process of its own, so its waits are shortened by a sitecustomize it loads first (quick.py), not with monkeypatch.
 Every ending is written to $FAILURE_LOG (if set): what the chat was told, what the phone still shows, and the state of the tab.
 """
 
@@ -19,19 +19,25 @@ from conftest import phone_decide_fill
 from portal import CODE, HOME, WAYS, Portal
 from test_extension_e2e import Rig, until
 
-FAST = '''
-import sys
+NO_S = 3  # how long a "no" keeps things quiet; `after_a_no` waits that out
+# On top of quick.py: what is minutes long, and is not to be compared with anything.
+FAST = f'''
 if "serve" in sys.orig_argv:
     from agent_auth.policy import budget
     budget.MIN_ANSWER_WITHIN_S = 1
     budget.UNANSWERED_QUIET_S = 3
     from agent_auth.approvals import agent_fill, ask_page, fill, handover, service
-    for m in (agent_fill, fill, handover, service): m.DENY_COOLDOWN_S = 6
-    ask_page.DENY_QUIET_S = 6
+    for m in (agent_fill, fill, handover, service): m.DENY_COOLDOWN_S = {NO_S}
+    ask_page.DENY_QUIET_S = {NO_S}
     ask_page.MAX_SHORT = 100
     from agent_auth.auth import push_2fa
     push_2fa.WAIT_S = 6.0
 '''
+
+
+def after_a_no() -> None:
+    """Wait out the pause that the "no" of another test left behind."""
+    time.sleep(NO_S + 1)
 
 
 def titled(title: str, body: str) -> str:
@@ -73,16 +79,10 @@ def read_post(h) -> None:
 
 
 class FailureRig(Rig):
+    daemon_waits = FAST
+
     def __init__(self, tmp: Path):
-        fast = tmp / "fast"
-        fast.mkdir()
-        (fast / "sitecustomize.py").write_text(FAST)
-        before = os.environ.get("PYTHONPATH", "")
-        os.environ["PYTHONPATH"] = f"{fast}:{before}"
-        try:
-            super().__init__(tmp, site=Trouble())
-        finally:
-            os.environ["PYTHONPATH"] = before
+        super().__init__(tmp, site=Trouble())
         self.vault.set_password(self.site.origin, "plain", self._login())
         self.asks = []
         inner, self.relay_down = self._relay.config.loaded_app, False
@@ -301,4 +301,4 @@ class FailureRig(Rig):
         assert ": signed in." in said, said
 
 
-__all__ = ["CODE", "FailureRig", "HOME", "Trouble", "WAYS", "read_post", "titled", "until"]
+__all__ = ["CODE", "FailureRig", "HOME", "Trouble", "WAYS", "after_a_no", "read_post", "titled", "until"]

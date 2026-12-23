@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import tempfile
 import time
 from pathlib import Path
+
+from ports import free_port
+
+# Before agent_auth is imported, which reads this once: a test that names no folder of its own must not write into the
+# ~/.agent-auth of whoever runs the tests, nor talk to the broker that runs there. Each process of a parallel run has its own.
+os.environ["AGENT_AUTH_HOME"] = tempfile.mkdtemp(prefix="agent-auth-tests-")
+os.environ["AGENT_AUTH_PORT"] = str(free_port())
+os.environ["AGENT_AUTH_SYSTEM_CONFIG"] = os.environ["AGENT_AUTH_HOME"] + "/no-system-config"
+atexit.register(shutil.rmtree, os.environ["AGENT_AUTH_HOME"], ignore_errors=True)
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -22,6 +34,7 @@ from agent_auth.approvals.models import (
     Verdict,
 )
 from agent_auth.audit.log import AuditLog
+from shards import pytest_addoption, pytest_configure  # noqa: F401  (--shard and --seen)
 
 
 class Phone:

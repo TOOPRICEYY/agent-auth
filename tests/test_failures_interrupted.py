@@ -33,7 +33,7 @@ def rig(shared):
 
 @stages
 def test_the_owner_never_answers(rig, stage):
-    rig.answer_within(9)
+    rig.answer_within(4)
     page, _ = rig.up_to(stage)
     said = rig.told(page, 40)
     rig.clean()

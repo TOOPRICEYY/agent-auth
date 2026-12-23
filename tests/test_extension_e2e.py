@@ -16,7 +16,6 @@ import json
 import os
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -30,6 +29,8 @@ relay_app = pytest.importorskip("agent_auth_relay.app")
 
 from conftest import Phone, chromium_path, phone_decide_fill, phone_decide_session, playwright_browsers_for  # noqa: E402
 from fakesite import PASSWORD, SEED, USERNAME, Site  # noqa: E402
+from ports import free_port  # noqa: E402
+from quick import PAGE_CLOCK, quick_daemon, quicken_extension  # noqa: E402
 
 from agent_auth import native_host, state  # noqa: E402
 from agent_auth.approvals import signing  # noqa: E402
@@ -68,12 +69,6 @@ EXT_ID = native_host.EXTENSION_ID
 EXT = f"chrome-extension://{EXT_ID}"
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def until(check, timeout=20.0, what="condition"):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -88,12 +83,14 @@ class Rig:
     """Everything running, with the handles a test needs."""
 
     chrome_args: list[str] = []
+    daemon_waits = ""  # further lines for the sitecustomize of its daemon (quick.py)
 
     def __init__(self, tmp: Path, site=None):
         import uvicorn
         from playwright.sync_api import sync_playwright
 
         self.site = site or Site()
+        self.site.clock = PAGE_CLOCK
         # The same server under its other name: a different origin as far as a browser is concerned.
         self.other_origin = f"http://127.0.0.1:{self.site.port}"
 
@@ -139,6 +136,7 @@ class Rig:
             **playwright_browsers_for(tmp),
             "NO_PROXY": "127.0.0.1,localhost",
             "no_proxy": "127.0.0.1,localhost",
+            "PYTHONPATH": os.pathsep.join(filter(None, [quick_daemon(tmp / "quick", self.daemon_waits), os.environ.get("PYTHONPATH")])),
         }
         # The token every local caller presents. Normally made on first use; made here so the test holds it too.
         (self.home / ".chromium").write_text("ok\n")  # already installed; do not fetch it again
@@ -167,6 +165,7 @@ class Rig:
         manifest["host_permissions"] = ["http://localhost/*", "http://127.0.0.1/*"]
         manifest["permissions"] = [*manifest["permissions"], "cookies"]  # granted on the options page in real use
         (ext / "manifest.json").write_text(json.dumps(manifest))
+        quicken_extension(ext)
         profile = tmp / "profile"
         self.tmp = tmp
         launcher = tmp / "native-host"
