@@ -350,6 +350,16 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       onPick={setPicked}
       disabled={busy}
     />
+  ) : offer ? (
+    <Card>
+      <Text style={[rs.small, { color: theme.muted }]}>In the words of {site}, not checked:</Text>
+      {pageText(offer.says) ? <PageWords>{pageText(offer.says)}</PageWords> : null}
+      <Text style={[rs.small, { color: theme.muted }]}>Its button:</Text>
+      <PageWords>{pageLine(offer.button)}</PageWords>
+      <Text style={[rs.small, { color: theme.muted }]}>
+        agent-auth presses that button for you. You then type the code that arrives.
+      </Text>
+    </Card>
   ) : null;
   // Right under the two addresses: this is how a fake page would ask, and the buttons are always in reach.
   const unlinked = fill?.link === "ask" ? (
@@ -454,17 +464,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       {fill?.follows ? null : asks}
       {fill?.fields?.differs ? null : chosen}
 
-      {picking || waiting ? null : offer ? (
-        <Card>
-          <Text style={[rs.small, { color: theme.muted }]}>In the words of {site}, not checked:</Text>
-          {pageText(offer.says) ? <PageWords>{pageText(offer.says)}</PageWords> : null}
-          <Text style={[rs.small, { color: theme.muted }]}>Its button:</Text>
-          <PageWords>{pageLine(offer.button)}</PageWords>
-          <Text style={[rs.small, { color: theme.muted }]}>
-            agent-auth presses that button for you. You then type the code that arrives.
-          </Text>
-        </Card>
-      ) : (
+      {picking || waiting || offer ? null : (
         <Card>
           {mode === "fill" ? (
             <>
