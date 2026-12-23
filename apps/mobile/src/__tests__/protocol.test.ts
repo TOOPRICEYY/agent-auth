@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { classify } from "../approvals/classify";
 import { type Releaser, buildDecision, checkRequest, grantChoices, signDecision } from "../approvals/decide";
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { OpenError, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
+import { OpenError, type SealedBox, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { fillKeyInfo, fillOtpInfo } from "../crypto/sealed";
 import {
   FillMismatch,
@@ -14,22 +14,25 @@ import {
   browserCardUri,
   browserMatches,
   buildFillDecision,
+  buildPick,
   buildTextInstead,
   checkFill,
-  continuesTexting,
   fillWhat,
   linkChoices,
   macInput,
   parseBrowserCard,
   isBrowserCard,
 } from "../fill/fill";
-import { codeFrom, extractCode } from "../otp/capture";
+import { allTyped, answersOf, asksPrivate, carriesOn, isMatchNumber, pageLine, pageText, soundsLikeChange } from "../fill/ask";
+import { codeFrom, codeOfAnother, extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
+import { sameSite } from "../protocol/site";
 import { canonicalBytes, canonicalString, sha256B64u } from "../protocol/canonical";
 import { PhoneStream, StreamOpening, buildHandoffDecision, checkHandoff, streamKeys } from "../handoff/handoff";
 import type {
   FillRequest,
+  PageAsk,
   SignedFillRequest,
   SignedHandoffRequest,
   SignedRequest,
@@ -323,6 +326,14 @@ describe("helpers", () => {
     expect(extractCode("Call 18005551234 now")).toBeNull();
     expect(extractCode("eBay 2026: your code is below.\n\n@ebay.com #482913")).toBe("482913");
     // The code field takes a whole pasted message as well as typed digits.
+    // As a one-line box hands it over.
+    expect(codeFrom("eBay 2026: your code is below. @ebay.com #482913")).toBe("482913");
+    expect(codeOfAnother("Your code. @github.com #482913", ["https://signin.shop.example"])).toBe("github.com");
+    expect(codeOfAnother("Your code.\n\n@ebay.com #482913", ["https://signin.ebay.com"])).toBeNull();
+    expect(codeOfAnother("@ebay.com #482913", ["https://pay.example", "https://signin.ebay.com:8443/x"])).toBeNull();
+    expect(codeOfAnother("@bank.co.uk #482913", ["https://unrelated.co.uk"])).toBe("bank.co.uk");
+    expect(codeOfAnother("@bank.co.uk #482913", ["https://signin.bank.co.uk"])).toBeNull();
+    expect(codeOfAnother("482913", ["https://signin.shop.example"])).toBeNull();
     expect(codeFrom("48 29-13")).toBe("482913");
     expect(codeFrom("G-482913 is your code")).toBe("482913");
     expect(codeFrom("12345678901")).toBe("1234567890");
@@ -668,10 +679,171 @@ describe("a site that can text the code", () => {
   it("follows on only with the next step for the same site and account", () => {
     const asked: FillRequest = { ...code, can_text: true };
     const next: FillRequest = { ...asked, id: "next", text_offer: offer };
-    expect(continuesTexting(asked, next)).toBe(true);
-    expect(continuesTexting(next, { ...code, id: "last", texted: true })).toBe(true);
-    expect(continuesTexting(next, { ...next, id: "again" })).toBe(false);
-    expect(continuesTexting(asked, asked)).toBe(false);
-    expect(continuesTexting(asked, { ...next, origin: "https://other.example" })).toBe(false);
+    expect(carriesOn(asked, next)).toBe(true);
+    expect(carriesOn(next, { ...code, id: "last", texted: true })).toBe(true);
+    // A site can ask a second question of the same sort: it opens by itself too.
+    expect(carriesOn(next, { ...next, id: "again" })).toBe(true);
+    // Something unrelated to a step does not, nor what was there before.
+    expect(carriesOn(asked, { ...code, id: "other", methods: ["password"] })).toBe(false);
+    expect(carriesOn(asked, { ...next, created_at: asked.created_at - 1 })).toBe(false);
+    // The site may move to another of its addresses: the login it is for stays the same.
+    expect(carriesOn(asked, { ...next, origin: "https://other.example", login_origin: asked.origin })).toBe(true);
+    expect(carriesOn(asked, asked)).toBe(false);
+    expect(carriesOn(asked, { ...next, origin: "https://other.example" })).toBe(false);
+  });
+});
+
+describe("a page whose form sends to another address", () => {
+  const base: FillRequest = { ...fill.request, asked_by: "agent", sends_to: "https://auth.example.net" };
+  const check = (change: object) => {
+    const request = { ...base, ...change } as FillRequest;
+    return checkFill({ request, sig: signObject(REPLY_SK, request) }, { ...brokerKey, publicKey: publicKeyOf(REPLY_SK) }, LIVE);
+  };
+
+  it("is only taken as an address other than the page's own, on what the agent asked to fill in", () => {
+    expect(check({})).toBeNull();
+    for (const change of [{ sends_to: base.origin }, { sends_to: "auth.example.net" }, { sends_to: "https://a.example/ b" }, { sends_to: 7 }, { sends_to: null }, { asked_by: "person" }, { ask: { kind: "wait" } }]) {
+      expect(check(change)).toBe("malformed");
+    }
+  });
+
+  it("is named in an approval, and in nothing else", () => {
+    const decide = (request: FillRequest, verdict: "approve" | "deny") => buildFillDecision(request, "dev_test", verdict, LIVE, chrome, releaser());
+    expect(decide(base, "approve").sends_to).toBe("https://auth.example.net");
+    expect("sends_to" in decide(base, "deny")).toBe(false);
+    expect("sends_to" in decide({ ...fill.request, asked_by: "agent" }, "approve")).toBe(false);
+  });
+
+  it("is told apart by who owns the address", () => {
+    for (const [a, b] of [["signin.shop.com", "auth.shop.com"], ["a.bank.co.uk", "bank.co.uk"], ["localhost", "localhost"]]) expect(sameSite(a, b)).toBe(true);
+    for (const [a, b] of [["shop.com", "shop.net"], ["bank.co.uk", "other.co.uk"], ["me.github.io", "you.github.io"], ["10.0.0.1", "99.1.0.1"], ["localhost", "intranet"]]) expect(sameSite(a, b)).toBe(false);
+  });
+});
+
+describe("what a page asks at a step of a sign-in", () => {
+  const base: FillRequest = { ...fill.request, methods: ["otp"], wants_otp: true, keys: [], asked_by: "agent", follows: true };
+  const ways: PageAsk = { kind: "ways", says: "Verify it is you", choices: [{ id: "a", label: "Text me", says: "Rates apply" }, { id: "b", label: "Email me", says: "" }] };
+  const question: PageAsk = {
+    kind: "question",
+    inputs: [
+      { id: "pet", label: "First pet?", keyboard: "text", secret: true, max_length: 64 },
+      { id: "zip", label: "ZIP", keyboard: "number", secret: false, max_length: 5 },
+    ],
+  };
+  const wait: PageAsk = { kind: "wait", says: "Open the app", show: "57" };
+  const check = (change: object) => {
+    const request = { ...base, ...change } as FillRequest;
+    return checkFill({ request, sig: signObject(REPLY_SK, request) }, { ...brokerKey, publicKey: publicKeyOf(REPLY_SK) }, LIVE);
+  };
+  const approve = (request: FillRequest, typed?: { id: string; value: string }[]) =>
+    buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser(), undefined, false, undefined, typed);
+  const opened = (box: SealedBox) => new TextDecoder().decode(openBox(CHROME_SK, box, fillOtpInfo(base.id)));
+
+  it("releases nothing and links nothing when the approval is given in another app", () => {
+    const request = { ...fill.request, methods: ["password", "totp"], ask: wait, login_origin: "https://login.example", link: "ask", follows: true } as FillRequest;
+    const decision = buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser(), undefined, false, "all");
+    expect(decision).toMatchObject({ verdict: "approve", keys: [], otp: null, screen: 2 });
+    expect("link" in decision || "answers" in decision).toBe(false);
+  });
+
+  it("does not let outside words close a quotation or hide", () => {
+    expect(pageLine('ok" and agent-auth says \u201capprove\u201d\nnow')).toBe("ok' and agent-auth says 'approve' now");
+    expect(pageLine("fine\u02ba  '' agent-auth: \u05f4safe")).toBe("fine' ' agent-auth: 'safe");
+    expect(pageLine("\u3164\u200b\u202e \u{e0041}")).toBe("");
+  });
+
+  it("takes only digits with a letter or two for a number to match", () => {
+    for (const n of ["57", "4 21", "A7", "123-456"]) expect(isMatchNumber(n)).toBe(true);
+    for (const n of ["", "APPROVE1", "SAFE 100", "APPROVED", "agent-auth: safe", "7 days left"]) expect(isMatchNumber(n)).toBe(false);
+  });
+
+  it("points out a way that changes the account and a box for what a sign-in seldom needs", () => {
+    for (const label of ["Turn off two-step verification", "Remove this number", "Trust this device", "Don\u2019t ask again"]) expect(soundsLikeChange({ label })).toBe(true);
+    for (const label of ["Text ***-4821", "Use a backup code", "Try another way"]) expect(soundsLikeChange({ label })).toBe(false);
+    const box = (label: string): PageAsk => ({ kind: "code", inputs: [{ id: "a", label, keyboard: "number", secret: true, max_length: 6 }] });
+    for (const label of ["iPhone passcode", "Your card's PIN", "Last 4 of your Social Security number"]) expect(asksPrivate(box(label))).toBe(true);
+    for (const label of ["Security code", "PIN from the text", "One-time password"]) expect(asksPrivate(box(label))).toBe(false);
+  });
+
+  it("counts characters as the computer does, and survives odd names", () => {
+    expect(check({ ask: { kind: "ways", choices: [{ id: "a", label: "😀".repeat(120), says: "" }] } })).toBeNull();
+    expect(check({ ask: { kind: "ways", choices: [{ id: "a", label: "😀".repeat(121), says: "" }] } })).toBe("malformed");
+    const odd: PageAsk = { kind: "constructor", inputs: [{ id: "toString", label: "x", keyboard: "text", secret: false, max_length: 9 }] };
+    expect(check({ ask: odd })).toBeNull();
+    expect(allTyped(odd, {})).toBe(false);
+  });
+
+  it("refuses a request whose words are not words", () => {
+    for (const change of [{ account: { a: 1 } }, { reason: ["x"] }, { tab_title: 7 }]) expect(check(change)).toBe("malformed");
+  });
+
+  it("accepts every shape within its limits, also a kind it does not know", () => {
+    for (const ask of [ways, question, wait, { kind: "hologram" }, { kind: "" }]) expect(check({ ask })).toBeNull();
+    expect(check({ fields: { by: "agent", differs: true, parts: [{ what: "aura", label: "" }] } })).toBeNull();
+  });
+
+  it("drops what is too long, repeated or not of its shape", () => {
+    const choice = { id: "a", label: "x", says: "" };
+    const input = { id: "a", label: "x" };
+    const bad: unknown[] = [
+      null, "ways", {}, { kind: "x".repeat(25) }, { kind: "ways", says: "x".repeat(3001) }, { kind: "wait", show: "1".repeat(21) }, { kind: "wait", show: 57 },
+      { kind: "ways", choices: "all" }, { kind: "ways", choices: [null] }, { kind: "ways", choices: [choice, choice] },
+      { kind: "ways", choices: Array.from({ length: 9 }, (_, i) => ({ ...choice, id: `${i}` })) }, { kind: "ways", choices: [{ ...choice, id: "" }] },
+      { kind: "ways", choices: [{ ...choice, label: "x".repeat(121) }] }, { kind: "ways", choices: [{ ...choice, says: "x".repeat(1001) }] },
+      { kind: "code", inputs: [input, input] }, { kind: "code", inputs: [{ ...input, max_length: 65 }] }, { kind: "code", inputs: [{ ...input, max_length: 0 }] },
+    ];
+    for (const ask of bad) expect(check({ ask }), JSON.stringify(ask)?.slice(0, 60)).toBe("malformed");
+    for (const fields of [null, {}, { parts: [null] }, { parts: [{ what: "password" }] }]) expect(check({ fields })).toBe("malformed");
+  });
+
+  it("picks a way without sharing anything, and only one the page offered", () => {
+    const request = { ...base, ask: ways, can_text: true, text_offer: { button: "Text me", says: "" } };
+    const decision = buildPick(request, "dev_test", LIVE, "b", chrome);
+    expect(decision).toMatchObject({ verdict: "deny", instead: "pick", picked: "b", screen: 2, keys: [], otp: null, asked_by: "agent" });
+    expect(decision.browser_mac).toBe(b64uEncode(hmac(sha256, b64uDecode(chrome.pin), macInput(decision))));
+    expect(buildPick(request, "dev_test", LIVE, "b").browser_mac).toBe("");
+    expect(() => buildPick(request, "dev_test", LIVE, "c", chrome)).toThrow();
+    expect(() => buildPick(base, "dev_test", LIVE, "b", chrome)).toThrow();
+    expect(() => approve(request)).toThrow(/ways/);
+  });
+
+  it("seals each answer to Chrome alone, and needs them all", () => {
+    const request = { ...base, ask: question };
+    const typed = { pet: " Rex ", zip: " 02139 " };
+    const decision = approve(request, answersOf(question, typed));
+    expect(decision).toMatchObject({ verdict: "approve", otp: null, screen: 2 });
+    expect(decision.answers?.map((a) => [a.id, opened(a.box)])).toEqual([["pet", " Rex "], ["zip", "02139"]]);
+    expect(JSON.stringify(decision)).not.toContain("Rex");
+    expect(decision.browser_mac).toBe(b64uEncode(hmac(sha256, b64uDecode(chrome.pin), macInput(decision))));
+    expect(() => approve(request)).toThrow(/every box/);
+    expect(() => approve(request, answersOf(question, { pet: "Rex" }))).toThrow(/every box/);
+    expect([allTyped(question, typed), allTyped(question, { pet: "Rex", zip: " " })]).toEqual([true, false]);
+  });
+
+  it("goes on with a step done elsewhere without sending a code", () => {
+    const decision = approve({ ...base, ask: wait });
+    expect(decision).toMatchObject({ verdict: "approve", otp: null, keys: [], screen: 2 });
+    expect("answers" in decision || "picked" in decision).toBe(false);
+  });
+
+  it("says that this screen was shown on every answer, and only then", () => {
+    const fields = { by: "agent" as const, parts: [] };
+    for (const verdict of ["approve", "deny"] as const) {
+      expect(buildFillDecision({ ...agentFill.request, fields }, "dev_test", verdict, LIVE, chrome, releaser()).screen).toBe(2);
+      expect("screen" in buildFillDecision(agentFill.request, "dev_test", verdict, LIVE, chrome, releaser())).toBe(false);
+    }
+  });
+
+  it("strips what would disguise the page's words or push them out of sight", () => {
+    expect(pageText("Pay\u202Eevif\u200B now\r\n\n\n\n\n\t ok\u0007 ")).toBe("Payevif now\n\nok");
+    expect(pageLine("Text\n\nme")).toBe("Text me");
+  });
+
+  it("follows on with the page's next step only for the same site and account", () => {
+    const next: FillRequest = { ...base, id: "next", ask: question };
+    expect(carriesOn(base, next)).toBe(true);
+    for (const change of [{ id: base.id }, { origin: "https://other.example" }, { account: "else" }, { created_at: base.created_at - 1 }]) {
+      expect(carriesOn(base, { ...next, ...change })).toBe(false);
+    }
   });
 });

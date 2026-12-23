@@ -1,3 +1,5 @@
+import { hostName, sameSite } from "../protocol/site";
+
 /**
  * Getting an SMS or email code into the approval screen with the least typing.
  *
@@ -14,10 +16,24 @@
  *    permission. Needs a small native module; `startSmsConsent` is its shape.
  */
 
+// The last line of a text tied to a website. A box of one line takes a pasted message in with its line breaks gone.
+const TIED = /(?:^|\s)@([a-z0-9.-]+\.[a-z0-9-]+)\S* #(\d{4,10})\b/i;
+
+/**
+ * The website a message ties its code to, when that is not the one asking.
+ * A page that wants a code of another site is how codes are stolen. Two
+ * addresses of the same owner's domain count as one site.
+ */
+export function codeOfAnother(message: string, origins: string[]): string | null {
+  const domain = message.match(TIED)?.[1].toLowerCase();
+  if (!domain) return null;
+  return origins.some((o) => sameSite(hostName(o), domain)) ? null : domain;
+}
+
 /** Pull the code out of a message like "Your code is 482913". */
 export function extractCode(message: string): string | null {
-  const tied = message.match(/^@\S+ #(\d{4,10})\b/m);
-  if (tied) return tied[1];
+  const tied = message.match(TIED);
+  if (tied) return tied[2];
   const match = message.match(/(?<!\d)(\d{4,8})(?!\d)/);
   return match ? match[1] : null;
 }

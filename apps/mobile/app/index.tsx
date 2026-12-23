@@ -9,6 +9,7 @@ import { type Found, type Inbox, emptyInbox, emptyText, fetchInbox, forgetReques
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { routeFor } from "@/approvals/useRequest";
+import type { FillRequest } from "@/protocol/types";
 import { transferSummary } from "@/transfer/transfer";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
 import { Banner, Button, ago } from "@/ui/controls";
@@ -21,6 +22,21 @@ const POLL_MS = 15_000;
 // Sooner while a computer cannot be reached: the network may be back any moment.
 const REACH_AGAIN_MS = 5_000;
 
+/** The page's own words stay on the request's screen, where they are marked as such. */
+function fillDetail(request: FillRequest): string {
+  const { account, browser, login_origin, text_offer, ask } = request;
+  const what = ask
+    ? ask.kind === "wait"
+      ? `Approve in the site's own app as ${account}`
+      : ask.choices?.length && !ask.inputs?.length
+        ? `Choose how to sign in as ${account}`
+        : `The page asks something to sign in ${account}`
+    : text_offer
+      ? `The site offers to text ${account} a code`
+      : `Fill in Chrome as ${account}${login_origin ? `, saved for ${login_origin}` : ""}`;
+  return `${what} · Chrome shows ${browser.code}`;
+}
+
 /** What a request card says, by kind. */
 function describe(found: Found): { title: string; detail: string; urgent: boolean } {
   switch (found.kind) {
@@ -29,9 +45,7 @@ function describe(found: Found): { title: string; detail: string; urgent: boolea
     case "fill":
       return {
         title: found.signed.request.origin,
-        detail: found.signed.request.text_offer
-          ? `The site offers to text ${found.signed.request.account} a code · Chrome shows ${found.signed.request.browser.code}`
-          : `Fill in Chrome as ${found.signed.request.account}${found.signed.request.login_origin ? `, saved for ${found.signed.request.login_origin}` : ""} · Chrome shows ${found.signed.request.browser.code}`,
+        detail: fillDetail(found.signed.request),
         urgent: false,
       };
     case "session":
@@ -57,6 +71,8 @@ const all = (inbox: Inbox): Found[] =>
     ...inbox.fills.map((e) => ({ kind: "fill" as const, ...e })),
     ...inbox.sessions.map((e) => ({ kind: "session" as const, ...e })),
   ].sort((a, b) => a.signed.request.expires_at - b.signed.request.expires_at);
+
+export { ErrorBoundary } from "@/ui/Broken";
 
 export default function InboxScreen() {
   const theme = useTheme();
@@ -235,7 +251,7 @@ export default function InboxScreen() {
           ) : null}
           {inbox && inbox.dropped > 0 ? (
             <Banner
-              text={`${inbox.dropped} request${inbox.dropped === 1 ? "" : "s"} did not come from a paired computer and ${inbox.dropped === 1 ? "was" : "were"} ignored.`}
+              text={`${inbox.dropped} request${inbox.dropped === 1 ? "" : "s"} could not be verified or read, and ${inbox.dropped === 1 ? "was" : "were"} ignored.`}
             />
           ) : null}
           {!pushOff && silent.length > 0 ? (
@@ -279,7 +295,8 @@ export default function InboxScreen() {
               ]}
             >
               <View style={styles.cardTop}>
-                <Text style={[styles.cardTitle, styles.grow, { color: theme.text }]} numberOfLines={1}>
+                {/* Cut at the front: who owns an address is at its end. */}
+                <Text style={[styles.cardTitle, styles.grow, { color: theme.text }]} numberOfLines={1} ellipsizeMode={item.kind === "transfer" ? "tail" : "head"}>
                   {card.title}
                 </Text>
                 <Text style={{ color: left <= 30 ? theme.deny : theme.muted, fontVariant: ["tabular-nums"] }}>{clock(left)}</Text>

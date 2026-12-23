@@ -35,6 +35,8 @@ import { useTheme } from "@/ui/theme";
  * it to be the device the computer named. A wrong scan is a dead end, not a
  * warning with a Continue button.
  */
+export { ErrorBoundary } from "@/ui/Broken";
+
 export default function TransferScreen() {
   const theme = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
