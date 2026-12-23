@@ -21,6 +21,7 @@ def page_of(title: str, body: str) -> str:
     return f"<!doctype html><title>{title}</title>{body}"
 
 
+NAV = "<nav><a href=#a>Overview</a> <a href=#b>Orders</a> <a href=#c>Messages</a> <a href=#d>Payments</a> <a href=#e>Reports</a></nav>"
 ASKS = {
     "portal": WAYS,
     "one button": page_of("Shop", "<h2>Two-step verification</h2><p>For your safety.</p><button>Send code</button>"),
@@ -30,11 +31,11 @@ ASKS = {
 }
 IN = {
     "portal": HOME,
-    "menu by its label": page_of("Mail", "<button aria-label='Account menu'><svg></svg></button><p>Hello</p>"),
-    "sign-out by its address": page_of("App", "<a href='https://app.example/users/sign_out'><img alt=''></a><p>x</p>"),
-    "a field named children": page_of("App", "<form><input name=children type=hidden><input name=matches type=hidden></form><a href='#'>Log out</a>"),
-    "search and newsletter": page_of("Shop", "<h1>Hello, Gabriel</h1><input name=q placeholder=Search><a href='#'>Sign out</a><footer><input type=email></footer>"),
-    "words about it": page_of("Shop", "<h1>Your orders</h1><p>We may verify your identity.</p><a href='#'>Email us</a><a href='#'>Sign out</a>"),
+    "menu by its label": page_of("Mail", NAV + "<button aria-label='Account menu'><svg></svg></button><p>Hello</p>"),
+    "sign-out by its address": page_of("App", NAV + "<a href='https://app.example/users/sign_out'><img alt=''></a><p>x</p>"),
+    "a field named children": page_of("App", NAV + "<form><input name=children type=hidden><input name=matches type=hidden></form><a href='#'>Log out</a>"),
+    "search and newsletter": page_of("Shop", NAV + "<h1>Hello, Gabriel</h1><input name=q placeholder=Search><a href='#'>Sign out</a><footer><input type=email></footer>"),
+    "words about it": page_of("Shop", NAV + "<h1>Your orders</h1><p>We may verify your identity.</p><a href='#'>Email us</a><a href='#'>Sign out</a>"),
 }
 NEITHER = {
     "quiet": QUIET,
@@ -51,7 +52,14 @@ NEITHER = {
         "Tell us about you": "<input type=date>",
         "Insert your security key": "",
         "Approve sign in": "<p>Tap 42 in the app</p>",
+        # In words nobody listed, or in another language: there is little else on them.
+        "Stay signed in?": "<button>Yes</button><button>No</button>",
+        "Choose an organization": "<button>Acme</button><button>Beta</button>",
+        "Ihr Konto wurde gesperrt": "<a href='#'>Hilfe</a>",
+        "本人確認": "<button>続ける</button>",
     }.items()},
+    "a question over the page": page_of("App", NAV + "<a href='#'>Log out</a><div role=dialog>One thing first<button>Go on</button></div>"),
+    "locked, with the site's menu": page_of("Portal", NAV + "<h1>Your account is locked</h1><a href='#'>Log out</a>"),
     "large text for a heading": page_of("Portal", "<div style='font-size:26px'>Verify your identity</div><a href='#'>Log out</a>"),
     "greeting": page_of("t", "<h1>Welcome back, Gabe</h1><button>Text me</button>"),
     "signed-out shop": page_of("Shop", "<h1>Deals</h1><a href='#'>My account</a><a href='#'>Sign in</a>"),

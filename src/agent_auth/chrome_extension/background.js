@@ -929,16 +929,18 @@ async function agentSession(wish) {
     let second = 0;
     let broken = false;
     let signedIn = false;
+    let sure = 0;
     const settledOn = await watch(tabId, site.origin, RESULT_MS, async (documents) => {
       broken = documents.some((d) => d.broken);
       const at = await standingOf(tabId, documents);
-      signedIn = at.some((s) => s.signedIn);
+      signedIn = at.some((s) => s.signedIn) && !at.some((s) => s.second || s.shut); // one frame's "Log out" does not outvote another's doubt
+      sure = signedIn ? sure + 1 : 0;
       const asks = documents.some((d) => d.signIn);
-      // Security settings read much like the question itself. With a way to sign out, it is only a question if the broker met one too.
-      const asked = at.some((s) => s.second && (!s.leaves || answer.second_step)) || documents.some((d) => d.code || (d.texts && !at.some((s) => s.leaves)));
+      // Security settings read much like the question itself. On a page like that, it is only a question if the broker met one too.
+      const asked = at.some((s) => s.second && (!(s.leaves || s.full) || answer.second_step)) || documents.some((d) => d.code || (d.texts && !at.some((s) => s.leaves)));
       second = !asks && asked ? second + 1 : 0;
       calm = !asks && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-      return second >= 5 || calm >= (broken || (signedIn && !answer.second_step) ? 5 : 20); // the rest may still be on its way
+      return second >= 5 || (sure >= 5 && !answer.second_step) || calm >= (broken ? 5 : 20); // the rest may still be on its way
     });
     const stillAsking = !settledOn && !calm && !second;
     if (stillAsking) {
@@ -961,7 +963,7 @@ async function agentSession(wish) {
       await done("unconfirmed", said);
     } else {
       Object.assign(mine, { status: "done", detail: "The agent asked, you approved, and this browser was signed in. No password was put into the page." });
-      await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page.");
+      await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page. Should the page still ask for something, the sign-in is not finished: tell the user what it asks.");
     }
   } catch (e) {
     const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);

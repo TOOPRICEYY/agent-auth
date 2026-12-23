@@ -11,10 +11,14 @@
 /**
  * { second: the page is a question about a second step,
  *   leaves: it has a way to sign out (which pages halfway through a sign-in have too),
- *   signedIn: it has what a signed-in page has, and nothing on it looks unfinished }.
+ *   full: it is a place to be, with things to do and to go to, not one question on an empty page,
+ *   shut: it calls itself something unfinished, or has a question open over it,
+ *   signedIn: it is full, has what a signed-in page has, and nothing about it looks unfinished }.
  *
  * "signedIn" is the claim that does harm when it is wrong, so any doubt takes it
  * away. The caller then says that it does not know, and to look at the page.
+ * Words alone cannot carry it: "Trust this device?", "Ihr Konto wurde gesperrt".
+ * What such pages share, in any language, is that there is little else on them.
  */
 export function standing() {
   const is = (el, selector) => Element.prototype.matches.call(el, selector); // a form's own field may be named "matches"
@@ -66,7 +70,13 @@ export function standing() {
   // What takes the claim away. A page can be reached with the password and still be shut: locked, expired, wanting one thing more.
   const UNFINISHED =
     /verif|confirm|authenti|two.?(step|factor)|\b[2m]fa\b|multi.?factor|security (key|check|code|question|alert)|passkey|approv|\block(ed|out)\b|suspend|disabled|deactivat|restricted|blocked|expire|denied|not (allowed|authori[sz]ed|available)|unable|problem|\berror\b|went wrong|fail|try again|(one|another|last|next|more) step|almost|before (you|we)|to continue|required|(update|change|reset|choose|create|new) (a |your )*(new )?password|date of birth|birthday|sign.?in\b|log.?in\b|(accept|agree|updated|our) .*(terms|policy|conditions)/i;
-  const shut = called.slice(0, 9).some((t) => UNFINISHED.test(t));
+  const firsts = all.filter((el) => is(el, "h1") && shown(el)).map((el) => tidy(el.innerText));
+  const over = all.some((el) => is(el, "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]") && shown(el));
+  const shut = over || [...called.slice(0, 9), ...firsts].some((t) => UNFINISHED.test(t));
+  // Links to help, terms and languages are on every page, and usually at its foot.
+  const ASIDE = /help|support|contact|privacy|terms|legal|cookie|language|imprint|^(home|back|cancel|continue|next|ok|yes|no|not now|skip|close|learn more)$/i;
+  const places = new Set(controls.filter(({ el, text }) => is(el, "a, button, [role=link], [role=button], [role=menuitem]") && !el.closest("footer, [role=contentinfo]") && !ASIDE.test(text) && !OUT.test(text) && shown(el)).map(({ text }) => text));
+  const full = places.size >= 5;
   const invites = controls.some(({ el, text }) => /^(sign|log)[ -]?in\b/i.test(text) && shown(el));
   // Something to answer that is not a search, a newsletter or a message to write.
   const asks = all.some(
@@ -76,5 +86,5 @@ export function standing() {
       !el.closest("footer, header, nav, [role=search], [role=contentinfo]") &&
       !/search|find|\bq\b|query|newsletter|subscribe|message|comment|reply|write|note/i.test([el.name, el.id, el.placeholder, el.getAttribute("aria-label"), el.getAttribute("role")].join(" ")),
   );
-  return { second, leaves, signedIn: (leaves || mine) && !second && !shut && !invites && !asks };
+  return { second, leaves, full, shut, signedIn: full && (leaves || mine) && !second && !shut && !invites && !asks };
 }
