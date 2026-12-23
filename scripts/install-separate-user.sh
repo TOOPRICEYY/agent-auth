@@ -131,23 +131,36 @@ stop_broker() {  # stop the broker: its boot service (macOS) and any broker star
   for _ in $(seq 1 40); do pgrep -U "$SERVICE_USER" -f "$PREFIX/.* serve( --wait)?\$" >/dev/null 2>&1 || break; sleep 0.25; done
 }
 
-stop_updater() {  # stop the updater's service and remove its definition, if there is one
+stop_updater() {  # stop the updater's service; its definition stays, so that a failed install can start it again
   if [ "$(uname -s)" = "Darwin" ]; then
     launchctl bootout "system/$UPDATER_LABEL" 2>/dev/null || true
     for _ in $(seq 1 40); do launchctl print "system/$UPDATER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
-    rm -f "$UPDATER_PLIST"
-  else
-    if [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
-      systemctl disable --now agent-auth-updater.path >/dev/null 2>&1 || true
-      systemctl stop agent-auth-updater.service >/dev/null 2>&1 || true
-    fi
-    rm -f "$UPDATER_UNIT.path" "$UPDATER_UNIT.service"
-    [ -d /run/systemd/system ] && systemctl daemon-reload || true
+  elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
+    systemctl stop agent-auth-updater.path agent-auth-updater.service >/dev/null 2>&1 || true
   fi
 }
 
-if [ "$UNINSTALL" = "1" ]; then
+start_updater() {  # start the updater's service as it is defined, if it is
+  if [ "$(uname -s)" = "Darwin" ]; then
+    [ -f "$UPDATER_PLIST" ] || return 0
+    launchctl bootstrap system "$UPDATER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$UPDATER_PLIST"; }
+  elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
+    systemctl daemon-reload
+    systemctl enable --now agent-auth-updater.path >/dev/null 2>&1
+  fi
+}
+
+remove_updater() {
   stop_updater
+  if [ "$(uname -s)" != "Darwin" ] && [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
+    systemctl disable agent-auth-updater.path >/dev/null 2>&1 || true
+  fi
+  rm -f "$UPDATER_PLIST" "$UPDATER_UNIT.path" "$UPDATER_UNIT.service"
+  [ -d /run/systemd/system ] && systemctl daemon-reload || true
+}
+
+if [ "$UNINSTALL" = "1" ]; then
+  remove_updater
   rm -f "$CONFIG_DIR/update.json"
   rm -rf "$UPDATE_HOME"
   stop_relay
@@ -259,6 +272,8 @@ tidy_up() {
     chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
     launchctl bootstrap system "$BROKER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$BROKER_PLIST"; } || true
   fi
+  # Without it no update could be approved from the phone, only made here.
+  [ "$result" = "0" ] || start_updater || true
   exit "$result"
 }
 trap tidy_up EXIT
@@ -810,6 +825,7 @@ fi
 
 UPDATE_NOTE=""
 if [ "$UPDATES" = "0" ]; then
+  remove_updater
   rm -f "$CONFIG_DIR/update.json"
 elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
   echo "==> updates approved on your phone (docs/UPDATES.md)"
@@ -853,7 +869,6 @@ elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
 PLIST
       chown root:wheel "$UPDATER_PLIST"; chmod 644 "$UPDATER_PLIST"
       plutil -lint "$UPDATER_PLIST" >/dev/null || { rm -f "$UPDATER_PLIST"; echo "The updater's launchd file did not validate." >&2; exit 1; }
-      launchctl bootstrap system "$UPDATER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$UPDATER_PLIST"; }
     else
       cat > "$UPDATER_UNIT.service" <<UNIT
 [Unit]
@@ -877,12 +892,10 @@ DirectoryNotEmpty=$UPDATE_HOME/inbox
 WantedBy=multi-user.target
 UNIT
       chmod 644 "$UPDATER_UNIT.service" "$UPDATER_UNIT.path"
-      if [ -d /run/systemd/system ]; then
-        systemctl daemon-reload
-        systemctl enable --now agent-auth-updater.path >/dev/null 2>&1
-      fi
     fi
+    start_updater
   else
+    start_updater  # as it was, for the phone it was set up with
     UPDATE_NOTE="agent-auth itself is installed. Run this again with --updates-from and the code from the app: the computer, then Updates."
   fi
 fi

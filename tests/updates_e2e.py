@@ -383,10 +383,20 @@ def main() -> None:
 
     # Installing by hand again keeps the phone, and knows its version.
     Path("/tmp/aa-updates-uid").unlink()  # the build account's; the installer builds as the broker's
+    lock = gh.src / "requirements.lock"
+    good = lock.read_text()
+    lock.write_text("no-such-package-agent-auth==1.0 --hash=sha256:" + "0" * 64 + "\n")
+    assert install(gh, check=False).returncode and running() == second[:12]
+    lock.write_text(good)
+    unit = Path("/etc/systemd/system/agent-auth-updater.path")
+    assert unit.exists() and CONFIG.exists()
+    if Path("/run/systemd/system").exists():
+        assert sh("systemctl", "is-active", unit.name, check=False).stdout.strip() == "active"
+    said("an install by hand that fails leaves updates from the phone switched on")
     install(gh)
     assert json.loads(CONFIG.read_text())["approvers"][0]["public_key"] == phone.public_key
     install(gh, "--no-updates")
-    assert not CONFIG.exists()
+    assert not CONFIG.exists() and not unit.exists()
     said("installing again keeps the setting; --no-updates removes it")
     print("all good")
 
