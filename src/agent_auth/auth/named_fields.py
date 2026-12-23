@@ -30,6 +30,8 @@ class NamedFields:
 
     def _fits(self, look: dict | None) -> bool:
         at = (look or {}).get("pointed")
+        if (look or {}).get("away"):  # its form sends to another address, and the question for a hand-over names none
+            return False
         if not at or not at["any"] or any(why and why != "none" for why in at["wrong"].values()) or ("button" in self.fields and at["wrong"].get("button")):
             return False
         return [(p["what"], p["label"]) for p in at["parts"]] == [(p["what"], p["label"]) for p in self.parts]

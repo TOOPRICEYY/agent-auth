@@ -176,6 +176,19 @@
           "description": "The phone's signed word that its screen showed `ask` and `fields`.",
           "title": "Screen"
         },
+        "sends_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Echo of request.sends_to: the phone's signed word that its screen named that address. An approval without it is refused.",
+          "title": "Sends To"
+        },
         "v": {
           "const": 1,
           "default": 1,

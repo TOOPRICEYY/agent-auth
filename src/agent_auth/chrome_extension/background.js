@@ -702,6 +702,8 @@ async function howItWent(tabId, origin, sentPassword) {
   return ["filled", "The page had not finished loading when this was written: look at it."];
 }
 
+const AWAY_SAID = "Nothing was filled: that form sends what is typed to another address, which the user has not been shown. Look at the page, and if it is still the right one, ask again: the phone then names that address.";
+
 /** What was wrong with the agent's names, for the agent. */
 const WRONG = {
   none: "nothing that can be seen on the page goes by that",
@@ -862,9 +864,8 @@ async function wentOn(tabId, found, ms, stop = () => false, answered = false) {
     if (gone >= 3) return true;
     // The same question, and the page says that it was wrong: no need to wait for more. A box that is only empty may
     // be a slow page at work, so that takes longer: a right answer given twice can lock an account.
-    const same = answered && !gone && asks; // null while the next page is on its way
-    const told = same && asks.seen.words.some((w) => TURNED_DOWN.test(w) && !words.includes(w));
-    back = told || (same && tab?.status === "complete" && !asks.holds) ? back + 1 : 0;
+    const told = answered && !gone && asks?.seen.words.some((w) => TURNED_DOWN.test(w) && !words.includes(w));
+    back = told || (answered && !gone && tab?.status === "complete" && !asks.holds) ? back + 1 : 0;
     if (back >= (told ? 3 : EMPTIED_LOOKS)) return false;
     await pause(400);
   }
@@ -995,8 +996,11 @@ async function askAndFill(wish, tab, site, done, before = "") {
     // Names are for the page they were given for; a code asked for after the login is another one.
     if (before && !wish.found && !wish.fields?.code) pointedOut.delete(tabId);
     const pointed = wish.fields && !wish.found && pointedOut.has(tabId) ? await namedOn(tabId, site.origin) : null;
+    const [next] = (!wish.found && nextStep(await look(tabId, site.origin), wish.methods.includes("password") ? { username: "?", password: "?" } : { otp: "?" }, false)) || [];
+    const away = next?.away ?? "";
     const answer = await callHost({
       type: "fill",
+      ...(away ? { sends_to: away } : {}),
       ...(pointed ? { fields: { parts: pointed.parts, differs: pointed.differs } } : {}),
       url: site.url,
       page: pathOf((await chrome.tabs.get(tabId)).url),
@@ -1137,7 +1141,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
       const [doc, what] = step;
       let result = null;
       try {
-        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true, ...(pointed && !filled.length ? { pointed: pointed.parts } : {}) }] });
+        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true, away, ...(pointed && !filled.length ? { pointed: pointed.parts } : {}) }] });
       } catch (e) {
         // Gone between the look and the fill: look again. Not answering: it may have been filled, so never again.
         if (/not answering/.test(String(e?.message))) throw e;
@@ -1166,6 +1170,8 @@ async function askAndFill(wish, tab, site, done, before = "") {
         ? "Nothing was filled: the page has no form and no sign-in button any more."
         : refused === "changed"
         ? "Nothing was filled: the fields you named are not the same any more as when the user was asked. Look at the page and ask again."
+        : refused === "away"
+        ? AWAY_SAID
         : refused === "no_name"
         ? "Nothing was filled: the page has a password field, but no field for the username was found."
         : "Approved, but there was no field for it on the page any more. Nothing was filled.";
@@ -1173,7 +1179,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
       said = `Filled the ${[...new Set(filled)].join(" and ")} and pressed on.`;
       if (values.password !== undefined) {
         status = "not_accepted";
-        said = "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. If it does show a password box, ask again and name that box and its button in `fields`. The password was not used and is no longer held.";
+        said = refused === "away" ? `Filled the username and sent it on. The password was not: ${AWAY_SAID.slice(AWAY_SAID.indexOf("that form"))}` : "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. If it does show a password box, ask again and name that box and its button in `fields`. The password was not used and is no longer held.";
       } else {
         const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
         status = ended;

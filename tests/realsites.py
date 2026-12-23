@@ -154,6 +154,9 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     "dead": '<div id="app"><h1>Trust this device?</h1><button>Yes, trust it</button><button>Not now</button></div>' + COMMON,
     # The answer would end up in the address.
     "in-address": '<h1>Verify your identity</h1><form action="/blank"><label>First pet?<input name="a"></label><button>Continue</button></form>',
+    # The next page is there, but takes its time to finish loading.
+    "then-slow": '<h1>Verify your identity</h1><form method="post" action="/text/still-loading"><label>First pet?<input name="a"></label><button>Continue</button></form>',
+    "still-loading": '<h1>Welcome back</h1><p>Your orders are below.</p><img src="/slow" alt="">',
     # Two numbers: which one is for the person to say.
     "two": _AUTH + "<button>Text me at •••-12</button><button>Text me at •••-34</button>",
     "none": _AUTH + '<button>I need help</button><a href="https://example.com/text">Get a text message</a><button>Text size</button>',
@@ -339,6 +342,9 @@ class RealSite:
                 path = urlsplit(self.path).path
                 if path == "/stall":  # an embedded script that never arrives
                     return time.sleep(30)
+                if path == "/slow":
+                    time.sleep(5)
+                    return self._reply("", 404)
                 if path == "/stalled":
                     return self._page(FRAMED_FORM + f'<iframe src="http://127.0.0.1:{site.port}/stalling"></iframe>')
                 if path == "/stalling":
@@ -399,6 +405,8 @@ class RealSite:
                     case "/api/send-text":
                         site.texts.append(form.get("how", ""))
                         return self._go("/text/boxes") if form.get("next") else self._json({"ok": True}, None)
+                    case "/text/still-loading":
+                        return self._go("/text/still-loading")
                     case "/text/check":
                         ok = form.get("code") == TEXTED
                         return self._go("/text/boxes-kept", self._new_session() if ok else None)

@@ -182,6 +182,7 @@ def main() -> None:
             {"id": "c0", "label": "Text •••12 → Continue", "says": "Message rates may apply."}, {"id": "c1", "label": "E-Mail g•••@x.example → Continue"}]}),
         "wait": step(5, ask={"kind": "wait", "says": "Tap 47 in the app", "show": "47"}),
         "fields": step(6, fields={"differs": True, "parts": [{"what": "code", "label": "Kód"}, {"what": "button", "label": "Tovább"}]}),
+        "sends_to": step(7, sends_to="https://auth.example.net"),
     }
     fill = fill.model_dump(mode="json")
     session = SessionRequest(

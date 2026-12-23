@@ -12,6 +12,12 @@ from test_extension_text_me import rig  # noqa: E402, F401
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 
 
+@pytest.fixture(autouse=True)
+def _a_fresh_prompt_budget(rig):  # noqa: F811
+    """The phone may be rung so many times in ten minutes; this file rings it more often."""
+    (rig.home / "prompts.json").unlink(missing_ok=True)
+
+
 def show(rig, body):  # noqa: F811
     """The site's sign-in address, with a page of ours behind it."""
     rig.page.unroute_all()
@@ -106,3 +112,51 @@ def test_a_right_answer_on_a_slow_page_is_not_asked_for_again(rig):  # noqa: F81
     rig.phone_answers(answers={"i0": "Rex"})
     until(lambda: answer, 40, "the agent's answer")
     assert answer["status"] == "filled" and not rig.pending_ids(), answer
+
+
+AWAY = """<h1>Sign in</h1><form method=post action="https://auth.example.net/in"><input name=user autocomplete=username><input id=p type=password><button>Sign in</button></form>"""
+
+
+def away(rig, html=AWAY):  # noqa: F811
+    """Put it on the site, with its form going to a second server; and what that one gets."""
+    rig.codes.posts.clear()
+    html = html.replace("https://auth.example.net", rig.codes.origin)
+    show(rig, html)
+    return rig.codes.posts
+
+
+def test_the_owner_is_told_where_else_a_page_sends_the_login(rig):  # noqa: F811
+    got = away(rig)
+    answer = rig.agent_asks(account="no-seed", fill="login")
+    assert rig.phone_answers().request.sends_to == rig.codes.origin
+    until(lambda: answer, 40, "the agent's answer")
+    assert len(got) == 1, answer
+
+
+def test_an_app_that_cannot_tell_the_owner_cannot_approve_it(rig):  # noqa: F811
+    got = away(rig)
+    answer = rig.agent_asks(account="no-seed", fill="login")
+    rig.phone_answers(unlinkable=True)
+    until(lambda: answer, 40, "the agent's answer")
+    assert "update it" in answer["detail"] and not got and rig.page.input_value("#p") == "", answer
+
+
+@pytest.mark.parametrize("first", [
+    AWAY.replace("https://auth.example.net/in", "/here"),
+    """<h1>Sign in</h1><form onsubmit="next(); return false"><input name=user autocomplete=username><button>Next</button></form>""",
+], ids=["changed-meanwhile", "only-on-the-second-page"])
+def test_a_login_does_not_go_to_an_address_that_the_owner_was_not_shown(rig, first):  # noqa: F811
+    got = away(rig, first + f"<script>const next = () => document.body.innerHTML = {AWAY!r}</script>")
+    answer = rig.agent_asks(account="no-seed", fill="login")
+    until(rig.pending_ids, 30, "the request")
+    if "/here" in first:
+        rig.page.evaluate("(to) => { document.forms[0].action = to; }", f"{rig.codes.origin}/in")
+    assert rig.phone_answers().request.sends_to is None
+    until(lambda: answer, 40, "the agent's answer")
+    assert "another address" in answer["detail"] and not got and rig.page.input_value("#p") == "", answer
+    rig.page.wait_for_timeout(200)
+    if "/here" not in first:  # asked again on that page, the phone names the address
+        answer = rig.agent_asks(account="no-seed", fill="login")
+        assert rig.phone_answers().request.sends_to == rig.codes.origin
+        until(lambda: answer, 40, "the agent's answer")
+        assert len(got) == 1, answer

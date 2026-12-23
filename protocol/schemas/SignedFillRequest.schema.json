@@ -370,6 +370,19 @@
           "title": "Reason",
           "type": "string"
         },
+        "sends_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The page's form sends the login or code to this other origin, read from the form by the extension. An approval must echo it.",
+          "title": "Sends To"
+        },
         "tab_title": {
           "default": "",
           "description": "The tab's title as Chrome reports it. Set by the page.",

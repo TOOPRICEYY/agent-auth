@@ -1338,6 +1338,7 @@ class FillIn(BaseModel):
     tab_title: str = ""
     guard: str = ""  # set by the native host when it runs in a guarded Chrome
     fields: dict | None = None  # what the page calls the fields the agent pointed out
+    sends_to: str = ""  # the other address that the page's form sends to
 
 
 async def _hung_up(request: Request) -> None:
@@ -1417,6 +1418,13 @@ async def _until_moved_on(body: FillIn):
         if not work.done():
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
+
+
+def _other_origin(url: str, origin: str) -> str | None:
+    """Where a page's form sends to, as the extension read it, if that is not the page's own address."""
+    from agent_auth.policy.engine import origin_of
+
+    return (other if (other := origin_of(url)) != origin else None) if url else None
 
 
 async def _browser_fill(body: FillIn):
@@ -1533,6 +1541,7 @@ async def _browser_fill(body: FillIn):
             texted=bool(wish and wish.texted),
             again=bool(wish and wish.repeats),
             ask=PageAsk(**wish.ask) if wish and wish.ask else None,
+            sends_to=_other_origin(body.sends_to, origin) if wish and not wish.ask else None,
             fields=page_fields(body.fields) if wish and wish.fields and not wish.ask else None,
             also_from=_page_budget(wish) if wish is not None and wish.in_open_tab and wish.asks <= 1 else None,
         )
