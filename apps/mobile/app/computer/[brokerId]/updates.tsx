@@ -7,7 +7,7 @@ import { Alert, RefreshControl, ScrollView, Text } from "react-native";
 
 import { explain, useComputer, useRead, useWrite } from "@/admin/hooks";
 import { computerLabel } from "@/storage/pairingStore";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, short } from "@/updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, extensionLine, short } from "@/updates/updates";
 import { Banner, Button, Heading, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -248,7 +248,7 @@ function Chromes({ status }: { status: UpdateStatus }) {
     <>
       <Heading>Chrome extension</Heading>
       {rows.map((b) => (
-        <Row key={b.name} title={b.name} detail={b.current ? "Up to date" : b.managed ? "Older. It starts on the new files by itself when no sign-in is under way" : "Loaded from a folder that updates do not reach"} />
+        <Row key={b.name} title={b.name} detail={extensionLine(b)} />
       ))}
       {other ? (
         <Text style={{ color: theme.muted }}>In that Chrome, once: open chrome://extensions, choose Load unpacked, and pick {status.extension?.folder}. From then on it follows updates by itself.</Text>

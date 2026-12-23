@@ -31,8 +31,8 @@ def _browsers(broker) -> list[dict]:
     if not want:
         return []
     return [
-        {"name": name, "version": version, "current": version == want, "managed": bool(version)}
-        for name, version in broker.agent_fills.extension_versions()
+        {"name": name, "version": version, "current": version == want, "managed": bool(version), "developer": developer}
+        for name, version, developer in broker.agent_fills.extension_versions()
     ]
 
 

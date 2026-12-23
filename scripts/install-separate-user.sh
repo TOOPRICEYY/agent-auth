@@ -394,6 +394,14 @@ usable() {  # $1 = interpreter: out of the login user's reach, and new enough
   [ -z "$found" ]
 }
 finish() {  # hand what the service account built to root, with nothing special left on it
+  if [ "$(uname -s)" = "Darwin" ]; then
+    # Marks such as "cannot be changed" (uchg), and access control lists: a
+    # second set of permissions that chown and chmod 755 leave in place, so
+    # the account that built it could still write.
+    chflags -hR 0 "$1"
+    chown -hR root "$1"
+    find "$1" -exec /bin/chmod -h -N {} +
+  fi
   chown -hR root "$1"
   chmod -R a-s,go-w "$1"
 }

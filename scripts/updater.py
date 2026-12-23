@@ -51,6 +51,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+AT_JOBS = ("/private/var/at/jobs", "/var/spool/cron/atjobs", "/var/spool/at", "/var/spool/atjobs")
 CONFIG = Path("/etc/agent-auth/update.json")
 UPDATER_PATH = "scripts/updater.py"
 # Files whose change the phone points out, by what they are.
@@ -301,25 +302,59 @@ class Machine:
     def clear_build(self) -> None:
         """An empty folder for the build account, and none of its programs left that could write there later."""
         self.stop_builder()
-        shutil.rmtree(self.build, ignore_errors=True)
+        discard(self.build)
         self.build.mkdir(mode=0o700)
         who = pwd.getpwnam(self.c["build_user"])
         os.chown(self.build, who.pw_uid, who.pw_gid)
 
     def stop_builder(self) -> None:
+        """Nothing of the build account runs, and nothing it left makes the system start something of it later."""
+        user = self.c["build_user"]
+
+        def running() -> bool:
+            return subprocess.run(["/usr/bin/pgrep", "-U", user], capture_output=True).returncode == 0
+
         for _ in range(50):
-            subprocess.run(["/usr/bin/pkill", "-KILL", "-U", self.c["build_user"]], capture_output=True)
-            if subprocess.run(["/usr/bin/pgrep", "-U", self.c["build_user"]], capture_output=True).returncode != 0:
-                return
+            subprocess.run(["/usr/bin/pkill", "-KILL", "-U", user], capture_output=True)
+            if not running():
+                # In this order: only a program of its own could leave another job behind.
+                self._drop_jobs(user)
+                if not running():
+                    return
             time.sleep(0.1)
         raise Refused("a program of the build account would not stop")
+
+    def _drop_jobs(self, user: str) -> None:
+        """What an account without rights can have started later: cron, at, and its own corner of launchd or systemd."""
+        uid = pwd.getpwnam(user).pw_uid
+
+        def quietly(*args: str) -> None:
+            if Path(args[0]).exists():
+                try:
+                    subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+
+        quietly("/usr/bin/crontab", "-u", user, "-r")
+        for spool in AT_JOBS:
+            try:
+                for job in Path(spool).iterdir():
+                    if job.lstat().st_uid == uid:
+                        job.unlink()
+            except OSError:
+                pass
+        if MAC:
+            for domain in ("user", "gui"):
+                quietly("/bin/launchctl", "bootout", f"{domain}/{uid}")
+        elif Path("/run/systemd/system").is_dir():
+            quietly("/usr/bin/loginctl", "disable-linger", user)
+            quietly("/usr/bin/loginctl", "terminate-user", user)
 
     def make(self, archive: bytes, name: str) -> Path:
         """Build the version as the build account; what comes back belongs to root and nothing in it is special."""
         versions = self.prefix / "versions"
         target = versions / name
-        if target.exists():
-            shutil.rmtree(target)
+        discard(target)
         self.clear_build()
         who = pwd.getpwnam(self.c["build_user"])
         (self.build / "src").mkdir(mode=0o700)
@@ -344,10 +379,10 @@ class Machine:
             seal(target)
         except BaseException:
             self.stop_builder()
-            shutil.rmtree(target, ignore_errors=True)
+            discard(target)
             raise
         finally:
-            shutil.rmtree(self.build, ignore_errors=True)
+            discard(self.build)
         return target
 
     def current(self) -> str:
@@ -431,7 +466,7 @@ class Machine:
         finally:
             trial.unlink(missing_ok=True)
             self.stop_builder()
-            shutil.rmtree(self.build, ignore_errors=True)
+            discard(self.build)
 
 
 def answers(port: int, path: str) -> bool:
@@ -445,8 +480,27 @@ def answers(port: int, path: str) -> bool:
         return False
 
 
+def unlock(path: str, st: os.stat_result) -> None:
+    """macOS: take off marks such as "cannot be changed", which the owner of a file may set and which stop root too."""
+    if getattr(st, "st_flags", 0):
+        os.chflags(path, 0, follow_symlinks=False)
+
+
+def discard(root: Path) -> None:
+    """Delete a tree another account may have built, whatever it did to keep it."""
+    if not os.path.lexists(root):
+        return
+    for base, dirs, files in os.walk(root):
+        for p in [base] + [os.path.join(base, n) for n in dirs + files]:
+            st = os.lstat(p)
+            if st.st_uid:  # a second name for a file of root's keeps its marks; the name goes all the same
+                unlock(p, st)
+    shutil.rmtree(root)
+
+
 def seal(root: Path) -> None:
     """Give a tree another account built to root. Refuse what could reach out of it."""
+    found: list[tuple[str, os.stat_result]] = []
     for base, dirs, files in os.walk(root):
         for name in ["."] + dirs + files:
             p = os.path.join(base, name) if name != "." else base
@@ -460,9 +514,18 @@ def seal(root: Path) -> None:
                     raise Refused(f"the build left a file with a second name: {os.path.relpath(p, root)}")
             elif not stat.S_ISDIR(st.st_mode):
                 raise Refused(f"the build left something that is not a file: {os.path.relpath(p, root)}")
-            os.lchown(p, os.getuid(), os.getgid())
-            if not stat.S_ISLNK(st.st_mode):
-                os.chmod(p, stat.S_IMODE(st.st_mode) & 0o755 | 0o444 | (0o111 if stat.S_ISDIR(st.st_mode) else 0))
+            found.append((p, st))
+    # Only now, when nothing in it is also something else's, is anything changed.
+    for p, st in found:
+        unlock(p, st)
+        os.lchown(p, os.getuid(), os.getgid())
+        if not stat.S_ISLNK(st.st_mode):
+            os.chmod(p, stat.S_IMODE(st.st_mode) & 0o755 | 0o444 | (0o111 if stat.S_ISDIR(st.st_mode) else 0))
+    if MAC:
+        # Access control lists: a second set of permissions, which ls -l hardly shows and chmod 755 leaves in
+        # place. One that said "the build account may write" would outlive the change of owner.
+        for i in range(0, len(found), 500):
+            subprocess.run(["/bin/chmod", "-h", "-N", *(p for p, _ in found[i : i + 500])], check=True, capture_output=True)
 
 
 def place_extension(venv: Path, prefix: Path, name: str) -> None:

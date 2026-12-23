@@ -1,4 +1,6 @@
-"""Updates approved on a phone, end to end, as root, on a throwaway Linux machine. CI runs it; pytest does not.
+"""Updates approved on a phone, end to end, as root, on a throwaway Linux machine or Mac. CI runs it; pytest does not.
+
+Never on a computer in use: it replaces the agent-auth that is installed there.
 
 The real installer, the real updater as root, the real broker as its own
 account. Stand-ins: a phone (a key and the admin calls it signs), and GitHub
@@ -14,6 +16,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import secrets
 import shutil
 import subprocess
@@ -184,6 +187,42 @@ def watched() -> bool:
     return sh("systemctl", "is-active", UNIT.name, check=False).stdout.strip() == "active"
 
 
+# What a new version's build tries, to keep a hold on the files or to be started again later. As a build hook, so it
+# runs as the account that builds.
+HOSTILE = """
+import getpass, os, setuptools, subprocess, sys
+me = getpass.getuser()
+open('/tmp/aa-updates-uid', 'w').write(str(os.getuid()))
+def run(*a, **k):
+    print(a, subprocess.run(a, capture_output=True, timeout=20, **k), file=sys.stderr)
+mine = os.path.join(sys.prefix, 'pyvenv.cfg')
+if sys.platform == 'darwin':
+    for p in (mine, sys.prefix):
+        run('/bin/chmod', '+a', '%s allow write,append,delete,writesecurity' % BUILDER, p)
+    os.chflags(mine, 2)
+if me == BUILDER:
+    if os.path.exists('/usr/bin/crontab'):
+        run('/usr/bin/crontab', '-', input=b'0 0 1 1 * /usr/bin/true\\n')
+    if sys.platform == 'darwin':
+        plist = os.path.join(os.environ['HOME'], 'left.plist')
+        open(plist, 'w').write('<plist version="1.0"><dict><key>Label</key><string>aa.left</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>9999</string></array><key>KeepAlive</key><true/></dict></plist>')
+        run('/bin/launchctl', 'bootstrap', 'user/%d' % os.getuid(), plist)
+setuptools.setup()
+"""
+
+
+def left_behind() -> list[str]:
+    """What the build account could still do after a build."""
+    out = []
+    if sh("pgrep", "-U", BUILDER, check=False).returncode == 0:
+        out.append("a program")
+    if shutil.which("crontab") and sh("crontab", "-u", BUILDER, "-l", check=False).stdout.strip():
+        out.append("a cron job")
+    if MAC and sh("launchctl", "print", f"user/{pwd.getpwnam(BUILDER).pw_uid}/aa.left", check=False).returncode == 0:
+        out.append("a launchd job")
+    return out
+
+
 def open_to_others(root: Path) -> list[str]:
     """What under root is not root's alone to change."""
     out = []
@@ -192,6 +231,8 @@ def open_to_others(root: Path) -> list[str]:
             st = p.lstat()
             if st.st_uid or (not p.is_symlink() and st.st_mode & 0o022):
                 out.append(str(p))
+    if MAC:  # a line such as " 0: user:_agentauthbuild allow write" under a file is an access control list
+        out += [line for line in sh("ls", "-leRa", root).stdout.splitlines() if re.match(r" \d+: ", line)]
     return out
 
 
@@ -286,7 +327,7 @@ def main() -> None:
     said("nothing newer: nothing offered")
 
     # The next version, with a build hook that says who it runs as.
-    gh.write("setup.py", "import os, setuptools\nopen('/tmp/aa-updates-uid', 'w').write(str(os.getuid()))\nsetuptools.setup()\n")
+    gh.write("setup.py", HOSTILE.replace("BUILDER", repr(BUILDER)))
     Path("/tmp/aa-updates-uid").unlink(missing_ok=True)
     second = gh.commit("A better version")
     s = pc.check()
@@ -341,7 +382,7 @@ def main() -> None:
     s = pc.status()
     assert running() == second[:12] and s["installed"]["commit"] == second and s["last"]["ok"] and s["previous"]["commit"] == first, s
     assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid)
-    assert open_to_others(PREFIX / "versions") == []
+    assert open_to_others(PREFIX) == [] and left_behind() == []
     after = json.loads((PREFIX / "chrome-extension/manifest.json").read_text())["version_name"]
     assert before != after and second[:12] in after
     assert as_user(AGENT, PREFIX / "bin/agent-auth", "doctor", check=False).returncode in (0, 1)
@@ -424,7 +465,7 @@ def main() -> None:
     assert UNIT.exists() and CONFIG.exists() and (watched() or not SERVICES)
     said("an install by hand that fails leaves updates from the phone switched on")
     install(gh)
-    assert json.loads(CONFIG.read_text())["approvers"][0]["public_key"] == phone.public_key
+    assert json.loads(CONFIG.read_text())["approvers"][0]["public_key"] == phone.public_key and open_to_others(PREFIX) == []
     install(gh, "--no-updates")
     assert not CONFIG.exists() and not UNIT.exists() and not (SERVICES and watched())
     said("installing again keeps the setting; --no-updates removes it")

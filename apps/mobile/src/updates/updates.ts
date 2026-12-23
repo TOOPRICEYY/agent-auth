@@ -56,7 +56,15 @@ export interface UpdateStatus {
   previous?: Version | null;
   offer?: Offer | null;
   last?: { action: "install" | "rollback" | "refused"; ok: boolean; from: string; to: string; at: number; detail: string } | null;
-  extension?: { folder: string; browsers: { name: string; version: string; current: boolean; managed: boolean }[] };
+  extension?: { folder: string; browsers: { name: string; version: string; current: boolean; managed: boolean; developer?: "on" | "off" | "" }[] };
+}
+
+/** One line on the extension in one Chrome. */
+export function extensionLine(b: NonNullable<UpdateStatus["extension"]>["browsers"][number]): string {
+  if (!b.managed) return "Loaded from a folder that updates do not reach";
+  if (b.developer === "off") return `${b.current ? "Up to date" : "Older, and still working"}, but Developer mode is off in that Chrome. Turn it on at chrome://extensions, or it stops when Chrome restarts and does not update`;
+  if (b.current) return "Up to date";
+  return b.developer === "on" ? "Older. It starts on the new files by itself when no sign-in is under way" : "Older. Reload it at chrome://extensions: agent-auth could not tell whether Developer mode is on there";
 }
 
 export interface UpdateApproval {

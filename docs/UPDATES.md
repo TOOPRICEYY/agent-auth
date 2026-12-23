@@ -71,7 +71,9 @@ Things that were decided on purpose:
   updates to become root, or to stay after it has been replaced.
 - **No code of a new version runs as root.** It is built by the build account,
   that account's programs are killed, and the result becomes root's plain
-  files: no links out, no second names, no special permissions.
+  files: no links out, no second names, no special permissions, and on a Mac
+  no access control lists or locked files. Jobs it left with cron, launchd or
+  systemd are removed as well.
 - **Except the updater itself.** It is one file, using Python's standard
   library and the system's `openssl` and `curl`. An update can replace it;
   otherwise you would have to go to the computer for that. The approval then
@@ -119,13 +121,19 @@ Developer mode on, **Load unpacked**, that folder. If it was loaded from
 another folder before, load it from this one instead. The Updates screen says
 which linked Chromes run the current files and which were loaded from
 somewhere updates do not reach. Leave Developer mode on: with it off, Chrome
-does not run extensions loaded this way.
+does not start extensions loaded this way. Before the extension reloads
+itself, agent-auth reads in Chrome's settings files whether it is on. If it is
+off, or cannot be told, the extension keeps running its old files and the
+Updates screen says so, since a reload would leave that Chrome without
+agent-auth until someone sat down at it.
 
 ## Keeping it working
 
 - `compat.json` holds the oldest iPhone build that works with this version.
   Raise it in the same pull request as a change that older apps cannot follow.
-  The phone then asks you to update the app first, and does not install.
+  The phone then asks you to update the app first, and does not install. It is
+  about signing in: an app from before the Updates screen can still approve
+  sign-ins, it only cannot start an update.
 - What an update can change is the code. Accounts, `sudoers` and the services'
   definitions are the installer's, and need it to be run again. The phone says
   when the installer changed.
@@ -134,10 +142,11 @@ does not run extensions loaded this way.
 
 ## Tested how
 
-`tests/updates_e2e.py` (Linux, root, in CI) installs for real and then plays
+`tests/updates_e2e.py` (root, in CI) installs for real and then plays
 each part of the table above: forged, altered, expired, repeated and misplaced
 approvals, a swapped archive, a rewound branch, a version that does not start
 and one that dies. `tests/test_updates.py` and
 `apps/mobile/src/__tests__/updates.test.ts` cover the rules, and
-`tests/test_extension_reload.py` the extension in Chromium. launchd, macOS
-accounts and Google Chrome itself have not been tried with this yet.
+`tests/test_extension_reload.py` the extension in Chromium. The first of
+these also runs on a Mac of GitHub's (`mac-updates.yml`), with launchd, macOS
+accounts and the system's `openssl`.

@@ -9,6 +9,7 @@ on:
       - "scripts/install-separate-user.sh"
       - "scripts/updater.py"
       - "src/agent_auth/updates.py"
+      - "src/agent_auth/chrome_profile.py"
       - "src/agent_auth/admin_api/update_ops.py"
       - "tests/updates_e2e.py"
       - ".github/workflows/mac-updates.yml"
@@ -27,4 +28,5 @@ jobs:
           python-version: "3.12"
       - run: pip install --require-hashes -r requirements.lock
       - run: pip install --no-deps -e . -e services/relay
+      - run: python -m pytest -q tests/test_updates.py tests/test_chrome_profile.py
       - run: sudo env "PATH=$PATH" python -u tests/updates_e2e.py

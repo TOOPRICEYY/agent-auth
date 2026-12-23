@@ -9,6 +9,9 @@ import importlib.util
 import io
 import json
 import os
+import stat
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -117,6 +120,21 @@ def test_a_tree_from_the_build_account_cannot_reach_outside(tmp_path):
     os.mkfifo(pipe / "p")
     with pytest.raises(updater.Refused, match="not a file"):
         updater.seal(pipe)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="access control lists and flags of macOS")
+def test_a_tree_from_the_build_account_keeps_no_hidden_permission(tmp_path):
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "f").write_text("x")
+    for p in (root, root / "f"):
+        subprocess.run(["/bin/chmod", "+a", "nobody allow write", p], check=True)
+        os.chflags(p, stat.UF_IMMUTABLE)
+    updater.seal(root)
+    assert "allow" not in subprocess.run(["/bin/ls", "-lea", root], capture_output=True, text=True, check=True).stdout
+    os.chflags(root / "f", stat.UF_IMMUTABLE)
+    updater.discard(root)
+    assert not root.exists()
 
 
 def test_the_inbox_is_read_as_data(tmp_path):

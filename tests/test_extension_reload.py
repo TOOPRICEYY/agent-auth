@@ -37,12 +37,13 @@ def test_it_reloads_once_per_version(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(shim))
     monkeypatch.setenv("AA_TEST_MANAGED", str(managed))
     monkeypatch.setattr(native_host, "extension_dir", lambda: managed)
-    # Chrome runs an unpacked extension only with developer mode on, which is where a person loads it.
-    prefs = tmp_path / "profile/Default/Preferences"
-    prefs.parent.mkdir(parents=True)
-    prefs.write_text(json.dumps({"extensions": {"ui": {"developer_mode": True}}}))
     rig = e2e.Rig(tmp_path)
     try:
+        # Chrome runs an unpacked extension only with Developer mode on. Set as a person would: macOS ignores it in a file.
+        page = rig.context.new_page()
+        page.goto("chrome://extensions")
+        page.evaluate("chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode: true})")
+        page.close()
 
         def ask(script: str):
             """Something from one of the extension's own pages; None while it is reloading, which closes them."""
