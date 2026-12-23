@@ -1,5 +1,5 @@
 import * as Crypto from "expo-crypto";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { Stack } from "expo-router";
 
@@ -45,6 +45,19 @@ const CODE_SAFETY = "A text may still be on its way. Give its code to nobody, an
 
 /** An address without the part that is the same for all of them. A plain http one keeps it. */
 const hostOf = (origin: string): string => origin.replace(/^https:\/\//, "");
+
+/** The page did not need an answer any more. What it asks next, if anything, opens by itself. */
+function WentOn({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) {
+  return (
+    <NextRequest
+      pairing={pairing}
+      isNext={(f) => f.kind === "fill" && carriesOn(asked, f.signed.request)}
+      words="The page went on, or the agent stopped waiting. Looking for a next step."
+      waitMs={15_000}
+      nothing={{ title: "No longer waiting", body: "The page went on, or the agent stopped waiting. Nothing more is asked of you now." }}
+    />
+  );
+}
 
 /** After picking one of the ways a page offers: Chrome presses it, and what the page shows next opens here by itself. */
 function PickWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) {
@@ -114,6 +127,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
 
   const ready = state.kind === "ready" ? state : null;
   const fill = mode === "fill" && ready ? (ready.request as FillRequest) : null;
+  // Kept for when it is withdrawn while open: a page that waited for another app goes on by itself once approved there.
+  const waited = useRef<{ pairing: Pairing; asked: FillRequest } | null>(null);
+  if (ready && fill?.ask && (fill.ask.kind === "wait" || waitsElsewhere(fill))) waited.current = { pairing: ready.pairing, asked: fill };
   // The narrower link unless the person picks the wider one, or the request needs it.
   const scopes = fill ? linkChoices(fill) : [];
   const scope = linkAs ?? scopes[0];
@@ -207,6 +223,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   }
   if (state.kind === "loading" || (ready && pinned === undefined)) return <Loading />;
   if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
+  if (state.kind === "gone" && state.why === "answered" && waited.current) return <WentOn {...waited.current} />;
   if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
   if (scanner.scanning) {
     return <ScannerView scanner={scanner} hint="In Chrome: the agent-auth extension's menu, then “Link your phone”." />;

@@ -62,7 +62,7 @@ export function Loading() {
 
 const GONE_TEXT: Record<Gone, { title: string; body: string }> = {
   expired: { title: "Too late", body: "This request ran out of time. If the agent still needs it, it will ask again." },
-  answered: { title: "No longer waiting", body: "This request was answered on another device, or the agent stopped waiting for it." },
+  answered: { title: "No longer waiting", body: "This request was answered on another device, the page went on without it, or the agent stopped waiting for it." },
   missing: { title: "Nothing to answer", body: "This request has expired or was withdrawn." },
   unsure: { title: "Not confirmed", body: "The request closed before this phone heard back. Check on the computer whether it went through." },
 };
