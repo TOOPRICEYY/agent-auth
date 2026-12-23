@@ -32,6 +32,7 @@ class Challenge(str, Enum):
     PASSKEY = "passkey"
     PUSH_2FA = "push_2fa"  # "approve the prompt on your phone"
     CAPTCHA = "captcha"
+    SECOND_STEP = "second_step"  # the login was taken; now: how shall we send you a code?
     UNKNOWN = "unknown"  # looks like a login wall, but we cannot tell what it wants
 
 

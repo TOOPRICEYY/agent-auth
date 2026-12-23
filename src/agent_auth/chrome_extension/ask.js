@@ -101,7 +101,11 @@ if (window.top === window) {
       }
       return card;
     });
-    main.replaceChildren(label, why, ...cards, lookAgain());
+    const missing = el("p", {
+      className: "muted",
+      textContent: "Only sites open in this Chrome are listed. If the one you want is missing, open its sign-in page in another tab, then look again.",
+    });
+    main.replaceChildren(label, why, ...cards, missing, lookAgain());
   }
 
   function heard(message) {

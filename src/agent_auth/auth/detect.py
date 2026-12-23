@@ -14,6 +14,8 @@ sites are tested.
 from __future__ import annotations
 
 import re
+from functools import cache
+from importlib.resources import files
 from typing import Any
 
 from agent_auth.auth import settle
@@ -111,6 +113,13 @@ _OFFERS = """() => [...document.querySelectorAll("a, button, [role=button], [rol
   .map((el) => (el.innerText || "").trim()).filter((t) => t.length > 3)"""
 
 
+@cache
+def _standing() -> str:
+    """The extension's own check for a second step, so that both browsers judge a page alike."""
+    source = files("agent_auth").joinpath("chrome_extension/standing.js").read_text(encoding="utf-8")
+    return "(" + source[source.index("export function standing"):].removeprefix("export ").strip() + ")"
+
+
 async def _visible(page: Any, selector: str) -> bool:
     try:
         return await page.locator(selector).count() > 0
@@ -149,6 +158,11 @@ async def detect(page: Any) -> Challenge:
         if _AUTH_APP.search(text):
             return Challenge.TOTP
         return Challenge.UNKNOWN  # a code box, but we cannot tell which kind
+    try:
+        if (await page.evaluate(_standing()))["second"]:
+            return Challenge.SECOND_STEP
+    except Exception:  # mid-navigation
+        pass
     if _PUSH.search(text):
         return Challenge.PUSH_2FA
     if await _visible(page, USERNAME):
