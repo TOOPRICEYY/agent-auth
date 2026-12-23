@@ -408,7 +408,9 @@ the extension changes:
   answer, made over the site's own words, and only while button and words
   still read the same. If the page changed meanwhile, or wants one more thing
   pressed, that is shown as a new offer, at most three in a request. Choosing
-  a round button and then the button that sends it on counts as one press.
+  a round button and then the button that sends it on is one offer, which
+  names both. Terms and prices are collected from the whole page; words in a
+  picture, a drawing or a frame are not seen.
   Those words come from the page, or from an agent that can write into the
   page, so they can lie; long ones are cut and say so.
 - **A code that was not taken is asked for again**, at most twice in a request.
