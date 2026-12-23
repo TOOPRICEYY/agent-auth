@@ -34,9 +34,14 @@ from agent_auth.approvals import signing  # noqa: E402
 from conftest import Phone  # noqa: E402
 from test_admin_api import App  # noqa: E402
 
-AGENT, SERVICE, BUILDER = "aa-test-agent", "agentauth", "agentauthbuild"
-PREFIX, STATE, CONFIG = Path("/opt/agent-auth"), Path("/var/lib/agent-auth-update"), Path("/etc/agent-auth/update.json")
-HOME = Path("/var/lib/agent-auth/.agent-auth")
+MAC = sys.platform == "darwin"
+AGENT = "aa-test-agent"
+SERVICE, BUILDER = ("_agentauth", "_agentauthbuild") if MAC else ("agentauth", "agentauthbuild")
+VAR = Path("/var/db" if MAC else "/var/lib")
+PREFIX, STATE, CONFIG = Path("/opt/agent-auth"), VAR / "agent-auth-update", Path("/etc/agent-auth/update.json")
+HOME = VAR / "agent-auth/.agent-auth"
+UNIT = Path("/Library/LaunchDaemons/com.agentauth.updater.plist" if MAC else "/etc/systemd/system/agent-auth-updater.path")
+SERVICES = MAC or Path("/run/systemd/system").exists()  # the system starts the updater itself; a container has nothing that does
 WORK = Path("/tmp/aa-updates")
 PORT = 19876
 
@@ -158,15 +163,36 @@ class Computer:
 
 
 def updater() -> None:
-    """What systemd does when the inbox is not empty. This machine may have no systemd.
-
-    Where it has, the real service may have taken the request already, and this run then
-    leaves at once. So wait until whoever has the lock is done."""
-    r = sh(sys.executable, "-I", PREFIX / "updater/updater.py", "run", check=False, cwd="/", env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
-    (WORK / "updater.log").open("a").write(r.stdout + r.stderr)
-    assert r.returncode == 0, r.stderr
+    """Until what is in the inbox has been dealt with: by launchd or systemd starting the installed updater, else by us."""
+    if SERVICES:
+        end = time.time() + 90
+        while any((STATE / "inbox").iterdir()):
+            assert time.time() < end, "the system did not start the updater"
+            time.sleep(0.1)
+    else:
+        r = sh(sys.executable, "-I", PREFIX / "updater/updater.py", "run", check=False, cwd="/", env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+        assert r.returncode == 0, r.stderr
+    # It empties the inbox first and holds this lock until it is done.
     with (STATE / "lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+
+
+def watched() -> bool:
+    """The system starts the updater when something arrives."""
+    if MAC:
+        return sh("launchctl", "print", "system/com.agentauth.updater", check=False).returncode == 0
+    return sh("systemctl", "is-active", UNIT.name, check=False).stdout.strip() == "active"
+
+
+def open_to_others(root: Path) -> list[str]:
+    """What under root is not root's alone to change."""
+    out = []
+    for base, dirs, files in os.walk(root):
+        for p in (Path(base, n) for n in ["", *dirs, *files]):
+            st = p.lstat()
+            if st.st_uid or (not p.is_symlink() and st.st_mode & 0o022):
+                out.append(str(p))
+    return out
 
 
 def slip_in(request: dict) -> dict:
@@ -180,7 +206,7 @@ def slip_in(request: dict) -> dict:
 
 
 def up() -> bool:
-    for _ in range(150):
+    for _ in range(600):
         try:
             return httpx.get(f"http://127.0.0.1:{PORT}/health", trust_env=False, timeout=2).status_code == 401
         except httpx.HTTPError:
@@ -206,7 +232,7 @@ def main() -> None:
     WORK.mkdir()
     WORK.chmod(0o755)
     if sh("id", AGENT, check=False).returncode:
-        sh("useradd", "-m", AGENT)
+        sh(*(["sysadminctl", "-addUser", AGENT] if MAC else ["useradd", "-m", AGENT]))
     gh = GitHub()
     phone = Phone("dev_updates_phone", "Test iPhone")
 
@@ -239,7 +265,8 @@ def main() -> None:
     config["env"]["NO_PROXY"] = config["env"]["no_proxy"] = "127.0.0.1"
     config["health_limit_s"] = 30  # a broken version is given up on sooner than on a real computer
     CONFIG.write_text(json.dumps(config))
-    subprocess.Popen(["sudo", "-n", "-H", "-u", SERVICE, str(PREFIX / "bin/agent-auth"), "serve"], cwd="/", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not MAC:  # there launchd runs the broker, from boot on
+        subprocess.Popen(["sudo", "-n", "-H", "-u", SERVICE, str(PREFIX / "bin/agent-auth"), "serve"], cwd="/", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     assert up()
     pc = Computer(phone, broker_id, pub)
     pc.open()
@@ -314,7 +341,7 @@ def main() -> None:
     s = pc.status()
     assert running() == second[:12] and s["installed"]["commit"] == second and s["last"]["ok"] and s["previous"]["commit"] == first, s
     assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid)
-    assert sh("bash", "-c", f"find {PREFIX}/versions ! -user root -o -perm /022 ! -type l | head -1").stdout == ""
+    assert open_to_others(PREFIX / "versions") == []
     after = json.loads((PREFIX / "chrome-extension/manifest.json").read_text())["version_name"]
     assert before != after and second[:12] in after
     assert as_user(AGENT, PREFIX / "bin/agent-auth", "doctor", check=False).returncode in (0, 1)
@@ -394,15 +421,12 @@ def main() -> None:
     lock.write_text("no-such-package-agent-auth==1.0 --hash=sha256:" + "0" * 64 + "\n")
     assert install(gh, check=False).returncode and running() == second[:12]
     lock.write_text(good)
-    unit = Path("/etc/systemd/system/agent-auth-updater.path")
-    assert unit.exists() and CONFIG.exists()
-    if Path("/run/systemd/system").exists():
-        assert sh("systemctl", "is-active", unit.name, check=False).stdout.strip() == "active"
+    assert UNIT.exists() and CONFIG.exists() and (watched() or not SERVICES)
     said("an install by hand that fails leaves updates from the phone switched on")
     install(gh)
     assert json.loads(CONFIG.read_text())["approvers"][0]["public_key"] == phone.public_key
     install(gh, "--no-updates")
-    assert not CONFIG.exists() and not unit.exists()
+    assert not CONFIG.exists() and not UNIT.exists() and not (SERVICES and watched())
     said("installing again keeps the setting; --no-updates removes it")
     print("all good")
 
@@ -410,6 +434,11 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
+    except BaseException:
+        for log in (Path("/var/log/agent-auth-updater.log"), HOME / "daemon.log", STATE / "outbox/status.json"):
+            if log.exists():
+                print(f"--- {log}\n{log.read_text()[-4000:]}", file=sys.stderr)
+        raise
     finally:
         subprocess.run(["pkill", "-u", SERVICE, "-f", "agent-auth serve"])
         Path("/tmp/aa-updates-uid").unlink(missing_ok=True)

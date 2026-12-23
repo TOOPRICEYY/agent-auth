@@ -1,0 +1,30 @@
+name: mac-updates
+
+# Updates approved on a phone, on a Mac that is thrown away afterwards: the
+# real installer, launchd, macOS accounts and the system's own openssl. Only
+# when a part of it changes, since macOS runners can take long to get.
+on:
+  pull_request:
+    paths:
+      - "scripts/install-separate-user.sh"
+      - "scripts/updater.py"
+      - "src/agent_auth/updates.py"
+      - "src/agent_auth/admin_api/update_ops.py"
+      - "tests/updates_e2e.py"
+      - ".github/workflows/mac-updates.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  updates-mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --no-deps -e . -e services/relay
+      - run: sudo env "PATH=$PATH" python -u tests/updates_e2e.py
