@@ -74,7 +74,8 @@ export const pageText = (words: string | undefined): string =>
 export const pageLine = (words: string | undefined): string =>
   pageText(words)
     .replace(/\n+/g, " ")
-    .replace(/["\u201c-\u201f\u2033\u2036\u275d\u275e\u301d-\u301f\uff02\u00ab\u00bb]/g, "'");
+    .replace(/["\u201c-\u201f\u02ba\u02dd\u02ee\u05f4\u2033\u2034\u2036\u2037\u275d\u275e\u3003\u301d-\u301f\uff02\u00ab\u00bb]/g, "'")
+    .replace(/['\u2018-\u201b\u02b9\u02bb-\u02bd\u05f3\u2032\u2035`\u00b4]{2,}/g, "'");
 
 export const clip = (words: string, max: number): string => (words.length > max ? `${words.slice(0, max - 1).trimEnd()}…` : words);
 
@@ -89,7 +90,7 @@ export const ownCodeFits = (request: FillRequest, deviceId: string): boolean =>
 export const waitsElsewhere = (request: FillRequest): boolean => !!request.ask && !request.ask.inputs?.length && !request.ask.choices?.length;
 
 /** A number to match, as sites show them: digits, or a letter or two with them. Anything else is just the page's words. */
-export const isMatchNumber = (show: string): boolean => /^(?=.*\d)[\dA-Z]{1,8}$/.test(show.replace(/[ -]/g, ""));
+export const isMatchNumber = (show: string): boolean => /^(?=.*\d)(?!(?:\d*[A-Z]){3})[\dA-Z]{1,8}$/.test(show.replace(/[ -]/g, ""));
 
 /** The box is for a code: a whole message may be pasted into it, and iPhone may offer the code. */
 export const isCodeBox = (ask: PageAsk): boolean => ask.kind === "code" && ask.inputs?.length === 1 && ask.inputs[0].keyboard === "number" && (ask.inputs[0].max_length ?? 10) <= 10;

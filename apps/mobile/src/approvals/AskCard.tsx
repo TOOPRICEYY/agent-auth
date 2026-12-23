@@ -2,9 +2,8 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { type Typed, isCodeBox, isMatchNumber, own, pageLine, pageText } from "@/fill/ask";
-import { codeFrom } from "@/otp/capture";
 import type { ChosenFields, PageAsk } from "@/protocol/types";
-import { Card, rs } from "@/ui/request";
+import { Card, ForeignCode, rs, useCodeEntry } from "@/ui/request";
 import { useReveal } from "@/ui/RequestFrame";
 import { useTheme } from "@/ui/theme";
 
@@ -29,6 +28,8 @@ const HEADING: Record<string, string> = {
 
 interface AskProps {
   ask: PageAsk;
+  /** The addresses a code may be for: the page's and the login's. */
+  origins: string[];
   site: string;
   /** This phone works out the code itself, unless the person would rather type one. */
   own: boolean;
@@ -41,22 +42,23 @@ interface AskProps {
 }
 
 /** One step of a sign-in as the page puts it: its words, a number to match, ways to pick from, boxes to fill in. */
-export function AskCard({ ask, site, own: works, onType, typed, onChange, picked, onPick, disabled }: AskProps) {
+export function AskCard({ ask, site, origins, own: works, onType, typed, onChange, picked, onPick, disabled }: AskProps) {
   const theme = useTheme();
   const show = pageLine(ask.show);
   const number = isMatchNumber(show);
   const says = pageText(ask.says);
   const inputs = ask.inputs ?? [];
   const choices = ask.choices ?? [];
-  const elsewhere = ask.kind === "wait" || number;
+  const bare = inputs.length === 0 && choices.length === 0;
+  const waits = ask.kind === "wait" || number;
   const plain = [rs.body, rs.left, { color: theme.text }];
   const note = [rs.small, { color: theme.muted }];
-  // Before the boxes, where it is read in time. A box for a code comes first, as what may go in it is plain.
+  // Before the boxes, where it is read in time.
   const warning =
     inputs.length > 0 && !works ? (
       <Text style={plain}>
-        <Text style={rs.bold}>Never type your iPhone passcode, a card PIN or another site&apos;s password here.</Text> agent-auth does not ask
-        for them. This is {site} asking.
+        <Text style={rs.bold}>Never type your iPhone passcode, a card PIN, or a password or code of another site here.</Text> agent-auth
+        never asks for them.
       </Text>
     ) : null;
   return (
@@ -72,7 +74,7 @@ export function AskCard({ ask, site, own: works, onType, typed, onChange, picked
           </Text>
         </>
       ) : null}
-      {elsewhere ? (
+      {waits ? (
         <>
           <Text style={plain}>
             Open the site&apos;s own app, on this phone or wherever you have it
@@ -81,8 +83,17 @@ export function AskCard({ ask, site, own: works, onType, typed, onChange, picked
           <Text style={[plain, rs.bold]}>
             Do that only if you expected this and that app asks about the same site and sign-in. If not, deny here and there.
           </Text>
-          <Text style={note}>Approving there is what signs Chrome in. The button below only tells Chrome to go on.</Text>
         </>
+      ) : bare ? (
+        <Text style={[plain, rs.bold]}>
+          The page wants something done elsewhere, and agent-auth cannot tell what. Do it only if you expected it and it is about this same
+          site and sign-in. If not, deny.
+        </Text>
+      ) : null}
+      {bare ? (
+        <Text style={plain}>What you do there is what signs Chrome in. The button below only tells Chrome to go on, and sends nothing of yours.</Text>
+      ) : waits ? (
+        <Text style={plain}>Once you have approved there, the page should go on by itself and this request closes.</Text>
       ) : null}
       {says || (show && !number) ? (
         <>
@@ -93,7 +104,7 @@ export function AskCard({ ask, site, own: works, onType, typed, onChange, picked
       ) : null}
       {ask.cut ? <Text style={note}>The page said more than fits here.</Text> : null}
 
-      {isCodeBox(ask) ? null : warning}
+      {warning}
       {inputs.length > 0 ? (
         <Text style={note}>
           {works ? "The box, by the page's name for it:" : inputs.length > 1 ? "Its boxes, by the page's names for them:" : "Its box, by the page's name for it:"}
@@ -116,15 +127,18 @@ export function AskCard({ ask, site, own: works, onType, typed, onChange, picked
             input={input}
             code={isCodeBox(ask)}
             value={own(typed, input.id) ?? ""}
+            origins={origins}
             onChange={(value) => onChange({ ...typed, [input.id]: value })}
           />
         ))
       )}
-      {isCodeBox(ask) ? warning : null}
 
       {choices.length > 0 ? (
         <>
-          <Text style={note}>{inputs.length > 0 ? "Or pick another way the page offers, in its own words:" : "What the page offers, in its own words:"}</Text>
+          <Text style={plain}>
+            Your pick is pressed on the page and can change your account, so read all of it.
+          </Text>
+          <Text style={note}>{inputs.length > 0 ? "Or, instead of typing, pick what else the page offers, in its own words:" : "What the page offers, in its own words:"}</Text>
           {choices.map((choice) => {
             const on = picked === choice.id;
             const small = pageText(choice.says);
@@ -153,34 +167,33 @@ export function AskCard({ ask, site, own: works, onType, typed, onChange, picked
               </Pressable>
             );
           })}
-          <Text style={plain}>
-            Your pick is pressed on the page. It can change your account, so read it first. Nothing else of yours is sent, and this phone
-            asks again for whatever comes next.
-          </Text>
+          <Text style={note}>Nothing else of yours is sent, and this phone asks again for whatever comes next.</Text>
         </>
       ) : null}
     </Card>
   );
 }
 
-function AnswerBox(props: { input: NonNullable<PageAsk["inputs"]>[number]; code: boolean; value: string; onChange: (v: string) => void }) {
+function AnswerBox(props: { input: NonNullable<PageAsk["inputs"]>[number]; code: boolean; origins: string[]; value: string; onChange: (v: string) => void }) {
   const theme = useTheme();
   const { input, code, value, onChange } = props;
   const [shown, setShown] = useState(false);
   const reveal = useReveal();
+  const { enter, foreign } = useCodeEntry(props.origins, (v) => onChange(v.slice(0, max)));
   const label = pageLine(input.label) || "no name";
   const hidden = !!input.secret && !shown;
   const max = input.max_length ?? 64;
   return (
     <View style={styles.box}>
       <PageWords>{label}</PageWords>
+      <ForeignCode domain={foreign} />
       <View style={[styles.row, { borderColor: theme.muted, backgroundColor: theme.bg }]}>
         <TextInput
           value={value}
-          // A whole message can be pasted where a code goes, so that box is not cut short before the code is found in it.
-          onChangeText={(t) => onChange(code ? codeFrom(t).slice(0, max) : t)}
+          // Cut to length here and not by the box itself, which would do it before the code is found in a pasted
+          // message, or before the spaces that came along are dropped.
+          onChangeText={(t) => (code ? enter(t) : onChange((input.secret ? t : t.trimStart()).slice(0, max)))}
           onFocus={reveal}
-          maxLength={code ? undefined : max}
           secureTextEntry={hidden}
           keyboardType={input.keyboard === "number" ? "number-pad" : "default"}
           // Also puts a Done key above the number pad, which has none of its own.
@@ -216,19 +229,21 @@ const PART: Record<string, string> = {
   username: "Your username goes into the box the page calls:",
   password: "Your password goes into the box the page calls:",
   code: "The code goes into the box the page calls:",
-  button: "Then Chrome presses what the page calls:",
+  button: "Then Chrome presses this, which sends or publishes what is in the boxes:",
 };
+
+const rank = (what: string): number => ["button", "password"].indexOf(what);
 
 /** Which boxes the agent chose, so that a password headed for the wrong one can be seen and stopped. */
 export function FieldsCard({ fields }: { fields: ChosenFields }) {
   const theme = useTheme();
   const color = fields.differs ? theme.warnText : theme.text;
   // The password's box is the one that matters when something is off.
-  const parts = fields.differs ? [...fields.parts].sort((a, b) => Number(b.what === "password") - Number(a.what === "password")) : fields.parts;
+  const parts = fields.differs ? [...fields.parts].sort((a, b) => rank(b.what) - rank(a.what)) : fields.parts;
   return (
     <Card tone={fields.differs ? "warn" : "plain"}>
       <Text accessibilityRole="header" style={[rs.body, rs.left, rs.bold, { color }]}>
-        {fields.differs ? "The agent chose other boxes than agent-auth would. Deny if your password would not go into a password box." : "Where it goes"}
+        {fields.differs ? "The agent wants your login in other boxes than agent-auth would use. Deny if your password would not go into a password box." : "Where it goes"}
       </Text>
       {parts.map((part, i) => (
         <View key={i} style={styles.part}>
@@ -236,7 +251,7 @@ export function FieldsCard({ fields }: { fields: ChosenFields }) {
           <PageWords>{pageLine(part.label) || "no name"}</PageWords>
         </View>
       ))}
-      {fields.differs ? null : (
+      {fields.differs !== false ? null : (
         <Text style={[rs.small, { color: theme.muted }]}>The agent chose these, and agent-auth would have chosen the same.</Text>
       )}
     </Card>

@@ -288,6 +288,8 @@ export interface FillRequest {
   text_offer?: { button: string; says: string };
   /** The site has been told to text the code this request asks for. */
   texted?: boolean;
+  /** The page asks once more after it was given a code: that one was not taken, or it wants another. */
+  again?: boolean;
   /** What the page asks at this step, for the person to answer here. See fill/ask.ts. */
   ask?: PageAsk;
   /** The agent, not agent-auth, chose which boxes on the page to use. */

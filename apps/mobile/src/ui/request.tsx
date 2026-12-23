@@ -7,7 +7,7 @@ import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
 import { pageLine } from "@/fill/ask";
-import { codeFrom } from "@/otp/capture";
+import { codeFrom, codeOfAnother } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
 import { ago } from "./controls";
@@ -42,7 +42,7 @@ export function ActionButton(props: {
         pressed ? rs.pressed : null,
       ]}
     >
-      {props.busy ? <ActivityIndicator color={text} /> : <Text maxFontSizeMultiplier={props.maxScale} style={[props.small ? rs.smallButtonText : rs.buttonText, { color: text }]}>{props.label}</Text>}
+      {props.busy ? <ActivityIndicator color={text} /> : <Text maxFontSizeMultiplier={props.maxScale} numberOfLines={props.maxScale ? 2 : undefined} style={[props.small ? rs.smallButtonText : rs.buttonText, { color: text }]}>{props.label}</Text>}
     </Pressable>
   );
 }
@@ -167,18 +167,18 @@ export function useAnnounce(text: string | null) {
   }, [text]);
 }
 
-export function ErrorText({ text }: { text: string | null }) {
+export function ErrorText({ text, maxScale }: { text: string | null; maxScale?: number }) {
   const theme = useTheme();
   useAnnounce(text);
   return text ? (
-    <Text accessibilityRole="alert" style={[rs.body, { color: theme.deny }]}>
+    <Text accessibilityRole="alert" maxFontSizeMultiplier={maxScale} style={[rs.body, { color: theme.deny }]}>
       {text}
     </Text>
   ) : null;
 }
 
 /** After Face ID, until the relay has the answer. Without it the spinner reads as "done, closing". */
-export function SendingLabel({ id }: { id: string }) {
+export function SendingLabel({ id, maxScale }: { id: string; maxScale?: number }) {
   const theme = useTheme();
   const answer = useOutbox().find((a) => a.id === id && a.state === "sending");
   const text = answer
@@ -186,7 +186,7 @@ export function SendingLabel({ id }: { id: string }) {
     : null;
   useAnnounce(text);
   return text ? (
-    <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
+    <Text accessibilityRole="alert" maxFontSizeMultiplier={maxScale} style={[rs.body, { color: theme.text }]}>
       {text}
     </Text>
   ) : null;
@@ -231,14 +231,35 @@ export function NoKeysCard() {
 
 export const isCode = (otp: string) => /^\d{4,10}$/.test(otp);
 
-export function OtpInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+/**
+ * Takes in what was typed or pasted where a code goes. A message that names
+ * another website is not used, and `foreign` then says which one it named.
+ */
+export function useCodeEntry(origins: string[], onChange: (v: string) => void) {
+  const [foreign, setForeign] = useState<string | null>(null);
+  const enter = (text: string) => {
+    const other = codeOfAnother(text, origins);
+    setForeign(other);
+    onChange(other ? "" : codeFrom(text));
+  };
+  return { enter, foreign };
+}
+
+export function ForeignCode({ domain }: { domain: string | null }) {
+  return <ErrorText text={domain && `That message says its code is for ${domain}, not for this site, so it was not used. If this site asked for it, deny.`} />;
+}
+
+export function OtpInput({ value, onChange, origins }: { value: string; onChange: (v: string) => void; origins: string[] }) {
   const theme = useTheme();
+  const { enter, foreign } = useCodeEntry(origins, onChange);
   return (
     <Card>
       <Text style={[rs.label, { color: theme.muted }]}>Code the site sent you</Text>
+      <Text style={[rs.body, rs.left, { color: theme.text }]}>If the message names another site or app, deny.</Text>
+      <ForeignCode domain={foreign} />
       <TextInput
         value={value}
-        onChangeText={(t) => onChange(codeFrom(t))}
+        onChangeText={enter}
         keyboardType="number-pad"
         returnKeyType="done"
         textContentType="oneTimeCode"
@@ -256,9 +277,9 @@ export function OtpInput({ value, onChange }: { value: string; onChange: (v: str
 }
 
 /** The code a request asks for: worked out by this phone if it holds the login's seed, with typing one as the way out. */
-export function CodeCard(props: { own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void }) {
+export function CodeCard(props: { own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void; origins: string[] }) {
   const theme = useTheme();
-  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} />;
+  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} origins={props.origins} />;
   return (
     <Card>
       <Text style={[rs.label, { color: theme.muted }]}>Authenticator code</Text>

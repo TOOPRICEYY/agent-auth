@@ -35,7 +35,7 @@ import {
   rs,
   useScanner,
 } from "@/ui/request";
-import { FOOTER_SCALE, ReasonLine, RequestFrame, SiteLine } from "@/ui/RequestFrame";
+import { FOOTER_SCALE, FooterNote, ReasonLine, RequestFrame, SiteLine } from "@/ui/RequestFrame";
 import { Chip } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -234,12 +234,15 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const linking = scopes.length > 0 && !waiting;
   const way = ask?.choices?.find((c) => c.id === picked);
   const site = hostOf(request.origin);
+  const origins = [request.origin, ...(fill?.login_origin ? [fill.login_origin] : [])];
+  // Not the green button for what agent-auth itself would not have done, or for an address it does not know.
+  const doubtful = !!fill?.fields?.differs || linking;
   const asker = mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified):" : "The agent says (unverified):";
 
   const primary = mismatch ? null : picking && !way ? (
     <View style={{ minHeight: 50, justifyContent: "center" }}>
       <Text maxFontSizeMultiplier={FOOTER_SCALE} style={[rs.body, { color: theme.muted }]}>
-        Pick one above
+        {ask?.kind === "wait" ? "Waiting for you there" : "Pick one above"}
       </Text>
     </View>
   ) : picking ? (
@@ -258,9 +261,8 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   ) : (
     <ActionButton
       maxScale={FOOTER_SCALE}
-      // Not the green one when agent-auth itself would not have done this.
-      color={fill?.fields?.differs ? theme.deny : theme.approve}
-      outline={!!fill?.fields?.differs}
+      color={doubtful ? theme.deny : theme.approve}
+      outline={doubtful}
       label={
         waiting
           ? "I've approved it there"
@@ -284,8 +286,12 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const footer = (
     <>
       {agent ? <ReasonLine reason={request.reason} label={asker} /> : null}
-      <ErrorText text={error} />
-      <SendingLabel id={id} />
+      {error || sending ? (
+        <FooterNote>
+          <ErrorText text={error} maxScale={FOOTER_SCALE} />
+          <SendingLabel id={id} maxScale={FOOTER_SCALE} />
+        </FooterNote>
+      ) : null}
       <SiteLine origin={request.origin} secondsLeft={secondsLeft} />
       <View style={{ flexDirection: "row", gap: 10 }}>
         <View style={{ flex: 1 }}>
@@ -314,10 +320,14 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
     <AskCard
       ask={ask}
       site={site}
+      origins={origins}
       own={ownCode && !typing}
       onType={() => setTyping(true)}
       typed={typed}
-      onChange={setTyped}
+      onChange={(t) => {
+        setTyped(t);
+        setPicked(null); // typing is the later choice, so the button must not still send the pick
+      }}
       picked={picked}
       onPick={setPicked}
       disabled={busy}
@@ -329,7 +339,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       <Text accessibilityRole="header" style={[rs.body, rs.left, rs.bold, { color: theme.warnText }]}>
         {site} is not {hostOf(fill.login_origin ?? "")}. It could be a fake. Deny unless you know both belong to the same company.
       </Text>
-      {!linking || offer || (picking && inputs === 0) ? (
+      {!linking || offer || picking ? (
         <Text style={[rs.body, rs.left, { color: theme.warnText }]}>The two are not linked on this phone. Answering this step does not link them or send any of your login.</Text>
       ) : (
         <>
@@ -343,12 +353,12 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
               <Chip label="Codes and password" selected={scope === "all"} disabled={busy} onPress={() => setLinkAs("all")} />
             </View>
           ) : null}
-          <Text style={[rs.small, { color: theme.warnText }]}>Only the first approver paired with this computer can link addresses.</Text>
+          <Text style={[rs.small, { color: theme.warnText }]}>You can unlink them later in this computer&apos;s Sites. Only the phone or Mac paired with it first can link.</Text>
         </>
       )}
     </Card>
   ) : null;
-  const stranger = !pinned && !mismatch ? (
+  const stranger = !pinned && !mismatch && (!keyless || picking || offer) ? (
     <Card tone="warn">
       <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
         This Chrome is not linked to this phone yet. If you are not at that computer, deny.
@@ -371,12 +381,17 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           </Text>
           <Text style={[rs.small, { color: theme.warnText }]}>
             {fill?.follows
-              ? "This is the next step of the sign-in you just approved."
+              ? `This is the next step of the sign-in you just approved${fill.login_origin ? ", now at another address" : ""}.`
               : mode === "fill"
-                ? "Nobody clicked in Chrome. The agent can read the page it fills, so approve only if you want it signed in here now."
+                ? "Nobody clicked in Chrome. The agent may be able to read what is filled in, so approve only if you want it signed in here now."
                 : sessionAskedBy(request as SessionRequest).body}
           </Text>
         </Card>
+      ) : null}
+      {fill?.again === true && !offer ? (
+        <Text style={[rs.body, rs.left, { color: theme.text }]}>
+          The page asks for a code once more. The last one was not taken, or the site wants another.
+        </Text>
       ) : null}
       {fill?.texted ? (
         <Text style={[rs.body, rs.left, { color: theme.text }]}>The site was asked to text you a code. Type it below when it arrives.</Text>
@@ -441,7 +456,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
               </Text>
               <Text style={[rs.small, { color: theme.muted }]}>
                 Encrypted until it reaches {pinned ? pinned.name : "the extension"}, so nothing on the way can read it.
-                {agent ? " The agent may be able to read it on the page." : ""}
+                {agent && fill?.follows ? " The agent may be able to read it on the page." : ""}
               </Text>
             </>
           ) : (
@@ -487,9 +502,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </Card>
       ) : null}
 
-      {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} /> : null}
+      {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={origins} /> : null}
 
-      {fill?.can_text && !offer && choices === 0 && !mismatch ? (
+      {fill?.can_text && !fill.text_offer && choices === 0 && !mismatch ? (
         <>
           <ActionButton color={theme.accent} outline label="Text me instead" disabled={busy} onPress={() => void answer("text")} />
           <Text style={[rs.small, { color: theme.muted, textAlign: "center" }]}>

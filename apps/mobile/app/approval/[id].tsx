@@ -211,7 +211,7 @@ function ApprovalScreen({ id }: { id: string }) {
 
       {keyless ? <NoKeysCard /> : null}
 
-      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} /> : null}
+      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={[request.origin]} /> : null}
 
       <ErrorText text={error} />
       <SendingLabel id={id} />

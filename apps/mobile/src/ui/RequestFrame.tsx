@@ -132,13 +132,14 @@ export function ReasonLine({ reason, label }: { reason: string | undefined; labe
   const crowded = useContext(Crowded);
   const [opened, setOpened] = useState(false);
   const said = pageLine(reason);
-  const long = said.length > SHORT;
+  // Letters of other scripts can be several times as wide, so they always get the choice.
+  const long = said.length > SHORT || /[^\u0000-\u024f\u2010-\u2026]/.test(said);
   const whole = opened && !crowded;
   const words = (
     <Text
       maxFontSizeMultiplier={FOOTER_SCALE}
       style={[rs.left, styles.reason, { color: theme.text }]}
-      numberOfLines={crowded ? 1 : long && !whole ? 3 : undefined}
+      numberOfLines={crowded ? 1 : whole ? undefined : 3}
     >
       {said ? `“${said}”` : "No reason was given."}
     </Text>
@@ -166,6 +167,15 @@ export function ReasonLine({ reason, label }: { reason: string | undefined; labe
   );
 }
 
+/** What went wrong or is still going on, never so tall that it takes the buttons off the screen. */
+export function FooterNote({ children }: { children: ReactNode }) {
+  return (
+    <ScrollView style={styles.note} scrollsToTop={false}>
+      {children}
+    </ScrollView>
+  );
+}
+
 /** Which site this is about and how long is left, still in view at the end of a long request. */
 export function SiteLine({ origin, secondsLeft }: { origin: string; secondsLeft: number }) {
   const theme = useTheme();
@@ -188,6 +198,7 @@ const styles = StyleSheet.create({
   reason: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
   // Ends half way through a line, which shows that there is more.
   whole: { maxHeight: 187 },
+  note: { flexGrow: 0, maxHeight: 88 },
   site: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
   shrink: { flexShrink: 1 },
 });
