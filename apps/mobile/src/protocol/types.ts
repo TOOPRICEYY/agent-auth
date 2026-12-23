@@ -288,6 +288,33 @@ export interface FillRequest {
   text_offer?: { button: string; says: string };
   /** The site has been told to text the code this request asks for. */
   texted?: boolean;
+  /** The page asks once more after it was given a code: that one was not taken, or it wants another. */
+  again?: boolean;
+  /** What the page asks at this step, for the person to answer here. See fill/ask.ts. */
+  ask?: PageAsk;
+  /** The agent, not agent-auth, chose which boxes on the page to use. */
+  fields?: ChosenFields;
+}
+
+/** One step of a sign-in in the page's own words. Written by the web page: show it as such. */
+export interface PageAsk {
+  /** "ways", "code", "question", "wait", or one this app does not know yet. */
+  kind: string;
+  says?: string;
+  choices?: { id: string; label: string; says?: string }[];
+  inputs?: { id: string; label: string; keyboard?: "number" | "text"; secret?: boolean; max_length?: number }[];
+  /** A number to match in the site's own app. */
+  show?: string;
+  /** The computer shortened the page's words. */
+  cut?: boolean;
+}
+
+export interface ChosenFields {
+  by: "agent";
+  /** agent-auth would have picked other boxes. */
+  differs?: boolean;
+  /** `what`: "username", "password", "code" or "button". `label`: the page's own name for it. */
+  parts: { what: string; label: string }[];
 }
 
 /** What a linked address may get from a login: only its codes, or the password too. */
@@ -316,8 +343,14 @@ export interface FillDecision {
   asked_by?: "agent";
   /** With a deny of an agent's request: the agent may not ask on this site again. */
   never_for_agent?: boolean;
-  /** With a deny of a request that has `can_text`: have the site text a code. */
-  instead?: "text";
+  /** With a deny. "text", of a request that has `can_text`: have the site text a code. "pick": press `picked` on the page. */
+  instead?: "text" | "pick";
+  /** With `instead: "pick"`: the id of the way the person chose. */
+  picked?: string;
+  /** With an approval: what was typed into the boxes in `ask`, each sealed to the extension as `otp` is. */
+  answers?: { id: string; box: SealedText }[];
+  /** 2: this phone's signed word that its screen showed `ask` and `fields`. */
+  screen?: 2;
   /** With an approval: this phone's signed word that its screen named the address the login is saved for. */
   login_origin?: string;
   /** With an approval of a "ask" link: how far to link the two addresses. */

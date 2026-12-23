@@ -1,12 +1,13 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useFocusEffect } from "expo-router";
-import { type ReactNode, useCallback, useRef, useState } from "react";
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
-import { codeFrom } from "@/otp/capture";
+import { pageLine } from "@/fill/ask";
+import { codeFrom, codeOfAnother } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
 import { ago } from "./controls";
@@ -22,12 +23,15 @@ export function ActionButton(props: {
   disabled?: boolean;
   small?: boolean;
   busy?: boolean;
+  /** How far the text may grow with the phone's text size, where the button has to share a small space. */
+  maxScale?: number;
 }) {
   const theme = useTheme();
   const text = props.outline ? props.color : theme.onFill;
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={props.label}
       accessibilityState={{ disabled: !!props.disabled, busy: !!props.busy }}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -38,7 +42,7 @@ export function ActionButton(props: {
         pressed ? rs.pressed : null,
       ]}
     >
-      {props.busy ? <ActivityIndicator color={text} /> : <Text style={[props.small ? rs.smallButtonText : rs.buttonText, { color: text }]}>{props.label}</Text>}
+      {props.busy ? <ActivityIndicator color={text} /> : <Text maxFontSizeMultiplier={props.maxScale} numberOfLines={props.maxScale ? 2 : undefined} style={[props.small ? rs.smallButtonText : rs.buttonText, { color: text }]}>{props.label}</Text>}
     </Pressable>
   );
 }
@@ -58,7 +62,7 @@ export function Loading() {
 
 const GONE_TEXT: Record<Gone, { title: string; body: string }> = {
   expired: { title: "Too late", body: "This request ran out of time. If the agent still needs it, it will ask again." },
-  answered: { title: "No longer waiting", body: "This request was answered on another device, or the agent stopped waiting for it." },
+  answered: { title: "No longer waiting", body: "This request was answered on another device, the page went on without it, or the agent stopped waiting for it." },
   missing: { title: "Nothing to answer", body: "This request has expired or was withdrawn." },
   unsure: { title: "Not confirmed", body: "The request closed before this phone heard back. Check on the computer whether it went through." },
 };
@@ -115,6 +119,7 @@ export function SentView({ title, body, autoClose }: { title: string; body?: str
   // Uncovered again it has nothing left to say, and would read as if that
   // other request had been answered.
   const shown = useRef(false);
+  useAnnounce(body ? `${title}. ${body}` : title);
   useFocusEffect(
     useCallback(() => {
       if (!autoClose) return;
@@ -149,28 +154,40 @@ export function FromComputer({ pairing, agent }: { pairing: Pairing; agent?: { c
   const theme = useTheme();
   return (
     <Text style={[rs.small, { color: theme.muted }]}>
-      From {computerLabel(pairing)}
+      Computer: {computerLabel(pairing)}
       {agent ? ` · asked by ${agent.client}${agent.session ? `, session “${agent.session}”` : ""}` : ""}
     </Text>
   );
 }
 
-export function ErrorText({ text }: { text: string | null }) {
+/** Has VoiceOver say what just appeared. iOS does not do that for the "alert" role. */
+export function useAnnounce(text: string | null) {
+  useEffect(() => {
+    if (text) AccessibilityInfo.announceForAccessibility(text);
+  }, [text]);
+}
+
+export function ErrorText({ text, maxScale }: { text: string | null; maxScale?: number }) {
   const theme = useTheme();
+  useAnnounce(text);
   return text ? (
-    <Text accessibilityRole="alert" style={[rs.body, { color: theme.deny }]}>
+    <Text accessibilityRole="alert" maxFontSizeMultiplier={maxScale} style={[rs.body, { color: theme.deny }]}>
       {text}
     </Text>
   ) : null;
 }
 
 /** After Face ID, until the relay has the answer. Without it the spinner reads as "done, closing". */
-export function SendingLabel({ id }: { id: string }) {
+export function SendingLabel({ id, maxScale }: { id: string; maxScale?: number }) {
   const theme = useTheme();
   const answer = useOutbox().find((a) => a.id === id && a.state === "sending");
-  return answer ? (
-    <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
-      Sending to {answer.computer}. Not {{ approve: "approved", deny: "denied", text: "asked for" }[answer.verdict]} yet, keep this open.
+  const text = answer
+    ? `Sending to ${answer.computer}. Not ${{ approve: "approved", deny: "denied", text: "asked for", pick: "chosen" }[answer.verdict]} yet, keep this open.`
+    : null;
+  useAnnounce(text);
+  return text ? (
+    <Text accessibilityRole="alert" maxFontSizeMultiplier={maxScale} style={[rs.body, { color: theme.text }]}>
+      {text}
     </Text>
   ) : null;
 }
@@ -188,7 +205,7 @@ export function Card({ children, tone }: { children: ReactNode; tone?: "plain" |
  */
 export function ReasonCard({ reason, label = "The agent says (unverified)" }: { reason: string | undefined; label?: string }) {
   const theme = useTheme();
-  const said = reason?.trim();
+  const said = pageLine(reason);
   return (
     <Card tone="warn">
       <Text style={[rs.label, { color: theme.warnText }]}>{label}</Text>
@@ -214,15 +231,37 @@ export function NoKeysCard() {
 
 export const isCode = (otp: string) => /^\d{4,10}$/.test(otp);
 
-export function OtpInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+/**
+ * Takes in what was typed or pasted where a code goes. A message that names
+ * another website is not used, and `foreign` then says which one it named.
+ */
+export function useCodeEntry(origins: string[], onChange: (v: string) => void) {
+  const [foreign, setForeign] = useState<string | null>(null);
+  const enter = (text: string) => {
+    const other = codeOfAnother(text, origins);
+    setForeign(other);
+    onChange(other ? "" : codeFrom(text));
+  };
+  return { enter, foreign };
+}
+
+export function ForeignCode({ domain }: { domain: string | null }) {
+  return <ErrorText text={domain && `That message says its code is for ${domain}, not for this site, so it was not used. If this site asked for it, deny.`} />;
+}
+
+export function OtpInput({ value, onChange, origins }: { value: string; onChange: (v: string) => void; origins: string[] }) {
   const theme = useTheme();
+  const { enter, foreign } = useCodeEntry(origins, onChange);
   return (
     <Card>
       <Text style={[rs.label, { color: theme.muted }]}>Code the site sent you</Text>
+      <Text style={[rs.body, rs.left, { color: theme.text }]}>If the message names another site or app, deny.</Text>
+      <ForeignCode domain={foreign} />
       <TextInput
         value={value}
-        onChangeText={(t) => onChange(codeFrom(t))}
+        onChangeText={enter}
         keyboardType="number-pad"
+        returnKeyType="done"
         textContentType="oneTimeCode"
         autoComplete="sms-otp"
         placeholder="123456"
@@ -238,9 +277,9 @@ export function OtpInput({ value, onChange }: { value: string; onChange: (v: str
 }
 
 /** The code a request asks for: worked out by this phone if it holds the login's seed, with typing one as the way out. */
-export function CodeCard(props: { own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void }) {
+export function CodeCard(props: { own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void; origins: string[] }) {
   const theme = useTheme();
-  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} />;
+  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} origins={props.origins} />;
   return (
     <Card>
       <Text style={[rs.label, { color: theme.muted }]}>Authenticator code</Text>
@@ -314,14 +353,20 @@ export function ScanButton({ scanner, label, disabled }: { scanner: ReturnType<t
   return (
     <>
       <ActionButton color={theme.accent} label={label} disabled={disabled} onPress={() => void scanner.start()} />
-      {scanner.refused ? (
-        <>
-          <Text style={[rs.small, { color: theme.deny }]}>
-            The camera is switched off for agent-auth, so the code cannot be scanned. Turn it on in Settings.
-          </Text>
-          <ActionButton color={theme.accent} outline label="Open Settings" onPress={() => void Linking.openSettings()} />
-        </>
-      ) : null}
+      <CameraRefused scanner={scanner} />
+    </>
+  );
+}
+
+export function CameraRefused({ scanner }: { scanner: ReturnType<typeof useScanner> }) {
+  const theme = useTheme();
+  if (!scanner.refused) return null;
+  return (
+    <>
+      <Text style={[rs.small, { color: theme.deny }]}>
+        The camera is switched off for agent-auth, so the code cannot be scanned. Turn it on in Settings.
+      </Text>
+      <ActionButton color={theme.accent} outline label="Open Settings" onPress={() => void Linking.openSettings()} />
     </>
   );
 }
@@ -343,7 +388,7 @@ export const rs = StyleSheet.create({
   card: { padding: 16, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 8 },
   otp: { fontSize: 28, letterSpacing: 6, borderWidth: 1, borderRadius: 10, padding: 12, textAlign: "center" },
   button: { paddingVertical: 15, borderRadius: 12, alignItems: "center", alignSelf: "stretch", minHeight: 50, justifyContent: "center" },
-  buttonText: { fontSize: 17, fontWeight: "600" },
+  buttonText: { fontSize: 17, fontWeight: "600", textAlign: "center" },
   smallButton: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, alignItems: "center", minHeight: 44, justifyContent: "center" },
   smallButtonText: { fontSize: 14, fontWeight: "600" },
   disabled: { opacity: 0.4 },

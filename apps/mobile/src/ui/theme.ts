@@ -6,7 +6,7 @@ const light = {
   text: "#101418",
   muted: "#5B6672",
   border: "#DDE2E8",
-  accent: "#1F6FEB",
+  accent: "#1A63D6",
   approve: "#1A7F4B",
   deny: "#C0392B",
   warnBg: "#FFF4D6",

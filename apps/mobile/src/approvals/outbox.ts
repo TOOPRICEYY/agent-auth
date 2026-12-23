@@ -15,8 +15,8 @@ export interface Answer {
   /** What was answered, as the person knows it: a site, or a device's name. */
   subject: string;
   computer: string;
-  /** "text": have the site text a code. */
-  verdict: Verdict | "text";
+  /** "text": have the site text a code. "pick": press one of the ways the page offers. */
+  verdict: Verdict | "text" | "pick";
   expiresAt: number;
   /** "unsent": the relay did not take it. "unsure": it may have, and its word never came back. */
   state: "sending" | "unsent" | "unsure";
@@ -87,7 +87,7 @@ export async function deliver(
 
 /** One sentence for an answer that did not make it. */
 export function outcomeText(answer: Answer, nowS: number): string {
-  const what = { approve: "approval of", deny: "denial of", text: "request for a text from" }[answer.verdict];
+  const what = { approve: "approval of", deny: "denial of", text: "request for a text from", pick: "choice for" }[answer.verdict];
   const open = answer.expiresAt > nowS;
   if (answer.state === "unsure") {
     return (

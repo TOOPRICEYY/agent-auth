@@ -55,6 +55,8 @@ async function planFor(request: ApprovalRequest, deviceId: string): Promise<Cere
   return planCeremony(request, deviceId, await listPasskeys());
 }
 
+export { ErrorBoundary } from "@/ui/Broken";
+
 export default function Screen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   // A request that replaces this one in place must start with an empty screen.
@@ -209,7 +211,7 @@ function ApprovalScreen({ id }: { id: string }) {
 
       {keyless ? <NoKeysCard /> : null}
 
-      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} /> : null}
+      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={[request.origin]} /> : null}
 
       <ErrorText text={error} />
       <SendingLabel id={id} />
