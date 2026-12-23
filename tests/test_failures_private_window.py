@@ -758,6 +758,7 @@ def test_chrome_is_closed_and_opened_again(rig, stage):
     rig.context.close()
     until(lambda: not rig.pending_ids(), 15, "the phone to be clear")
     rig.reopen()
+    rig.daemon_up()  # one that the extension's helper had started was stopped above, and its helper starts another
     rig.asks.clear()
     assert rig.private() == [] and rig.in_the_jar() == 0
     rig.sent_in_the_tab = []
