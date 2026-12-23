@@ -19,13 +19,14 @@ const TIED = /(?:^|\s)@([a-z0-9.-]+\.[a-z0-9-]+)\S* #(\d{4,10})\b/i;
 
 /**
  * The website a message ties its code to, when that is not the one asking.
- * A page that wants a code of another site is how codes are stolen. Addresses
- * that share their last two parts count as one site.
+ * A page that wants a code of another site is how codes are stolen. Two
+ * addresses of the same owner's domain count as one site.
  */
 export function codeOfAnother(message: string, origins: string[]): string | null {
   const domain = message.match(TIED)?.[1].toLowerCase();
   if (!domain) return null;
-  const site = (host: string) => host.split(".").slice(-2).join(".");
+  // Three parts for the likes of bank.co.uk and shop.com.au, where the last two belong to no one.
+  const site = (host: string) => host.split(".").slice(/\.(com?|org|net|gov|edu|ac|or|ne|go|gob|gouv)\.[a-z]{2}$/.test(host) ? -3 : -2).join(".");
   const hosts = origins.map((o) => o.toLowerCase().replace(/^https?:\/\//, "").replace(/[:/].*$/, ""));
   return hosts.some((h) => site(h) === site(domain)) ? null : domain;
 }

@@ -330,6 +330,8 @@ describe("helpers", () => {
     expect(codeOfAnother("Your code. @github.com #482913", ["https://signin.shop.example"])).toBe("github.com");
     expect(codeOfAnother("Your code.\n\n@ebay.com #482913", ["https://signin.ebay.com"])).toBeNull();
     expect(codeOfAnother("@ebay.com #482913", ["https://pay.example", "https://signin.ebay.com:8443/x"])).toBeNull();
+    expect(codeOfAnother("@bank.co.uk #482913", ["https://unrelated.co.uk"])).toBe("bank.co.uk");
+    expect(codeOfAnother("@bank.co.uk #482913", ["https://signin.bank.co.uk"])).toBeNull();
     expect(codeOfAnother("482913", ["https://signin.shop.example"])).toBeNull();
     expect(codeFrom("48 29-13")).toBe("482913");
     expect(codeFrom("G-482913 is your code")).toBe("482913");
