@@ -36,7 +36,7 @@ from agent_auth.approvals.models import (
     SealedCode,
 )
 from agent_auth.audit.log import AuditLog
-from agent_auth.policy.budget import ANSWER_WITHIN_S
+from agent_auth.policy.budget import ANSWER_WITHIN_S, PromptBudget, spend_from
 
 ONCE_S = 120  # how long a once-only approval may be used, from the moment it is given
 # After a Deny, the same origin+account cannot ask again for this long. This is
@@ -404,8 +404,12 @@ class ApprovalService:
                            why="not an approver" if device is None else "bad signature")
         return False
 
-    async def request(self, *, timeout_s: float | None = None, **kwargs) -> Grant:
-        """Ask the human and wait: as long as the owner set, or `timeout_s` if that is shorter. Returns a Grant or raises an ApprovalError."""
+    async def request(self, *, timeout_s: float | None = None, also_from: PromptBudget | None = None, **kwargs) -> Grant:
+        """Ask the human and wait: as long as the owner set, or `timeout_s` if that is shorter. Returns a Grant or raises an ApprovalError.
+
+        `also_from`: a limit of the asker's own, spent and given back along with the shared one.
+        """
+        budgets = [b for b in (also_from, self._budget) if b is not None]
         if self._locked():
             self._audit.append("approval.locked_out", origin=kwargs.get("origin", ""), account=kwargs.get("account", ""))
             raise ApprovalDenied("agent-auth is locked from an approver app; every sign-in is refused until it is lifted")
@@ -425,7 +429,7 @@ class ApprovalService:
             raise ApprovalDenied(f"denied recently; this account can ask again in {until - now}s")
         if self._pending >= MAX_PENDING:
             raise ApprovalUnavailable("too many approval requests are already waiting")
-        if self._budget is not None and (why := self._budget.spend(kwargs.get("origin", ""))):
+        if why := spend_from(budgets, kwargs.get("origin", "")):
             self._audit.append("approval.over_budget", origin=kwargs.get("origin", ""))
             raise ApprovalUnavailable(f"{why}. Do not retry; tell the user.")
         signed_request = self.build_request(answer_within_s=timeout_s, **kwargs)
@@ -446,8 +450,9 @@ class ApprovalService:
             try:
                 await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
             except ChannelUnavailable as e:
-                if self._budget is not None and not e.may_have_rung:
-                    self._budget.refund()  # nothing rang
+                if not e.may_have_rung:
+                    for budget in budgets:
+                        budget.refund()  # nothing rang
                 raise
             waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=partial(self._counts, request))) for c in signed_channels]
             self._waits[request.id] = waits

@@ -267,7 +267,7 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
 | [docs/SEPARATE_USER.md](docs/SEPARATE_USER.md) | Running the broker as its own OS account, so an agent with a shell cannot tamper with it |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design choices and why, and the real-versus-stub table |
-| [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md) | Filling a stored login into your own Chrome, approved on your phone, whether you click or the agent asks: setup, design, limits |
+| [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md) | Filling a stored login into your own Chrome, approved on your phone, whether you click, the agent asks, or an agent with only a browser presses a button on agent-auth's own page: setup, design, limits |
 | [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md); pairing and approval not yet tried on a device |
 | [protocol/README.md](protocol/README.md) | The signed wire messages and test vectors |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Developing, testing, and the rules for security-sensitive changes |

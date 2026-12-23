@@ -49,7 +49,10 @@ const granted = document.getElementById("granted");
 const note = document.getElementById("grant-note");
 
 async function showGranted() {
-  const origins = (await chrome.permissions.getAll()).origins ?? [];
+  // Chrome counts the address of agent-auth's own page (the content script in the manifest) among these. It is not a
+  // site the agent may ask for, and it cannot be taken away here.
+  const own = chrome.runtime.getManifest().content_scripts.flatMap((script) => script.matches);
+  const origins = ((await chrome.permissions.getAll()).origins ?? []).filter((pattern) => !own.includes(pattern));
   granted.replaceChildren(
     ...origins.map((pattern) => {
       const item = document.createElement("li");

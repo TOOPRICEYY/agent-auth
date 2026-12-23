@@ -38,17 +38,18 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from pydantic import BaseModel
 
 from agent_auth import HOME, ensure_home
+from agent_auth.approvals import ask_page
 from agent_auth.hardening import check_request, harden_process, needs_admin, needs_browser
 
 log = logging.getLogger("agent_auth.daemon")
@@ -339,6 +340,8 @@ async def _guard(request: Request, call_next):
     path = request.url.path
     if path == ADMIN_CALL_PATH and request.method == "POST":
         problem = check_request(request.headers.get("host"), None, signed_call=True)
+    elif path == ask_page.PATH and request.method == "GET":
+        problem = check_request(request.headers.get("host"), None, open_page=True)
     else:
         problem = check_request(
             request.headers.get("host"),
@@ -348,7 +351,7 @@ async def _guard(request: Request, call_next):
         )
     if problem:
         return JSONResponse({"detail": problem}, status_code=401)
-    if path not in ("/health", ADMIN_CALL_PATH):
+    if path not in ("/health", ADMIN_CALL_PATH, ask_page.PATH):
         from agent_auth.policy.lockout import Lockout
 
         # The whole agent API, not only new logins: a lockout also stops the
@@ -1539,6 +1542,7 @@ _AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed",
 
 
 class AgentFillIn(BaseModel):
+    asked_on: ClassVar[str] = ""
     url: str
     account: str | None = None
     fill: str = "password"
@@ -1621,6 +1625,7 @@ def _session_methods(site, account) -> list:
 
 
 class AgentSessionIn(BaseModel):
+    asked_on: ClassVar[str] = ""  # not a field: no caller can set it
     url: str
     account: str | None = None
     reason: str = ""
@@ -1669,7 +1674,7 @@ async def _browser_agent_session(body: AgentSessionIn):
             reason=body.reason,
             kind="session",
             room_s=SESSION_ROOM_S,
-            browser=body.browser, guard=body.guard,
+            browser=body.browser, guard=body.guard, asked_on=body.asked_on,
         )
         return {**out, "account": account.label, "by_default": several}
     except AgentFillRefused as e:
@@ -1828,8 +1833,10 @@ async def _hand_over_after_look(
             browser=browser,
             keys=broker.vault.key_requests(origin, account.label, methods),
             asked_by="agent",
+            asked_on=wish.asked_on,
             reason=wish.reason,
             tab_title=body.tab_title,
+            also_from=_page_budget(wish),
         )
     except FillDenied as e:
         return ended("denied", str(e))
@@ -1930,6 +1937,7 @@ async def _agent_passkey(origin: str, site, body) -> dict:
         out = await broker.agent_fills.ask(
             origin=origin, url=origin + "/", account=account.label, methods=["passkey"], reason=body.reason,
             kind="passkey", room_s=PASSKEY_ROOM_S, button=site.passkey_button, browser=body.browser, guard=body.guard,
+            asked_on=body.asked_on,
         )
         return {**out, "account": account.label, "by_default": len(holding) > 1}
     except AgentFillRefused as e:
@@ -1978,6 +1986,11 @@ async def _browser_passkey(body: PasskeyAskIn):
     if account is None or rp_id not in account.passkey_rp_ids:
         return ended("refused", f"no agent passkey for {rp_id} is stored for {origin} [{wish.account}]")
 
+    came = (
+        "Asked from the agent-auth page in your own Chrome, by an agent or by someone there."
+        if wish.asked_on
+        else "Asked by the agent, for a page in your own Chrome."
+    )
     tab = f" The page calls itself “{body.tab_title[:80]}”." if body.tab_title else ""
     try:
         keys = broker.vault.key_requests(origin, account.label, [Method.PASSKEY])
@@ -1988,9 +2001,10 @@ async def _browser_passkey(body: PasskeyAskIn):
             account=account.label,
             methods=[Method.PASSKEY],
             agent=AgentInfo(client="chrome-extension", session="your-chrome"),
-            reason=f"Asked by the agent, for a page in your own Chrome.{tab} The agent says: {wish.reason}"[:280],
+            reason=f"{came}{tab} The agent says: {wish.reason}"[:280],
             max_ttl_s=0,
             keys=keys,
+            also_from=_page_budget(wish),
         )
     except ApprovalDenied as e:
         return ended("denied", str(e))
@@ -2016,6 +2030,99 @@ async def _browser_passkey(body: PasskeyAskIn):
     broker.audit.append("passkey.signed", origin=origin, account=account.label, rp_id=rp_id, asked_by="agent")
     # Not a secret: good for this page's challenge, on this site, once.
     return {"status": "approved", "credential": signed}
+
+
+# The page an agent with nothing but a browser asks from. See approvals/ask_page.py.
+
+
+@app.get(ask_page.PATH)
+async def sign_in_page():
+    return HTMLResponse(ask_page.HTML, headers=ask_page.HEADERS)
+
+
+IN_A_GUARDED_CHROME = "This Chrome belongs to a guard: the agent signs in there with the guard's own tool, sign_in_here."
+
+
+def _page_ways(origin: str) -> list[dict]:
+    """The logins that can be used on this site without a secret going into a page, and how. Labels only."""
+    from agent_auth.approvals.models import Method
+
+    broker = _broker()
+    site = broker.policy.for_origin(origin)
+    if site.blocked or not site.fill_in_browser or broker.agent_fills.blocked(origin):
+        return []
+    default = broker.defaults.all().get(origin, {}).get("label") if broker.defaults is not None else None
+    out = []
+    for account in broker.vault.accounts(origin):
+        passkey = bool(account.passkey_rp_ids) and site.allows(Method.PASSKEY)
+        how = []
+        # A code that only the phone can make is not to be had in the middle of a hand-over.
+        if site.agent_session and ISOLATED and _session_methods(site, account) and (passkey or not account.has_phone_code):
+            how.append("session")
+        if site.agent_fill and passkey:
+            how.append("passkey")
+        if how:
+            out.append({"label": account.label, "how": how})
+    return sorted(out, key=lambda a: a["label"] != default)
+
+
+def _page_budget(wish):
+    """The page's own limit, for a request that came from it. Spent only when the phone is about to ring."""
+    return _broker().page_budget if wish.asked_on else None
+
+
+class PageSitesIn(BaseModel):
+    urls: list[str]
+    guard: str = ""
+
+
+@app.post("/browser/page/sites")
+async def browser_page_sites(body: PageSitesIn):
+    """Of the sites open in that Chrome's tabs, those the page can offer. Never a list of everything stored."""
+    if body.guard:
+        return {"status": "refused", "detail": IN_A_GUARDED_CHROME}
+    sites = {}
+    for url in body.urls[:100]:
+        try:
+            origin, _ = _fill_site(url)
+        except HTTPException:
+            continue  # not an address anything is stored for
+        if origin not in sites and (accounts := _page_ways(origin)):
+            sites[origin] = accounts
+    return {"status": "ok", "sites": [{"origin": o, "accounts": a} for o, a in sites.items()]}
+
+
+class PageAskIn(AgentSessionIn):
+    """A press. The account and the way are named: there is nothing to guess on a page that lists them."""
+
+    asked_on: ClassVar[str] = ask_page.ASKED_ON
+    account: str
+    browser: str
+    how: str
+
+
+@app.post("/browser/page/ask")
+async def browser_page_ask(body: PageAskIn, request: Request):
+    if body.guard:
+        return {"status": "refused", "detail": IN_A_GUARDED_CHROME}
+    _refuse_blocked(body.url)
+    origin, _ = _fill_site(body.url)
+    if body.how not in next((a["how"] for a in _page_ways(origin) if a["label"] == body.account), []):
+        return {"status": "refused", "detail": f"that login cannot be used on {origin} from this page"}
+    budget = _broker().page_budget
+    if why := budget.refusal(origin):
+        return {"status": "unavailable", "detail": f"From this page, {why}. Do not retry; tell the user."}
+    out = await _while_agent_waits(request, _for_the_account_chosen(_browser_page_ask, body))
+    if out["status"] == "denied":
+        budget.unanswered(origin)
+    return {"status": out["status"], "detail": ask_page.for_the_page(out.get("detail", ""))}
+
+
+async def _browser_page_ask(body: PageAskIn) -> dict:
+    if body.how == "session":
+        return await _browser_agent_session(body)
+    origin, site = _fill_site(body.url)
+    return await _agent_passkey(origin, site, body)
 
 
 @app.get("/browser/agent-fill/next")

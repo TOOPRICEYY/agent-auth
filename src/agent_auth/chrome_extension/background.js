@@ -6,8 +6,8 @@
 //
 //   1. Which site? Chrome's own record of the tab (tab.url), read here. No
 //      web page is ever asked what site it is, and no page can send this
-//      script a message: there is no standing content script and nothing is
-//      externally connectable.
+//      script a message: nothing is externally connectable, and the one
+//      standing content script (ask.js) runs on agent-auth's own page only.
 //   2. Whose answer? Only one the paired phone MACed for the exact question
 //      asked (lib.js, openAnswer). The broker, the native host and anything
 //      else on this computer carry sealed boxes they cannot open or forge.
@@ -42,7 +42,8 @@ let held = null;
 
 // -- the broker, by way of the native host ---------------------------------------
 
-function callHost(message) {
+/** `took` is given a way to end the call early: the native host then takes the request back. */
+function callHost(message, took) {
   return new Promise((resolve, reject) => {
     let port;
     try {
@@ -66,6 +67,12 @@ function callHost(message) {
             : `The agent-auth broker did not answer. ${why}`.trim(),
         ),
       );
+    });
+    took?.(() => {
+      if (settled) return;
+      settled = true;
+      port.disconnect();
+      resolve({ status: "withdrawn", detail: "The request was taken back." });
     });
     port.postMessage({ id: 1, ...message });
   });
@@ -1065,6 +1072,101 @@ async function agentPasskey(wish) {
   }
 }
 
+// -- agent-auth's own page, for an agent that has only this browser ---------------------
+//
+// ask.js draws the buttons there; this decides what they may do. A press is
+// put to the broker, which leaves the request for this same Chrome like one
+// from the agent's tools, and `listen` below carries it out. So everything
+// above holds for it too: the site must be open in a tab and allowed, and the
+// phone decides. Hand-over and passkeys only; the broker enforces that.
+
+/** Whether this port comes from agent-auth's page itself: the broker says where that is, Chrome says where the port is from. */
+async function isAskPage(sender) {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab) return false;
+  const { page } = await callHost({ type: "hello" });
+  return typeof page === "string" && sender.url === page;
+}
+
+/** The sites open in this Chrome that can be signed in to from the page, as the broker sees them. */
+async function askable() {
+  const cookies = await chrome.permissions.contains({ permissions: ["cookies"] });
+  const urls = new Set();
+  for (const tab of await chrome.tabs.query({})) {
+    const site = tab.id === undefined ? null : await originOf(tab.id);
+    if (site && (await mayTouch(site.origin))) urls.add(site.url);
+  }
+  if (urls.size === 0) return [];
+  const answer = await callHost({ type: "page_sites", urls: [...urls] });
+  if (answer.status !== "ok") throw new Error(answer.detail ?? "The broker refused.");
+  return answer.sites
+    .map(({ origin, accounts }) => ({
+      origin,
+      accounts: accounts.map((a) => ({ ...a, how: a.how.filter((h) => h !== "session" || cookies) })).filter((a) => a.how.length > 0),
+    }))
+    .filter((s) => s.accounts.length > 0);
+}
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "ask-page") return port.disconnect();
+  let stop = null; // takes back the request this page made
+  let gone = false;
+  const tell = (message) => {
+    if (!gone) port.postMessage(message);
+  };
+  port.onDisconnect.addListener(() => {
+    gone = true;
+    stop?.();
+  });
+
+  async function ask({ origin, account, how, reason }) {
+    const found = await tabFor(String(origin));
+    if (!found) return { status: "wrong_tab", detail: "No tab is open on that site any more. Open it, then look again." };
+    const { name } = await ensureKeys();
+    let shown = null;
+    const show = () => {
+      const on = job?.agent && job.status === "waiting" && job.origin === origin ? job : { code: "", account };
+      if (shown?.code === on.code && shown.account === on.account) return;
+      shown = { code: on.code, account: on.account }; // another account, once the owner picked one on the phone
+      tell({ type: "asked", ...shown });
+    };
+    show();
+    const showing = setInterval(show, 300);
+    try {
+      return await callHost(
+        { type: "page_ask", url: found.tab.url, account: String(account), how: String(how), reason: String(reason ?? ""), browser: name },
+        (end) => {
+          stop = end;
+          if (gone) end();
+        },
+      );
+    } finally {
+      clearInterval(showing);
+      stop = null;
+    }
+  }
+
+  const known = isAskPage(port.sender);
+  let asking = false;
+  port.onMessage.addListener(async (message) => {
+    try {
+      if (!(await known)) return; // some other page on this computer: it is told nothing
+      if (message?.type === "look") tell({ type: "sites", sites: await askable() });
+      else if (message?.type === "cancel") stop?.();
+      else if (message?.type === "ask" && !asking) {
+        asking = true;
+        try {
+          const { status, detail } = await ask(message);
+          tell({ type: "ended", status: String(status), detail: String(detail ?? "") });
+        } finally {
+          asking = false;
+        }
+      }
+    } catch (e) {
+      tell({ type: "problem", detail: String(e?.message ?? e) });
+    }
+  });
+});
+
 /**
  * Keep one port open and ask it, over and over, whether the agent wants
  * anything. Also where you have allowed no site yet: nothing can be done
@@ -1121,8 +1223,7 @@ chrome.runtime.onInstalled.addListener(listen);
 listen();
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  // Only this extension's own pages. With no content scripts there is no
-  // other sender today; this keeps it that way if one is ever added.
+  // Only this extension's own pages. ask.js, on agent-auth's page, has a port of its own (above) and nothing here.
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(SELF + "/")) return false;
   const tabId = Number(message?.tabId);
   const work =

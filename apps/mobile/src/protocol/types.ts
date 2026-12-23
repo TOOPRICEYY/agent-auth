@@ -350,6 +350,8 @@ export interface SessionRequest {
   sender_key: string;
   keys: WrappedKey[];
   asked_by: "person" | "agent";
+  /** "page": a button on agent-auth's own page in that Chrome was pressed, by an agent or by a person there. Absent from an older computer. */
+  asked_on?: "" | "page";
   /** The agent's own words. Unverified: show it as a claim. */
   reason: string;
   /** The tab's title as Chrome reports it. Written by the web page. */

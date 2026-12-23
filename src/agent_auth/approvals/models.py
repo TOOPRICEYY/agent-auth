@@ -480,6 +480,11 @@ class SessionRequest(BaseModel):
     )
     keys: list[WrappedKey] = Field(default_factory=list)
     asked_by: Literal["person", "agent"] = "agent"
+    asked_on: Literal["", "page"] = Field(
+        default="",
+        description="\"page\": a button on agent-auth's own page in that Chrome was pressed, by an agent or by a person there. "
+        "asked_by stays \"agent\", the more careful of the two, which is also all an app from before this shows.",
+    )
     reason: str = Field(default="", max_length=200, description="The agent's own words. Unverified.")
     tab_title: str = Field(default="", max_length=120, description="The tab's title as Chrome reports it. Set by the page.")
 

@@ -8,8 +8,9 @@ extension listed in the host manifest's `allowed_origins`, which
 This process checks the caller again, since the manifest lives in a folder you
 (and so anything running as you) can write.
 
-It relays three things and nothing else: which accounts may be filled on a
-page, "fill this one", and the wait for a fill the agent asked for (a site
+It relays these things and nothing else: which accounts may be filled on a
+page, "fill this one", what the sign-in page lists and asks for (see
+agent_auth/approvals/ask_page.py), and the wait for a fill the agent asked for (a site
 and an account label; see agent_auth/approvals/agent_fill.py). What comes
 back for a fill is ciphertext the daemon
 itself cannot read (see agent_auth/approvals/fill.py). Message contents are
@@ -31,6 +32,7 @@ from typing import BinaryIO
 import httpx
 
 from agent_auth import BASE, HOME, browser_headers
+from agent_auth.approvals import ask_page
 from agent_auth.waiting import LONGEST_S
 
 LISTENER = secrets.token_hex(8)  # tells this Chrome's wait for the agent from another's; means nothing else
@@ -41,7 +43,7 @@ HOST_NAME = "com.agentauth.fill"
 EXTENSION_ID = "ecmkbkoofakmhpolaildkllaghjkohkm"
 MAX_IN = 64 * 1024  # what we accept from Chrome
 MAX_OUT = 1024 * 1024  # Chrome's own limit for a message to the extension
-WAITING = frozenset({"fill", "session", "passkey", "agent_next"})  # calls that wait for a person: no use once Chrome is gone
+WAITING = frozenset({"fill", "session", "passkey", "agent_next", "page_ask"})  # calls that wait for a person: no use once Chrome is gone
 
 
 GUARD_ENV = "AGENT_AUTH_GUARD"
@@ -95,7 +97,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
     kind = message.get("type")
     try:
         if kind == "hello":
-            return {"status": "ok"}
+            return {"status": "ok", "page": BASE + ask_page.PATH}
         if kind == "accounts":
             r = http.get("/browser/accounts", params={"url": str(message.get("url", ""))})
         elif kind == "fill":
@@ -123,6 +125,13 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "tab_title": str(message.get("tab_title") or "")[:120],
             }
             r = http.post("/browser/passkey", json=body, timeout=LONGEST_S)
+        elif kind == "page_sites":
+            urls = [str(u)[:2048] for u in (message.get("urls") or [])][:100]
+            r = http.post("/browser/page/sites", json={"urls": urls, "guard": guard_id()})
+        elif kind == "page_ask":
+            body = {k: str(message.get(k) or "") for k in ("url", "account", "how", "browser")}
+            body["reason"], body["guard"] = str(message.get("reason") or "")[:200], guard_id()
+            r = http.post("/browser/page/ask", json=body, timeout=LONGEST_S)
         elif kind == "agent_next":
             r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80], "guard": guard_id()}, timeout=40.0)
         elif kind == "agent_step":

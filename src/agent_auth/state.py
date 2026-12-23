@@ -20,7 +20,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth import HOME, ensure_home
-from agent_auth.approvals import signing
+from agent_auth.approvals import ask_page, signing
 from agent_auth.approvals.channels.base import ApprovalChannel
 from agent_auth.approvals.channels.relay import RelayChannel
 from agent_auth.approvals.devices import DeviceRegistry
@@ -57,6 +57,7 @@ class Broker:
     budget: PromptBudget | None = None
     links: Links | None = None
     defaults: DefaultAccounts | None = None
+    page_budget: PromptBudget | None = None  # what the sign-in page may ask, within that (approvals/ask_page.py)
 
 
 def _private(path: Path, data: bytes) -> None:
@@ -152,6 +153,10 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
 
     lockout = Lockout(home / "lockout.json")
     budget = PromptBudget(home / "prompts.json", quiet_s=lambda: policy.unanswered_wait_s)
+    page_budget = PromptBudget(
+        home / "page-prompts.json", quiet_s=lambda: ask_page.DENY_QUIET_S, max_short=ask_page.MAX_SHORT, max_long=ask_page.MAX_LONG,
+        quiet_because="the last request for this site from this page was denied",
+    )
     answer_within_s = lambda: policy.answer_within_s  # noqa: E731 (asked each time: the owner can change it)
     approvals = ApprovalService(
         broker_id=broker_id,
@@ -192,7 +197,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         answer_within_s=answer_within_s,
     )
     return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout, budget, links,
-                  DefaultAccounts(home / "default-accounts.json", vault.accounts, audit))
+                  DefaultAccounts(home / "default-accounts.json", vault.accounts, audit), page_budget)
 
 
 __all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_transport_key", "load_relay_config", "save_relay_config"]

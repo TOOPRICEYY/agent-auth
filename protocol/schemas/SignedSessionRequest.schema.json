@@ -58,6 +58,16 @@
           "title": "Asked By",
           "type": "string"
         },
+        "asked_on": {
+          "default": "",
+          "description": "\"page\": a button on agent-auth's own page in that Chrome was pressed, by an agent or by a person there. asked_by stays \"agent\", the more careful of the two, which is also all an app from before this shows.",
+          "enum": [
+            "",
+            "page"
+          ],
+          "title": "Asked On",
+          "type": "string"
+        },
         "broker_id": {
           "title": "Broker Id",
           "type": "string"

@@ -156,12 +156,17 @@ def switch(broker, request_id: str, label: str) -> bool:
     if account is None:
         return False
     _, desk = _waiting(broker, request_id)
+    budgets = [broker.budget]
     if _through_chrome(broker, request, desk):
         # A neighbour's login is named with its address, as _login_for in daemon.py lists it.
         name = label if account.origin == request.origin else f"{label} ({account.origin})"
+        if broker.agent_fills.under_way().asked_on:
+            budgets.append(broker.page_budget)  # agent-auth's own page has a limit of its own, spent along with the shared one
         done = broker.agent_fills.switch(name)
     else:
         done = broker.approvals.switch(request_id, label)
-    if done and broker.budget is not None:
-        broker.budget.refund()  # the owner's own doing: it does not use up a prompt
+    if done:
+        for budget in budgets:
+            if budget is not None:
+                budget.refund()  # the owner's own doing: it does not use up a prompt
     return done

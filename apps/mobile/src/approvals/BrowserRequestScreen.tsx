@@ -11,7 +11,7 @@ import { hasPhoneCode } from "@/approvals/phoneCode";
 import { useRequest } from "@/approvals/useRequest";
 import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildTextInstead, continuesTexting, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
-import { buildSessionDecision, sessionWith } from "@/session/session";
+import { buildSessionDecision, sessionAskedBy, sessionWith } from "@/session/session";
 import { findBrowser, pinBrowser } from "@/storage/browserStore";
 import { loadIdentity } from "@/storage/identity";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
@@ -185,15 +185,19 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
     <ScrollView contentContainerStyle={rs.scroll} keyboardShouldPersistTaps="handled">
       {agent ? (
         <Card tone="warn">
-          <Text style={[rs.body, rs.left, rs.bold, { color: theme.warnText }]}>Requested by the agent, not by you.</Text>
+          <Text style={[rs.body, rs.left, rs.bold, { color: theme.warnText }]}>
+            {mode === "session" ? sessionAskedBy(request as SessionRequest).title : "Requested by the agent, not by you."}
+          </Text>
           <Text style={[rs.small, { color: theme.warnText }]}>
             {mode === "fill"
               ? "Nobody clicked in Chrome. The agent can read the page it fills, so approve only if you want it signed in here now."
-              : "Nobody clicked in Chrome. Approve only if you want the agent signed in to this site, as this account, now. It will be able to do there whatever you could."}
+              : sessionAskedBy(request as SessionRequest).body}
           </Text>
-          <Text style={[rs.label, { color: theme.warnText }]}>The agent says (unverified)</Text>
+          <Text style={[rs.label, { color: theme.warnText }]}>
+            {mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified)" : "The agent says (unverified)"}
+          </Text>
           <Text style={[rs.body, rs.left, { color: theme.warnText }]} selectable>
-            {request.reason?.trim() ? `“${request.reason.trim()}”` : "It gave no reason."}
+            {request.reason?.trim() ? `“${request.reason.trim()}”` : "No reason was given."}
           </Text>
           {request.tab_title?.trim() ? (
             <>
@@ -234,7 +238,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         <Text style={[rs.code, { color: theme.text }]}>{request.browser.code}</Text>
         <Text style={[rs.small, { color: theme.muted }]}>
           {agent || mode === "session"
-            ? "They are on the agent-auth button in Chrome's toolbar. If it shows different digits, deny."
+            ? `They are on ${mode === "session" && (request as SessionRequest).asked_on === "page" ? "that page, and on " : ""}the agent-auth button in Chrome's toolbar. If it shows different digits, deny.`
             : "If it shows different digits, or you did not just ask, deny. Something else on the computer asked."}
         </Text>
       </Card>

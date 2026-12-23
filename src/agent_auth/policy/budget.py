@@ -37,8 +37,10 @@ UNANSWERED_QUIET_S = 30  # unless the owner sets another: unanswered_wait_s unde
 
 
 class PromptBudget:
-    def __init__(self, path: Path, clock: Callable[[], float] = time.time, quiet_s: Callable[[], int] = lambda: UNANSWERED_QUIET_S):
+    def __init__(self, path: Path, clock: Callable[[], float] = time.time, quiet_s: Callable[[], int] = lambda: UNANSWERED_QUIET_S,
+                 max_short: int = MAX_SHORT, max_long: int = MAX_LONG, quiet_because: str = "nobody answered the last request for this site"):
         self._path = path
+        self._max_short, self._max_long, self._quiet_because = max_short, max_long, quiet_because
         self._quiet_s = quiet_s  # asked each time: the owner can change it while the daemon runs
         self._clock = clock
 
@@ -52,7 +54,7 @@ class PromptBudget:
             return [], {}
         except (OSError, ValueError, TypeError, AttributeError):
             # Unreadable: we cannot tell what was spent, so the hour is treated as spent.
-            return [now] * MAX_LONG, {}
+            return [now] * self._max_long, {}
         return sent, quiet
 
     def refusal(self, origin: str) -> str | None:
@@ -60,11 +62,11 @@ class PromptBudget:
         now = int(self._clock())
         sent, quiet = self._read()
         if quiet.get(origin, 0) > now:
-            return f"nobody answered the last request for this site; it can ask again in {quiet[origin] - now}s"
+            return f"{self._quiet_because}; it can ask again in {quiet[origin] - now}s"
         recent = [t for t in sent if t > now - SHORT_S]
-        if len(recent) >= MAX_SHORT:
+        if len(recent) >= self._max_short:
             return f"the phone has been asked {len(recent)} times in ten minutes; wait {SHORT_S - (now - min(recent))}s"
-        if len(sent) >= MAX_LONG:
+        if len(sent) >= self._max_long:
             return f"the phone has been asked {len(sent)} times in an hour; wait {LONG_S - (now - min(sent))}s"
         return None
 
@@ -97,3 +99,13 @@ class PromptBudget:
             sent, quiet = self._read()
             latest = int(self._clock()) + self._quiet_s()
             write_private(self._path, json.dumps({"sent": sent, "quiet": {o: min(u, latest) for o, u in quiet.items()}}))
+
+
+def spend_from(budgets: list[PromptBudget], origin: str) -> str | None:
+    """Take one prompt from each, or from none. Returns the refusal of the first that has none left."""
+    for i, budget in enumerate(budgets):
+        if why := budget.spend(origin):
+            for spent in budgets[:i]:
+                spent.refund()
+            return why
+    return None

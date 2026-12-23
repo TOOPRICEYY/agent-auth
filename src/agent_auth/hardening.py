@@ -58,7 +58,7 @@ def needs_admin(method: str, path: str) -> bool:
 
 # The Chrome extension's own calls (see agent_auth.browser_token). The two the
 # agent makes, to ask, are not among them.
-_BROWSER = re.compile(r"^/browser/(accounts|fill|session|passkey|agent-fill/next|agent-fill/step|agent-fill/done|agent-fill/lost)$")
+_BROWSER = re.compile(r"^/browser/(accounts|page/sites|page/ask|fill|session|passkey|agent-fill/next|agent-fill/step|agent-fill/done|agent-fill/lost)$")
 
 
 def needs_browser(path: str) -> bool:
@@ -74,7 +74,8 @@ def _browser_token_installed() -> bool:
 
 
 def check_request(
-    host: str | None, authorization: str | None, *, admin: bool = False, signed_call: bool = False, browser: bool = False
+    host: str | None, authorization: str | None, *, admin: bool = False, signed_call: bool = False, browser: bool = False,
+    open_page: bool = False,
 ) -> str | None:
     """Return None if the request may proceed, else a reason.
 
@@ -88,6 +89,8 @@ def check_request(
         return "unexpected Host header"
     if signed_call:
         return None  # authenticated by the device signature inside the call, not by a token
+    if open_page:
+        return None  # the same few words for everyone (approvals/ask_page.py)
     given = authorization[7:] if authorization and authorization.startswith("Bearer ") else ""
     if browser and _browser_token_installed():
         if not hmac.compare_digest(given.encode(), browser_token().encode()):
