@@ -820,6 +820,23 @@ describe("what a page asks at a step of a sign-in", () => {
     expect([allTyped(question, typed), allTyped(question, { pet: "Rex", zip: " " })]).toEqual([true, false]);
   });
 
+  it("seals an answer for agent-auth's own browser to the key the computer signed for, and nothing stored", () => {
+    const theirs = { ...fill.request.browser, enc_public_key: publicKeyOf(REPLY_SK) };
+    const request = { ...base, ask: question, own_browser: true, browser: theirs };
+    expect(check({ ask: question, own_browser: true, browser: theirs })).toBeNull();
+    // No Chrome was scanned for it, and one that was does not matter.
+    for (const pinned of [undefined, chrome]) {
+      const decision = buildFillDecision(request, "dev_test", "approve", LIVE, pinned, releaser(), undefined, false, undefined, answersOf(question, { pet: "Rex", zip: "02139" }));
+      expect(new TextDecoder().decode(openBox(REPLY_SK, decision.answers![0].box, fillOtpInfo(base.id)))).toBe("Rex");
+      expect(decision.browser_mac).toBe("");
+    }
+    for (const change of [{ keys: fill.request.keys }, { methods: ["password"], keys: [] }, { methods: ["otp", "totp"] }, { codes: [{}] }]) {
+      expect(check({ ask: question, own_browser: true, browser: theirs, ...change })).toBe("malformed");
+    }
+    expect(check({ ask: question, own_browser: false, browser: theirs })).toBe("malformed");
+    expect(() => buildFillDecision({ ...request, keys: fill.request.keys }, "dev_test", "approve", LIVE, undefined, releaser(), undefined, false, undefined, answersOf(question, { pet: "a", zip: "1" }))).toThrow(/more than its page/);
+  });
+
   it("goes on with a step done elsewhere without sending a code", () => {
     const decision = approve({ ...base, ask: wait });
     expect(decision).toMatchObject({ verdict: "approve", otp: null, keys: [], screen: 2 });

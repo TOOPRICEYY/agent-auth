@@ -1,8 +1,45 @@
 {
   "$defs": {
+    "Answer": {
+      "additionalProperties": false,
+      "properties": {
+        "box": {
+          "$ref": "#/$defs/SealedText",
+          "description": "What was typed, sealed to browser.enc_public_key as `otp` is."
+        },
+        "id": {
+          "maxLength": 16,
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "box"
+      ],
+      "title": "Answer",
+      "type": "object"
+    },
     "FillDecision": {
       "additionalProperties": false,
       "properties": {
+        "answers": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Answer"
+              },
+              "maxItems": 8,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With an approval: one for each of request.ask.inputs.",
+          "title": "Answers"
+        },
         "asked_by": {
           "default": "person",
           "description": "Echo of request.asked_by: the phone's signed word that its screen said who asked. An approval of an agent's request without it is refused, which is what stops an app too old to show the difference from approving one as if the person had asked.",
@@ -30,7 +67,10 @@
         "instead": {
           "anyOf": [
             {
-              "const": "text",
+              "enum": [
+                "text",
+                "pick"
+              ],
               "type": "string"
             },
             {
@@ -38,7 +78,7 @@
             }
           ],
           "default": null,
-          "description": "With a deny: have the site text a code instead. The phone is then asked for that one.",
+          "description": "With a deny. text: have the site text a code instead; the phone is then asked for that one. pick: press `picked`, one of the choices in request.ask.",
           "title": "Instead"
         },
         "keys": {
@@ -101,6 +141,19 @@
           ],
           "default": null
         },
+        "picked": {
+          "anyOf": [
+            {
+              "maxLength": 16,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Picked"
+        },
         "request_hash": {
           "title": "Request Hash",
           "type": "string"
@@ -108,6 +161,33 @@
         "request_id": {
           "title": "Request Id",
           "type": "string"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "const": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The phone's signed word that its screen showed `ask` and `fields`.",
+          "title": "Screen"
+        },
+        "sends_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Echo of request.sends_to: the phone's signed word that its screen named that address. An approval without it is refused.",
+          "title": "Sends To"
         },
         "v": {
           "const": 1,

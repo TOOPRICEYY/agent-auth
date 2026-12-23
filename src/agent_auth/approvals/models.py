@@ -15,7 +15,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 PROTOCOL_VERSION = 1
 
@@ -331,6 +331,65 @@ class TextOffer(BaseModel):
     says: str = Field(default="", max_length=500, description="What stands beside it: the masked number, what pressing it agrees to.")
 
 
+class AskChoice(BaseModel):
+    """One way the page offers to go on: a button, a round button, an entry of a list."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=16)
+    label: str = Field(min_length=1, max_length=120)
+    says: str = Field(default="", max_length=1000, description="What stands with it: a masked number, a price, a condition.")
+
+
+class AskInput(BaseModel):
+    """One box to be filled in."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=16)
+    label: str = Field(max_length=120)
+    keyboard: Literal["number", "text"] = "text"
+    secret: bool = Field(default=False, description="true: not shown while it is typed.")
+    max_length: int = Field(default=64, ge=1, le=64)
+
+
+class PageAsk(BaseModel):
+    """What the page asks for at this step of a sign-in, in its own words, unverified.
+
+    With inputs, an approval carries `answers`. With choices, a deny with
+    `instead: pick` and `picked` has one of them pressed. With neither, the
+    page waits for something done elsewhere, and an approval says go on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    kind: str = Field(max_length=24, description="ways, code, question, wait. More may come: show what is there.")
+    says: str = Field(default="", max_length=3000)
+    choices: list[AskChoice] = Field(default_factory=list, max_length=8)
+    inputs: list[AskInput] = Field(default_factory=list, max_length=8)
+    show: str = Field(default="", max_length=20, description="A number to match in the site's own app.")
+    cut: bool = Field(default=False, description="true: the page says more than fits here.")
+
+    @model_validator(mode="after")
+    def _ids_differ(self):
+        for entries in (self.choices, self.inputs):
+            if len({e.id for e in entries}) != len(entries):
+                raise ValueError("two entries share an id")
+        return self
+
+
+class ChosenPart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    what: Literal["username", "password", "code", "button"]
+    label: str = Field(max_length=120, description="What the page calls it, read by agent-auth and not by the agent.")
+
+
+class ChosenFields(BaseModel):
+    """The agent, not agent-auth, said which boxes on the page to use."""
+
+    model_config = ConfigDict(extra="forbid")
+    by: Literal["agent"] = "agent"
+    differs: bool = Field(default=False, description="true: agent-auth would have picked others.")
+    parts: list[ChosenPart] = Field(max_length=8)
+
+
 class FillRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -382,19 +441,43 @@ class FillRequest(BaseModel):
     again: bool | None = Field(
         default=None, description="true: the page still asks after it was given a code. That one was mistyped or too old, or it wants a second one."
     )
+    ask: PageAsk | None = Field(default=None, description="What the page asks for at this step. An approval must carry `screen: 2`.")
+    fields: ChosenFields | None = Field(default=None, description="An approval must carry `screen: 2`.")
+    sends_to: str | None = Field(
+        default=None,
+        description="The page's form sends the login or code to this other origin, read from the form by the extension. An approval must echo it.",
+    )
+    own_browser: Literal[True] | None = Field(
+        default=None,
+        description="The page is in agent-auth's own browser on the computer, not in the owner's Chrome. `browser.enc_public_key` is then a key the "
+        "computer made for this request alone, so there is no pin to match it against and no MAC to make. Only with an `ask`, never with keys, "
+        "a password or an authenticator's code: nothing that is stored may be sealed to it. An approval must carry `screen: 2`.",
+    )
+
+    @model_validator(mode="after")
+    def _own_browser_gets_nothing_stored(self):
+        if self.own_browser and (self.ask is None or self.keys or self.methods != [Method.OTP]):
+            raise ValueError("a request for agent-auth's own browser asks for what the page wants, and for nothing stored")
+        return self
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
 
 
-_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "again", "codes"})
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "again", "codes", "ask", "fields", "own_browser", "sends_to"})
 
 
 class SignedFillRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request: FillRequest
     sig: str
+
+
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(max_length=16)
+    box: SealedText = Field(description="What was typed, sealed to browser.enc_public_key as `otp` is.")
 
 
 class FillDecision(BaseModel):
@@ -433,14 +516,22 @@ class FillDecision(BaseModel):
         description="Echo of request.login_origin: the phone's signed word that its screen showed both addresses. "
         "An approval without it is refused.",
     )
+    sends_to: str | None = Field(
+        default=None,
+        description="Echo of request.sends_to: the phone's signed word that its screen named that address. An approval without it is refused.",
+    )
     link: Literal["code", "all"] | None = Field(
         default=None, description="With an approval of link = ask: what the owner linked the two addresses for."
     )
     # Sent only in answer to a request with can_text, with the verdict deny: nothing is released, and whoever does
     # not know the field takes it for a plain no.
-    instead: Literal["text"] | None = Field(
-        default=None, description="With a deny: have the site text a code instead. The phone is then asked for that one."
+    instead: Literal["text", "pick"] | None = Field(
+        default=None, description="With a deny. text: have the site text a code instead; the phone is then asked for that one. "
+        "pick: press `picked`, one of the choices in request.ask."
     )
+    picked: str | None = Field(default=None, max_length=16)
+    answers: list[Answer] | None = Field(default=None, max_length=8, description="With an approval: one for each of request.ask.inputs.")
+    screen: Literal[2] | None = Field(default=None, description="The phone's signed word that its screen showed `ask` and `fields`.")
 
 
 class SignedFillDecision(BaseModel):

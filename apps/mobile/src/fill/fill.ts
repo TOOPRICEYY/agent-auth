@@ -7,7 +7,7 @@ import { verifyObject } from "../crypto/p256";
 import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
-import type { FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
+import type { ApprovalRequest, FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
 import { askMakesSense, newScreen, ownCodeFits, waitsElsewhere } from "./ask";
 
 /**
@@ -73,7 +73,7 @@ export function checkFill(
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
   if (!wordsMakeSense(request)) return "malformed";
-  if (!sendsMakesSense(request) || !linkMakesSense(request) || !textMakesSense(request) || !askMakesSense(request)) return "malformed";
+  if (!sendsMakesSense(request) || !linkMakesSense(request) || !textMakesSense(request) || !askMakesSense(request) || !ownBrowserMakesSense(request)) return "malformed";
   return null;
 }
 
@@ -95,6 +95,20 @@ function linkMakesSense(request: FillRequest): boolean {
   return link === "ask" || link === "all";
 }
 
+/**
+ * A page in agent-auth's own browser. The key to seal to is then one the
+ * computer made for this question and signed for, which is all a phone can
+ * know of it. That will do for what is typed for one page, as it does for a
+ * texted code, and for nothing that is stored.
+ */
+function ownBrowserMakesSense(request: FillRequest): boolean {
+  if (request.own_browser === undefined) return true;
+  return (
+    request.own_browser === true && request.ask !== undefined && request.keys.length === 0 && !request.codes?.length &&
+    request.methods.length === 1 && request.methods[0] === "otp"
+  );
+}
+
 /** Another address the page's form sends to: only for what the agent asked to have filled in. */
 function sendsMakesSense({ sends_to, origin, ask, asked_by }: FillRequest): boolean {
   if (sends_to === undefined) return true;
@@ -112,6 +126,14 @@ function textMakesSense(request: FillRequest): boolean {
   const { button, says } = text_offer ?? {};
   return typeof button === "string" && button.trim() !== "" && button.length <= 80 && typeof says === "string" && says.length <= 500;
 }
+
+/** Whether `next` is for the texted code that `asked` led to, where the computer signs in in its own browser: that is asked for by an ordinary request. */
+export const asksForTextedCode = (asked: FillRequest, next: ApprovalRequest): boolean =>
+  next.wants_otp &&
+  next.broker_id === asked.broker_id &&
+  next.origin === asked.origin &&
+  next.account === asked.account &&
+  next.created_at >= asked.created_at;
 
 /** How far an approval may link the two addresses. A password in the request needs the wider link. */
 export function linkChoices(request: FillRequest): LinkScope[] {
@@ -200,8 +222,10 @@ export function buildFillDecision(
   let sealedOtp = null;
   let answers: FillDecision["answers"];
   if (approve) {
-    if (!pinned || !releaser) throw new Error("Scan the code in Chrome's agent-auth extension first.");
-    if (!browserMatches(request, pinned)) throw new FillMismatch();
+    if (!releaser || (!pinned && !request.own_browser)) throw new Error("Scan the code in Chrome's agent-auth extension first.");
+    if (request.own_browser && !ownBrowserMakesSense(request)) throw new Error("This request asks for more than its page may have. Deny it.");
+    if (!request.own_browser && pinned && !browserMatches(request, pinned)) throw new FillMismatch();
+    const recipient = request.own_browser || !pinned ? request.browser.enc_public_key : pinned.enc_public_key;
     // Done in another app: this only says "go on", so no key goes along and no addresses get linked.
     const elsewhere = waitsElsewhere(request);
     const choices = elsewhere ? [] : linkChoices(request);
@@ -223,12 +247,12 @@ export function buildFillDecision(
       try {
         // Sealed to the pinned key, not the one in the request. They are equal
         // (checked above); using the pin makes that structural.
-        keys.push({ item: k.item, ...seal(pinned.enc_public_key, key, fillKeyInfo(request.id, k.item), releaser.random) });
+        keys.push({ item: k.item, ...seal(recipient, key, fillKeyInfo(request.id, k.item), releaser.random) });
       } finally {
         key.fill(0);
       }
     }
-    const sealed = (value: string) => seal(pinned.enc_public_key, utf8(value), fillOtpInfo(request.id), releaser.random);
+    const sealed = (value: string) => seal(recipient, utf8(value), fillOtpInfo(request.id), releaser.random);
     if (code) sealedOtp = sealed(code);
     if (typed && inputs.length > 0) {
       answers = inputs.map((i) => ({ id: i.id, box: sealed(typed.find((t) => t.id === i.id)!.value) }));
@@ -247,6 +271,6 @@ export function buildFillDecision(
       ...(approve && request.link === "ask" && !waitsElsewhere(request) ? { link } : {}),
       ...(answers ? { answers } : {}),
     },
-    pinned,
+    request.own_browser ? undefined : pinned,
   );
 }

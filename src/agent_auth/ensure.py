@@ -52,11 +52,34 @@ def ensure_daemon() -> None:
     log = open(HOME / "daemon.log", "a", buffering=1)
     subprocess.Popen(
         [sys.executable, "-m", "agent_auth", "serve"],
+        stdin=subprocess.DEVNULL,  # the native host's is a pipe to Chrome, which should not outlive it here
         stdout=log,
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
     _wait(f"agent-auth daemon failed to start. See {HOME / 'daemon.log'}")
+
+
+def let_go_of_the_starter() -> None:
+    """On a Mac, stop reporting crashes to whoever the starter reported to.
+
+    That port is handed down to every process started. A daemon started by the
+    native host has Chrome's, and Chrome's crash helpers stay up for as long as
+    anything holds it: for days, after Chrome is closed.
+    """
+    if sys.platform != "darwin":
+        return
+    import ctypes
+    import platform
+
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        mine = ctypes.c_uint32.in_dll(lib, "mach_task_self_")
+        crash_resource_guard_corpse = 0b1111 << 10
+        no_state = 5 if platform.machine() == "arm64" else 13
+        lib.task_set_exception_ports(mine, ctypes.c_uint32(crash_resource_guard_corpse), ctypes.c_uint32(0), ctypes.c_int(1), ctypes.c_int(no_state))
+    except (OSError, ValueError, AttributeError):
+        pass  # then they stay up, which does no harm
 
 
 def _soon(seconds: float) -> bool:

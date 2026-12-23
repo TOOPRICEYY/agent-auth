@@ -36,6 +36,16 @@ ANSWER_WITHIN_S, MIN_ANSWER_WITHIN_S, MAX_ANSWER_WITHIN_S = 600, 60, 1800
 UNANSWERED_QUIET_S = 30  # unless the owner sets another: unanswered_wait_s under [prompts] in policy.toml
 
 
+def cut_off(why: str) -> str:
+    """The same refusal for a sign-in that was under way: what became of it, and what a new try means."""
+    if "agent-auth's own limit" not in why:
+        return why
+    return (
+        f"{why.replace(' Do not retry; tell the user.', '').rstrip('.')}. So the sign-in was cut off there and is not finished. "
+        "Tell the user. A new try has to wait that long, and starts from the beginning"
+    )
+
+
 class PromptBudget:
     def __init__(self, path: Path, clock: Callable[[], float] = time.time, quiet_s: Callable[[], int] = lambda: UNANSWERED_QUIET_S,
                  max_short: int = MAX_SHORT, max_long: int = MAX_LONG, quiet_because: str = "nobody answered the last request for this site"):
@@ -65,9 +75,9 @@ class PromptBudget:
             return f"{self._quiet_because}; it can ask again in {quiet[origin] - now}s"
         recent = [t for t in sent if t > now - SHORT_S]
         if len(recent) >= self._max_short:
-            return f"the phone has been asked {len(recent)} times in ten minutes; wait {SHORT_S - (now - min(recent))}s"
+            return f"the phone has been asked {len(recent)} times in ten minutes, which is agent-auth's own limit; it can ask again in {SHORT_S - (now - min(recent))}s"
         if len(sent) >= self._max_long:
-            return f"the phone has been asked {len(sent)} times in an hour; wait {LONG_S - (now - min(sent))}s"
+            return f"the phone has been asked {len(sent)} times in an hour, which is agent-auth's own limit; it can ask again in {LONG_S - (now - min(sent))}s"
         return None
 
     def spend(self, origin: str) -> str | None:

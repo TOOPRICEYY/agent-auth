@@ -543,16 +543,68 @@ def _sign_in_page(origin: str, asked: str) -> str:
     return _broker().policy.for_origin(origin).login_url or asked
 
 
-def _page_note(origin: str, url: str, reason: str) -> str:
-    """The reason shown on the phone, with the page named first when it is not the site's front page and the owner named none."""
-    if _broker().policy.for_origin(origin).login_url:
-        return reason
+def _page_note(origin: str, url: str, reason: str, in_a_tab: bool = False) -> str:
+    """The reason shown on the phone, with the page named first when it is not the site's front page or the one the owner named.
+
+    `in_a_tab`: the login goes into a page that is open in Chrome, so the
+    address the owner named for the site does not decide where.
+    """
+    reason = _no_note(reason)
+    named = _broker().policy.for_origin(origin).login_url
     parts = urlsplit(url)
     path = parts.path or "/"
-    if path == "/" and not parts.query:
+    if named and (not in_a_tab or path == (urlsplit(named).path or "/")):
         return reason
-    shown = path + ("?…" if parts.query else "")
-    return f"[page {shown[:80]}] {reason}".strip()
+    known = _pages_used().get(origin, [])
+    if path == "/" and not parts.query and "/" in (known or ["/"]):
+        return reason
+    new = ", NOT the page used before" if known and path not in known else ""
+    return f"[page {_short(path)}{'?…' if parts.query else ''}{new}] {reason}".strip()
+
+
+def _private_note(wish, now_at: str) -> str:
+    """The same for the extension's private window: the page that agent-auth opened there, and where it is now if that differs.
+
+    A page can give itself another address without being another page, so what the tab says it is on is not enough.
+    """
+    opened = urlsplit(wish.url)
+    path, origin = opened.path or "/", f"{opened.scheme}://{opened.netloc}"
+    known = _pages_used().get(origin, [])
+    new = ", NOT the page used before" if known and path not in known else ""
+    moved = f", now at {_short(now_at, 40)}" if now_at and now_at != path else ""
+    return f"[in a private window, page {_short(path, 40 if moved else 78)}{'?…' if opened.query else ''}{new}{moved}] {_no_note(wish.reason)}".strip()
+
+
+def _no_note(reason: str) -> str:
+    """What the agent wrote, unable to pass for one of the notes above."""
+    return reason.translate(str.maketrans("[]［］【】", "()()()"))
+
+
+def _short(path: str, most: int = 78) -> str:
+    """Both ends of a long one: whose page it is can stand at either."""
+    return path if len(path) <= most else f"{path[: most * 3 // 5]}…{path[-(most * 2 // 5):]}"
+
+
+def _pages_used() -> dict[str, list[str]]:
+    """The pages on which a sign-in worked, by site: where the next one is expected. Paths only."""
+    try:
+        found = json.loads((HOME / "sign-in-pages.json").read_text())
+        return {str(o): [str(p) for p in paths] for o, paths in found.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _page_worked(origin: str, url: str) -> None:
+    from agent_auth.files import write_private
+
+    pages, path = _pages_used(), urlsplit(url).path or "/"
+    if path in pages.get(origin, []):
+        return
+    pages[origin] = [*pages.get(origin, []), path][-5:]
+    try:
+        write_private(HOME / "sign-in-pages.json", json.dumps(pages))
+    except OSError as e:
+        log.warning("could not note a sign-in page: %s", e)
 
 
 @app.post(ADMIN_CALL_PATH)
@@ -588,6 +640,8 @@ async def _startup():
 
     asyncio.get_running_loop().run_in_executor(None, start_if_linked, ensure_home())
     _start_admin_channel()
+    global _clearing
+    _clearing = asyncio.create_task(_clear_what_was_left())
     global _prefetch
     _prefetch = asyncio.create_task(_warm_browser())
     global _log_task
@@ -595,6 +649,20 @@ async def _startup():
 
 
 _prefetch: asyncio.Task | None = None
+_clearing: asyncio.Task | None = None
+
+
+async def _clear_what_was_left() -> None:
+    """After a stop or a crash in the middle of a sign-in: take its request off the phone, where an answer would reach
+    nobody, and throw away the profile it was made in, which may hold half a session."""
+    try:
+        if channel := _relay_channel():
+            await channel.cancel_kept()
+    except Exception as e:  # no relay, or a file with a mistake in it: the requests run out by themselves
+        log.warning("could not take old requests off the phone: %s", type(e).__name__)
+    for left in _profile("x").parent.glob("handover-*"):
+        if left.name not in live:
+            await asyncio.to_thread(shutil.rmtree, left, ignore_errors=True)
 _log_task: asyncio.Task | None = None
 
 
@@ -733,7 +801,7 @@ def _relay_channel():
     from agent_auth.approvals.channels.relay import RelayChannel
 
     relay = state.load_relay_config(HOME)
-    return RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
+    return RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"], kept=HOME / "on-the-phone.json") if relay else None
 
 
 async def _start_handoff(name: str, body: SignInIn) -> dict:
@@ -1266,8 +1334,11 @@ class FillIn(BaseModel):
     # /browser/agent-fill). The reason shown on the phone is the one the broker
     # holds for that request, never one sent here.
     agent_request: str | None = None
+    page: str = ""  # the path of the page in the tab, for the phone
     tab_title: str = ""
     guard: str = ""  # set by the native host when it runs in a guarded Chrome
+    fields: dict | None = None  # what the page calls the fields the agent pointed out
+    sends_to: str = ""  # the other address that the page's form sends to
 
 
 async def _hung_up(request: Request) -> None:
@@ -1330,14 +1401,37 @@ async def _while_chrome_waits(request: Request, wish_id: str | None, work, late=
 
 @app.post("/browser/fill")
 async def browser_fill(body: FillIn, request: Request):
-    return await _while_chrome_waits(request, body.agent_request, _browser_fill(body))
+    return await _while_chrome_waits(request, body.agent_request, _until_moved_on(body))
+
+
+async def _until_moved_on(body: FillIn):
+    """The fill, unless the page goes on without an answer while the phone is asked: then the request comes off it."""
+    wish = _broker().agent_fills.waiting(body.agent_request) if body.agent_request else None
+    if wish is None or wish.ask is None:
+        return await _browser_fill(body)
+    work, moved = asyncio.create_task(_browser_fill(body)), asyncio.create_task(wish.moved.wait())
+    try:
+        await asyncio.wait({work, moved}, return_when=asyncio.FIRST_COMPLETED)
+        return work.result() if work.done() else {"status": "moved_on"}
+    finally:
+        moved.cancel()
+        if not work.done():
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+
+
+def _other_origin(url: str, origin: str) -> str | None:
+    """Where a page's form sends to, as the extension read it, if that is not the page's own address."""
+    from agent_auth.policy.engine import origin_of
+
+    return (other if (other := origin_of(url)) != origin else None) if url else None
 
 
 async def _browser_fill(body: FillIn):
     from pydantic import ValidationError
 
-    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, FillTextInstead, wire
-    from agent_auth.approvals.models import FillBrowser, Method, TextOffer
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillPicked, FillRejected, FillTextInstead, page_fields, wire
+    from agent_auth.approvals.models import FillBrowser, Method, PageAsk, TextOffer
 
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
@@ -1375,7 +1469,9 @@ async def _browser_fill(body: FillIn):
         if not methods or set(methods) - FILL_METHODS or allowed != methods:
             return {"status": "refused", "detail": "policy does not allow filling that here"}
     # The seed goes along, sealed to the phone, unless policy keeps such codes from here.
-    ours = not sent_out and all(_phone_answers(rules, account) for rules in both)
+    # Nor does it go where the page asks for anything but one code.
+    odd = asked is not None and asked.ask is not None and (asked.ask["kind"] != "code" or len(asked.ask["inputs"]) != 1)
+    ours = not sent_out and not odd and all(_phone_answers(rules, account) for rules in both)
     codes = vault.phone_codes(login_origin or origin, body.account) if ours and Method.OTP in methods else []
     stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
     if not stored and not login_origin and not _code_may_be_asked(origin):
@@ -1402,10 +1498,15 @@ async def _browser_fill(body: FillIn):
         # The agent hears how its request ended from here when the phone said
         # no; after an approval, from the extension once it has filled.
         if wish is not None:
-            said = f"The password was filled and the page now asks for a code, but {detail}" if wish.follows else detail
+            wants = "something else before it goes on" if wish.ask and wish.ask["kind"] != "code" else "a code"
+            before = (f"In agent-auth's private window the site took the password and then wanted {wants}. The tab is not signed in:"
+                      if wish.privately else f"The password was filled and the page now asks for {wants}, but")
+            said = f"{before} {detail}. Do not send the login again" if wish.follows else detail
             broker.agent_fills.finish(wish.id, status, said)
         return {"status": status, "detail": detail}
 
+    if wish is not None and wish.in_open_tab and (not wish.ask or wish.ask["inputs"]):
+        return ended("refused", f"{NOT_IN_AN_OPEN_TAB}. The phone was not asked.")
     keys = vault.key_requests(login_origin or origin, body.account, stored) if stored else []
     items = vault.ciphertexts(login_origin or origin, body.account, stored) if stored else []
     link = code_origins = None
@@ -1426,20 +1527,31 @@ async def _browser_fill(body: FillIn):
             browser=browser,
             keys=keys,
             asked_by="agent" if wish else "person",
-            reason=wish.reason if wish else "",
+            # The page Chrome has in that tab, which need not be the one the agent named.
+            reason="" if not wish else _private_note(wish, body.page) if wish.privately
+            else _page_note(origin, origin + body.page if body.page else wish.url, wish.reason, in_a_tab=True),
             tab_title=body.tab_title if wish else "",
             login_origin=login_origin or None,
             link=link,
             code_origins=code_origins,
             follows=bool(wish and wish.follows),
             codes=codes,
-            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and all(rules.allows(Method.OTP) for rules in both)),
+            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and not wish.on_its_way and (not wish.ask or wish.offer or wish.ask["kind"] == "code") and all(rules.allows(Method.OTP) for rules in both)),
             text_offer=TextOffer(**wish.offer) if wish and wish.offer and not wish.texted else None,
             texted=bool(wish and wish.texted),
-            again=bool(wish and wish.again),
+            again=bool(wish and wish.repeats),
+            ask=PageAsk(**wish.ask) if wish and wish.ask else None,
+            sends_to=_other_origin(body.sends_to, origin) if wish and not wish.ask else None,
+            fields=page_fields(body.fields) if wish and wish.fields and not wish.ask else None,
+            also_from=_page_budget(wish) if wish is not None and wish.in_open_tab and wish.asks <= 1 else None,
         )
-        if link == "ask":
+        if wish is not None and wish.ask:
+            wish.answered = True
+        if link == "ask" and decision.link:
             broker.links.add(login_origin, origin, decision.link, decision.device_id)
+    except FillPicked as e:
+        wish.answered = True  # the request goes on: the extension presses it, then asks about what follows
+        return {"status": "picked", "picked": e.picked}
     except FillTextInstead:
         wish.to_text = True  # the request goes on: the extension tells the site, then asks for the texted code
         return {"status": "text_instead"}
@@ -1448,7 +1560,9 @@ async def _browser_fill(body: FillIn):
     except FillRejected as e:
         return ended("rejected", str(e))
     except FillError as e:
-        return ended("unavailable", str(e))
+        from agent_auth.policy.budget import cut_off
+
+        return ended("unavailable", cut_off(str(e)) if wish is not None and wish.follows else str(e))
     return {
         "status": "approved",
         "request": signed.request.model_dump(mode="json"),
@@ -1519,7 +1633,7 @@ def _refused_for(origin: str) -> bool:
     return site.blocked or not site.fill_in_browser or not site.agent_fill or broker.agent_fills.blocked(origin)
 
 
-_AGENT_FILL_KINDS = {"password": "password", "login": "password", "code": "totp", "phone_code": "otp"}
+_AGENT_FILL_KINDS = {"password": "password", "login": "password", "code": "totp", "phone_code": "otp", "step": "otp"}
 
 def _stored_nearby(origin: str) -> str:
     """For "nothing is stored here": whether a login is stored for a neighbouring address of the same site.
@@ -1550,6 +1664,7 @@ class AgentFillIn(BaseModel):
     reason: str = ""
     browser: str | None = None  # the name of the Chrome the agent is driving; needed where several are linked
     guard: str = ""  # instead of a name: the Chrome this guard started. Only the guard and that Chrome know it
+    fields: str = ""  # JSON: the boxes and buttons the agent means, by selector or visible name (approvals/fill.py, agents_fields)
 
 
 @app.post("/browser/agent-fill")
@@ -1559,8 +1674,13 @@ async def browser_agent_fill(body: AgentFillIn, request: Request):
 
 async def _browser_agent_fill(body: AgentFillIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.fill import agents_fields
     from agent_auth.approvals.models import Method
 
+    try:
+        fields = agents_fields(body.fields, body.fill == "step") if body.fields else None
+    except ValueError as e:
+        return {"status": "refused", "detail": f"{e}. The phone was not asked."}
     _refuse_blocked(body.url)
     origin, site = _fill_site(body.url)
     broker = _broker()
@@ -1574,7 +1694,7 @@ async def _browser_agent_fill(body: AgentFillIn):
     if body.fill == "passkey":
         return await _agent_passkey(origin, site, body)
     if body.fill not in _AGENT_FILL_KINDS:
-        raise HTTPException(400, "fill must be one of: password, login, code, phone_code, passkey")
+        raise HTTPException(400, "fill must be one of: password, login, code, phone_code, step, passkey")
     method = Method(_AGENT_FILL_KINDS[body.fill])
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
@@ -1604,8 +1724,8 @@ async def _browser_agent_fill(body: AgentFillIn):
         methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
         out = await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard,
-            login_origin=login_origin, sent_out=sent_out,
+            origin=origin, url=body.url[:2048], account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard,
+            login_origin=login_origin, sent_out=sent_out, step=body.fill == "step", fields=fields,
         )
         return {**out, "account": account, "by_default": by_default}
     except AgentFillRefused as e:
@@ -1637,6 +1757,7 @@ class AgentSessionIn(BaseModel):
     reason: str = ""
     browser: str | None = None
     guard: str = ""
+    fields: str = ""  # as in AgentFillIn: username, password and button
 
 
 @app.post("/browser/agent-session")
@@ -1646,7 +1767,14 @@ async def browser_agent_session(body: AgentSessionIn, request: Request):
 
 async def _browser_agent_session(body: AgentSessionIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.fill import agents_fields
 
+    try:
+        fields = agents_fields(body.fields, False) if body.fields else None
+        if fields and "code" in fields:
+            raise ValueError("`fields` takes username, password and button here; a code is asked for by itself")
+    except ValueError as e:
+        return {"status": "refused", "detail": f"{e}. The phone was not asked."}
     _refuse_blocked(body.url)
     origin, site = _fill_site(body.url)
     broker = _broker()
@@ -1680,7 +1808,7 @@ async def _browser_agent_session(body: AgentSessionIn):
             reason=body.reason,
             kind="session",
             room_s=SESSION_ROOM_S,
-            browser=body.browser, guard=body.guard, asked_on=body.asked_on,
+            browser=body.browser, guard=body.guard, asked_on=body.asked_on, fields=fields,
         )
         return {**out, "account": account.label, "by_default": several}
     except AgentFillRefused as e:
@@ -1692,6 +1820,8 @@ class SessionIn(BaseModel):
     browser: dict
     agent_request: str
     tab_title: str = ""
+    fields: dict | None = None  # what the page in the tab calls the boxes the agent pointed out
+    private_window: bool = False  # this extension can go on in a window of its own where our browser is turned away
 
 
 @app.post("/browser/session")
@@ -1749,17 +1879,10 @@ REFUSALS = (401, 403, 429, 503)  # what sites answer a browser they do not want
 REFUSED = ("The site seems to turn agent-auth's own browser away, which it does not try to get around. Do not retry; use ")
 
 
-async def _what_it_saw(page, origin: str, status: int | None) -> str:
-    """The page agent-auth's own browser got, for an error message: its title and how the server answered."""
-    from agent_auth.policy.engine import origin_of
-
-    said = f"HTTP {status}" if status else ""
-    try:
-        title = " ".join("".join(c for c in await page.title() if c.isprintable()).split())[:80] if origin_of(page.url) == origin else ""
-    except Exception:  # closed, or on its way somewhere
-        title = ""
-    parts = [f"“{title}”" if title else "", said]
-    return f" (it was shown {', '.join(p for p in parts if p)})" if any(parts) else ""
+def _what_it_saw(status: int | None) -> str:
+    """How the server answered agent-auth's own browser, for an error message. Not the page's title: this is also shown
+    on agent-auth's own page, where an agent may take it for ours."""
+    return f" (the site answered HTTP {status})" if status else ""
 
 
 async def _throw_away(name: str, starting: asyncio.Task) -> None:
@@ -1773,15 +1896,25 @@ async def _throw_away(name: str, starting: asyncio.Task) -> None:
 async def _hand_over(body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, starting, ended) -> dict:
     # Look first, ring second: an approval for a page that cannot be signed in on is wasted. But a browser that
     # is slow to start (the first time after an install) starts while the person answers.
-    looking = asyncio.create_task(_look_at_sign_in(broker, origin, account, _sign_in_page(origin, wish.url), starting))
+    named = _named(origin, wish, body.fields)
+    looking = asyncio.create_task(_look_at_sign_in(broker, origin, account, _sign_in_page(origin, wish.url), starting, named))
     try:
         await asyncio.wait({looking}, timeout=LOOK_FIRST_S)
         if looking.done() and (trouble := looking.result().trouble):
-            return ended("failed", f"{trouble} The phone was not asked.")
+            return _turned_away(body, wish, f"{trouble} The phone was not asked.", ended)
         return await _hand_over_after_look(body, broker, wish, origin, account, methods, browser, name, looking, ended)
     finally:
         looking.cancel()
         await asyncio.gather(looking, return_exceptions=True)
+
+
+def _turned_away(body: SessionIn, wish, detail: str, ended) -> dict:
+    """Our own browser cannot do it. An extension that can still try (background.js, signInPrivately) is told, and the
+    request stays open for that; otherwise it ends here. Not in a guarded Chrome: its agent can look into every window."""
+    if body.private_window and not wish.guard:
+        wish.may_go_private = True
+        return {"status": "turned_away", "detail": detail}
+    return ended("failed", detail)
 
 
 LOOK_FIRST_S = 15  # how long the phone waits for that look
@@ -1796,10 +1929,32 @@ class _Look:
     url: str = ""
     status: int | None = None
     trouble: str = ""
+    named: Any = None  # the boxes the agent pointed out, found fit here too
     at: float = field(default_factory=time.monotonic)
 
 
-async def _look_at_sign_in(broker, origin: str, account, url: str, starting) -> _Look:
+def _named(origin: str, wish, told: dict | None):
+    """The boxes the agent pointed out, with what the page in the tab calls them; None if it named none."""
+    from agent_auth.approvals.fill import page_fields
+    from agent_auth.auth.named_fields import NamedFields
+
+    if not wish.fields or page_fields(told) is None:
+        return None
+    return NamedFields(origin, wish.fields, [{"what": str(p.get("what")), "label": str(p.get("label"))} for p in told["parts"] if isinstance(p, dict)])
+
+
+def _named_note(wish, told: dict | None) -> str:
+    """For the reason on the phone, where a hand-over has no other place for it: other boxes than the rules would take."""
+    from agent_auth.approvals.fill import page_fields
+
+    told = page_fields(told) if wish.fields else None
+    if told is None or not told.differs:
+        return ""
+    parts = ", ".join(f"{p.what} “{_no_note(_short(p.label, 24))}”" for p in told.parts)
+    return f"[NOT the boxes agent-auth would use: {parts}]"
+
+
+async def _look_at_sign_in(broker, origin: str, account, url: str, starting, named=None) -> _Look:
     """Open the page where the sign-in would start, in the empty profile made for it, and see that it can.
 
     Done before the phone has said yes, as `login` does. It gives an agent
@@ -1810,10 +1965,12 @@ async def _look_at_sign_in(broker, origin: str, account, url: str, starting) -> 
         ctx = await asyncio.shield(starting)
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         status = await _goto(page, url)
+        if named is not None and account.has_password and await named.found(page) is not None:
+            return _Look(ctx, page, url, status, named=named)
         obstacle = await broker.orchestrator.obstacle(page, account)
         if obstacle is None:
             return _Look(ctx, page, url, status)
-        saw = await _what_it_saw(page, origin, status)
+        saw = _what_it_saw(status)
         broker.audit.append("handover.no_form", origin=origin, account=account.label, why=obstacle, http=status)
         advice = REFUSED if status in REFUSALS else "Give the address of the sign-in page itself, or use "
         return _Look(trouble=f"agent-auth cannot sign in at that address in its own browser: {obstacle}{saw}. {advice}"
@@ -1824,12 +1981,119 @@ async def _look_at_sign_in(broker, origin: str, account, url: str, starting) -> 
         return _Look(trouble=f"agent-auth could not open that page in its own browser ({type(e).__name__}).")
 
 
+async def _put_step(broker, wish, origin: str, account, browser, tab_title: str, page, found, again: bool):
+    """Put one step of a hand-over to the owner's phone, as the page in agent-auth's own browser words it.
+
+    What they type is sealed to a key made here for this one question, so it is opened in this process and goes into
+    that browser: neither the person's Chrome nor an agent that drives it sees it.
+    """
+    import secrets as _secrets
+
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from agent_auth import sealed
+    from agent_auth.approvals.canonical import b64u_encode
+    from agent_auth.approvals.fill import FillDenied, FillError, FillPicked, FillTextInstead, page_ask
+    from agent_auth.approvals.models import FillBrowser, Method, PageAsk, TextOffer
+    from agent_auth.approvals.service import ApprovalDenied, ApprovalUnavailable
+    from agent_auth.auth import ask_for_text
+    from agent_auth.auth.page_step import NotAsked, Said
+
+    at, ask = found.at, page_ask(found.ask)
+    if ask is None:
+        raise NotAsked("more than a request may hold")
+    if _refused_for(at) or not all(broker.policy.for_origin(o).allows(Method.OTP) for o in (origin, at)):
+        raise NotAsked(f"the owner's rules keep {at} from asking for anything typed")
+    link = None
+    if at != origin:
+        ready = broker.links is not None and broker.links.covers(origin, at, password=False)
+        link = broker.links.scope(origin, at) if ready else "ask"
+    key = ec.generate_private_key(ec.SECP256R1())
+    ours = FillBrowser(enc_public_key=sealed.public_key(key), nonce=b64u_encode(_secrets.token_bytes(16)), code=browser.code)
+    # The text option goes along by itself as well: an app from before it could show a page's own words asks for that.
+    offer = await ask_for_text.offered(page, origin) if at == origin and ask["choices"] and not ask["inputs"] else None
+    broker.agent_fills.longer(wish)
+    try:
+        signed, decision = await broker.fills.fill(
+            origin=at, account=account.label, methods=[Method.OTP], browser=ours, keys=[], asked_by="agent",
+            reason=f"[in agent-auth's own browser] {_no_note(wish.reason)}", tab_title=await _title(page), follows=True,
+            login_origin=origin if link else None, link=link, again=again, ask=PageAsk(**ask), own_browser=True,
+            can_text=bool(offer), text_offer=TextOffer(button=offer["button"][:80], says=offer["says"][:500]) if offer else None,
+        )
+    except FillTextInstead:
+        way = ask_for_text.Way(agreed=offer)
+        if await _have_it_texted(broker, wish, origin, account, browser, tab_title, page, way):
+            return Said(texted=True)
+        raise ApprovalUnavailable("the site's text option could not be used")
+    except FillPicked as e:
+        return Said(picked=e.picked)
+    except FillDenied as e:
+        raise ApprovalDenied(str(e)) from e
+    except FillError as e:
+        raise ApprovalUnavailable(str(e)) from e
+    if link == "ask" and decision.link:
+        broker.links.add(origin, at, decision.link, decision.device_id)
+    if not ask["inputs"]:
+        return Said(done=True)
+    info = sealed.fill_otp_info(signed.request.id)
+    try:
+        boxes = {a.id: a.box for a in decision.answers} if decision.answers else {ask["inputs"][0]["id"]: decision.otp}
+        return Said(answers={i: sealed.open_box(key, sealed.SealedBox(epk=b.epk, ct=b.ct), info).decode() for i, b in boxes.items()})
+    except (sealed.OpenError, UnicodeDecodeError) as e:
+        raise ApprovalUnavailable("the answer from the phone could not be opened") from e
+
+
+async def _title(page) -> str:
+    try:
+        return (await asyncio.wait_for(page.title(), 3))[:120]
+    except Exception:
+        return ""
+
+
+async def _have_it_texted(broker, wish, origin: str, account, browser, tab_title: str, page, way=None) -> bool:
+    """The site asks how to send a code. Show the owner what it offers and, if they say so, have it texted.
+
+    All of it happens in agent-auth's own browser, and so does typing the code later: nothing that drives the
+    person's Chrome can see it. The question is the one a fill in Chrome asks ("text me instead"), so the phone
+    shows the site's own words, and nothing is released with the answer.
+    """
+    from agent_auth.approvals.fill import FillDenied, FillError, FillTextInstead
+    from agent_auth.approvals.models import Method, TextOffer
+    from agent_auth.approvals.service import ApprovalDenied, ApprovalUnavailable
+    from agent_auth.approvals.agent_fill import MOST_OFFERS
+    from agent_auth.auth import ask_for_text
+
+    if not broker.policy.for_origin(origin).allows(Method.OTP):
+        return False
+    way = way or ask_for_text.Way()
+    for _ in range(MOST_OFFERS):  # a page may want more than one thing pressed, and the owner sees each
+        offer = await ask_for_text.work(page, origin, way)
+        if not offer:
+            return offer is not None and way.sent
+        try:
+            await broker.fills.fill(
+                origin=origin, account=account.label, methods=[Method.OTP], browser=browser, keys=[], asked_by="agent",
+                reason=wish.reason, tab_title=tab_title, follows=True, can_text=True,
+                text_offer=TextOffer(button=offer["button"][:80], says=offer["says"][:500]),
+            )
+            return False  # answered with something else than "have it texted": there is no code yet
+        except FillTextInstead:
+            way.agreed = offer
+        except FillDenied as e:
+            raise ApprovalDenied(str(e)) from e
+        except FillError as e:
+            raise ApprovalUnavailable(str(e)) from e
+    return await ask_for_text.work(page, origin, way) == {}
+
+
 async def _hand_over_after_look(
     body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, looking: asyncio.Task, ended
 ) -> dict:
     from agent_auth.approvals import handover
     from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
-    from agent_auth.approvals.models import AgentInfo
+    from agent_auth.approvals.models import AgentInfo, Method
+    from agent_auth.auth import ask_for_text
+    from agent_auth.auth.page_step import Steps
 
     try:
         pending, decision, grant = await broker.handovers.approve(
@@ -1840,7 +2104,7 @@ async def _hand_over_after_look(
             keys=broker.vault.key_requests(origin, account.label, methods),
             asked_by="agent",
             asked_on=wish.asked_on,
-            reason=wish.reason,
+            reason=" ".join(x for x in (_page_note(origin, wish.url, ""), _named_note(wish, body.fields), _no_note(wish.reason)) if x),
             tab_title=body.tab_title,
             also_from=_page_budget(wish),
         )
@@ -1851,6 +2115,7 @@ async def _hand_over_after_look(
     except FillError as e:
         return ended("unavailable", str(e))
 
+    broker.agent_fills.goes_on(wish)
     if wish.gone.is_set():
         # Closed in the last moment before the answer: nobody could receive the session.
         grant.keys.clear()
@@ -1859,7 +2124,7 @@ async def _hand_over_after_look(
     try:
         look = await looking
         if look.trouble:
-            return ended("failed", look.trouble)
+            return _turned_away(body, wish, look.trouble, ended)
         ctx, page, status = look.ctx, look.page, look.status
         if time.monotonic() - look.at > STALE_FORM_S:
             status = await _goto(page, look.url)  # its form may no longer be accepted
@@ -1870,20 +2135,35 @@ async def _hand_over_after_look(
             agent=AgentInfo(client="chrome-extension", session=name),
             reason=wish.reason,
             grants=[grant],
+            have_it_texted=partial(_have_it_texted, broker, wish, origin, account, browser, body.tab_title),
+            ask_owner=Steps(partial(_put_step, broker, wish, origin, account, browser, body.tab_title, page)),
+            named=look.named,
         )
         if outcome.status == "signed_in" and not outcome.steps:
             # A profile made a moment ago is signed in nowhere. "Nothing asks for a login" means the
             # form was not found (in a frame, or at another address), and there is no session to give.
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="no_form")
-            saw = await _what_it_saw(page, origin, status)
-            return ended("failed", f"agent-auth found no sign-in form at that address in its own browser{saw}. Give the "
-                         "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form")
+            saw = _what_it_saw(status)
+            return _turned_away(body, wish, f"agent-auth found no sign-in form at that address in its own browser{saw}. Give the "
+                                "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form.", ended)
         # In front of a second step there is a half-finished session, and it is handed over: the person can then
         # finish in their own tab. It is not called signed in; the extension looks at the page and says what it asks.
+        if outcome.status in ("denied", "no_answer", "unavailable"):
+            # The owner's answer to a later question of this sign-in, or none.
+            from agent_auth.policy.budget import cut_off
+
+            broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
+            return ended(outcome.status, f"The site took the login and then wanted {'something more' if outcome.asked else 'a code'}, but {cut_off(outcome.detail).rstrip('.')}. It is not signed in.")
         half = outcome.second_step and any(step.endswith(":advanced") for step in outcome.steps)
         if outcome.status != "signed_in" and not half:
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
+            if outcome.wants:
+                return ended("failed", f"Not signed in: in agent-auth's own browser the site wants {outcome.wants}. Tell the user. Trying again will most likely end the same way")
             return ended("failed", f"agent-auth could not sign in in its own browser ({outcome.status}): {outcome.detail}")
+        if await ask_for_text.broken(page):
+            broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="error_page")
+            return ended("failed", "The login was sent, and the site then showed an error page, so it is most likely not signed in. "
+                         "The login itself may be right. Do not try again by yourself: tell the user, and ask")
         from agent_auth.policy.engine import origin_of
 
         landed = page.url if origin_of(page.url) == origin else origin + "/"
@@ -1896,6 +2176,12 @@ async def _hand_over_after_look(
             storage = handover.pick_storage(await page.evaluate("(o) => location.origin === o ? Object.entries(localStorage) : []", origin))
         if not cookies and not storage:
             return ended("failed", "the sign-in left no session to hand over; this site needs the fill instead")
+        if Method.PASSWORD in methods:
+            login = broker.vault.unlock(origin, account.label, [Method.PASSWORD], grant.keys).password
+            if login and handover.carries([landed, *(c["value"] for c in cookies), *(x for pair in storage for x in pair)], login.password.reveal()):
+                broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="keeps_password")
+                return ended("failed", "The sign-in worked, but this site keeps the password itself in what would be handed over, where the agent "
+                             "could read it, so it was thrown away. Nothing is signed in. Tell the user")
         try:
             box = handover.seal_session(pending, cookies, landed, storage)
         except FillRejected as e:
@@ -1907,6 +2193,7 @@ async def _hand_over_after_look(
     finally:
         grant.keys.clear()
     broker.audit.append("handover.sealed", request_id=grant.request_id, origin=origin, cookies=len(cookies), second_step=half)
+    wish.may_go_private = True  # the site may not take this session from another browser
     # The agent hears the end from the extension, once the session is in Chrome.
     return {
         "status": "approved",
@@ -1914,6 +2201,8 @@ async def _hand_over_after_look(
         "decision": decision.model_dump(mode="json"),
         "session": box.model_dump(),
         "second_step": half,
+        "wants": outcome.wants if half else "",
+        "site": _site_name(origin),
     }
 
 
@@ -1945,7 +2234,7 @@ async def _agent_passkey(origin: str, site, body) -> dict:
         }
     try:
         out = await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account.label, methods=["passkey"], reason=body.reason,
+            origin=origin, url=body.url[:2048], account=account.label, methods=["passkey"], reason=body.reason,
             kind="passkey", room_s=PASSKEY_ROOM_S, button=site.passkey_button, browser=body.browser, guard=body.guard,
             asked_on=body.asked_on,
         )
@@ -1960,6 +2249,7 @@ class PasskeyAskIn(BaseModel):
     challenge: str
     rp_id: str
     allow: list[str] = []
+    page: str = ""  # the path of the page that asks
     tab_title: str = ""
 
 
@@ -2001,6 +2291,7 @@ async def _browser_passkey(body: PasskeyAskIn):
         if wish.asked_on
         else "Asked by the agent, for a page in your own Chrome."
     )
+    where = _page_note(origin, origin + body.page if body.page else wish.url, "", in_a_tab=True)
     tab = f" The page calls itself “{body.tab_title[:80]}”." if body.tab_title else ""
     try:
         keys = broker.vault.key_requests(origin, account.label, [Method.PASSKEY])
@@ -2011,7 +2302,7 @@ async def _browser_passkey(body: PasskeyAskIn):
             account=account.label,
             methods=[Method.PASSKEY],
             agent=AgentInfo(client="chrome-extension", session="your-chrome"),
-            reason=f"{came}{tab} The agent says: {wish.reason}"[:280],
+            reason=f"{where} {came}{tab} The agent says: {wish.reason}".strip()[:360],
             max_ttl_s=0,
             keys=keys,
             also_from=_page_budget(wish),
@@ -2066,11 +2357,12 @@ def _page_ways(origin: str) -> list[dict]:
     for account in broker.vault.accounts(origin):
         passkey = bool(account.passkey_rp_ids) and site.allows(Method.PASSKEY)
         how = []
-        # A code that only the phone can make is not to be had in the middle of a hand-over.
-        if site.agent_session and ISOLATED and _session_methods(site, account) and (passkey or not account.has_phone_code):
+        if site.agent_session and ISOLATED and _session_methods(site, account):
             how.append("session")
         if site.agent_fill and passkey:
             how.append("passkey")
+        if how and site.agent_fill and site.allows(Method.OTP):
+            how.append("step")  # nothing of the login: a choice the page offers, or a yes given elsewhere
         if how:
             out.append({"label": account.label, "how": how})
     return sorted(out, key=lambda a: a["label"] != default)
@@ -2128,10 +2420,38 @@ async def browser_page_ask(body: PageAskIn, request: Request):
     return {"status": out["status"], "detail": ask_page.for_the_page(out.get("detail", ""))}
 
 
+NOT_IN_AN_OPEN_TAB = (
+    "The page wants something typed. From agent-auth's own page nothing is typed into an open tab, where the agent could read it. "
+    "Use the button that signs in instead: it signs in out of sight, and the user answers this on their phone. Nothing was typed"
+)
+
+
+async def _page_step(origin: str, body: PageAskIn) -> dict:
+    """What the tab asks now, put to the owner in its own words. Choices and things done elsewhere only (Wish.in_open_tab)."""
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.fill import agents_fields
+
+    try:
+        fields = agents_fields(body.fields, True) if body.fields else None
+    except ValueError as e:
+        return {"status": "refused", "detail": f"{e}. The phone was not asked."}
+    if fields and "boxes" in fields:
+        return {"status": "refused", "detail": f"{NOT_IN_AN_OPEN_TAB}. The phone was not asked."}
+    try:
+        return await _broker().agent_fills.ask(
+            origin=origin, url=body.url[:2048], account=body.account, methods=["otp"], reason=body.reason, browser=body.browser,
+            asked_on=body.asked_on, step=True, fields=fields,
+        )
+    except AgentFillRefused as e:
+        return {"status": e.status, "detail": str(e)}
+
+
 async def _browser_page_ask(body: PageAskIn) -> dict:
     if body.how == "session":
         return await _browser_agent_session(body)
     origin, site = _fill_site(body.url)
+    if body.how == "step":
+        return await _page_step(origin, body)
     return await _agent_passkey(origin, site, body)
 
 
@@ -2151,6 +2471,8 @@ class AgentFillStep(BaseModel):
     id: str
     url: str
     again: bool = False  # the page did not take the code, or wants a second one
+    ask: dict | None = None  # what the page wants at this step, in its own words
+    sent: bool = False  # the way the owner just chose has the site send a code
     offer: dict | None = None  # the site can text a code: its button for that, and what it says beside it
 
 
@@ -2163,8 +2485,8 @@ async def browser_agent_fill_step(body: AgentFillStep):
     for: the stored authenticator code, or one typed there (a texted one).
     Called again once the site was told to text a code, if that was the owner's answer.
     """
-    from agent_auth.approvals.agent_fill import AgentFillRefused
-    from agent_auth.approvals.fill import plain
+    from agent_auth.approvals.agent_fill import MOST_MOVES, AgentFillRefused
+    from agent_auth.approvals.fill import page_ask, plain
     from agent_auth.approvals.models import Method
     from agent_auth.policy.same_site import same_site
 
@@ -2183,19 +2505,91 @@ async def browser_agent_fill_step(body: AgentFillStep):
     offer = None
     if body.offer is not None:
         offer = {k: plain(str(body.offer.get(k) or ""))[:most] for k, most in (("button", 80), ("says", 500))}
+    ask = None
+    if body.ask is not None and (ask := page_ask(body.ask)) is None:
+        return {"status": "refused", "detail": "nothing on that page can be put to the owner"}
+    if wish.in_open_tab and (ask is None or ask["inputs"]):
+        return {"status": "refused", "detail": NOT_IN_AN_OPEN_TAB, "final": True}
+    if wish.moves > MOST_MOVES:
+        return {"status": "refused", "detail": "What the site shows kept changing before the user could answer, and the phone was not asked once more", "final": True}
     home = broker.policy.for_origin(stored_for)
     # A second try is typed, or worked out by the phone: the stored code was just turned down.
-    has_seed = not body.again and not wish.to_text and offer is None and login is not None and login.has_totp
+    has_seed = not body.again and not wish.to_text and offer is None and ask is None and not body.sent and login is not None and login.has_totp
     method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
     if method is None and not wish.to_text and offer is None and _phone_answers(site, login) and _phone_answers(home, login):
         method = Method.OTP  # texted codes are off here, but this one is the authenticator's
     if method is None or (origin != stored_for and broker.links is None):
         return {"status": "refused", "detail": f"policy does not allow codes on {origin}"}
     try:
-        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "", offer, body.again)
+        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "", offer, body.again, ask, body.sent)
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
     return {"status": "ok", "methods": [method.value]}
+
+
+def _site_name(origin: str) -> str:
+    """What somebody registered ("ebay.com"), for the extension to know the site's other addresses by. "" if nothing."""
+    from agent_auth.policy.same_site import registrable
+
+    return registrable(urlsplit(origin).hostname or "") or ""
+
+
+class AgentFillWindow(BaseModel):
+    id: str
+    url: str  # the page of the site that is open in Chrome and has the form
+    allowed: bool = False  # Chrome lets the extension do it: go ahead, and not only "may I?"
+
+
+@app.post("/browser/agent-fill/window")
+async def browser_agent_fill_window(body: AgentFillWindow):
+    """A hand-over that our own browser cannot do. May the extension sign in in its private window instead?
+
+    The password then enters the owner's Chrome, so what they allow of fills counts, and the phone is asked for it.
+    """
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+
+    _refuse_blocked(body.url)
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    wish = broker.agent_fills.waiting(body.id)
+    if wish is None or wish.origin != origin or wish.guard or not wish.may_go_private:
+        return {"status": "refused", "detail": "no such request from the agent is waiting"}
+    account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
+    if not site.fill_in_browser or not site.agent_fill or not site.allows(Method.PASSWORD) or account is None or not account.has_password:
+        return {"status": "off", "detail": f"the owner's rules keep the password for {origin} out of this Chrome"}
+    if not body.allowed:
+        return {"status": "ok", "site": _site_name(origin)}  # nothing begins yet: the extension looks whether it can
+    if not wish.follows and (budget := _page_budget(wish)) and (why := budget.spend(origin)):
+        return {"status": "refused", "detail": why}  # the page's own limit, not spent yet if the phone has not rung
+    methods = [Method.PASSWORD] + [Method.TOTP] * (account.has_totp and site.allows(Method.TOTP))
+    wish.url = _sign_in_page(origin, body.url)[:2048]
+    try:
+        broker.agent_fills.in_private(body.id, [m.value for m in methods])
+    except AgentFillRefused as e:
+        return {"status": e.status, "detail": str(e)}
+    return {"status": "ok", "methods": [m.value for m in methods], "url": wish.url, "site": _site_name(origin)}
+
+
+class AgentFillOpen(BaseModel):
+    id: str
+
+
+@app.post("/browser/agent-fill/open")
+async def browser_agent_fill_open(body: AgentFillOpen):
+    """Whether anybody still waits for this request. Asked just before a session is put into the owner's tab."""
+    wish = _broker().agent_fills.waiting(body.id)
+    return {"status": "ok", "open": wish is not None and not wish.outcome.done() and not wish.gone.is_set()}
+
+
+class AgentFillMoved(BaseModel):
+    id: str
+
+
+@app.post("/browser/agent-fill/moved")
+async def browser_agent_fill_moved(body: AgentFillMoved):
+    """The page went on while the phone was asked about it."""
+    return {"status": "ok", "known": _broker().agent_fills.moved_on(body.id)}
 
 
 class AgentFillLost(BaseModel):
@@ -2219,7 +2613,14 @@ async def browser_agent_fill_done(body: AgentFillDone):
     """The extension saying how an agent's request ended. Words for the agent; nothing depends on them."""
     if body.status not in _AGENT_DONE:
         raise HTTPException(400, "unknown status")
-    return {"status": "ok", "known": _broker().agent_fills.finish(body.id, body.status, body.detail)}
+    fills = _broker().agent_fills
+    wish = fills.waiting(body.id)
+    known = fills.finish(body.id, body.status, body.detail)
+    if known and wish is not None:
+        wish.gone.set()  # whatever is still being asked or signed in for it stops, and comes off the phone
+    if known and wish is not None and (wish.kind == "session" or wish.privately) and body.status == "signed_in":
+        _page_worked("{0.scheme}://{0.netloc}".format(urlsplit(wish.url)), wish.url)
+    return {"status": "ok", "known": known}
 
 
 class EnrolIn(BaseModel):

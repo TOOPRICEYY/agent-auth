@@ -223,6 +223,18 @@ export async function openAnswer(answer, asked, keys, nowS) {
   }
   if (asked.methods.includes("password") && !out.login) throw new AnswerError("no password came back");
   if (asked.methods.includes("totp") && !out.totp) throw new AnswerError("no authenticator seed came back");
+  // What the page asked for in its own words: one answer for each of its boxes. With no boxes there is nothing to open.
+  if (request.ask) {
+    const ids = request.ask.inputs.map((i) => i.id);
+    if (!sameSet(ids, asked.inputs ?? [])) throw new AnswerError("answer is for other boxes");
+    if (!ids.length) return out;
+    if (decision.answers) {
+      if (!sameSet(decision.answers.map((a) => a.id), ids)) throw new AnswerError("an answer is missing");
+      out.answers = {};
+      for (const { id, box } of decision.answers) out.answers[id] = dec.decode(await openBox(keys.privateKey, keys.publicPoint, box, fillOtpInfo(request.id)));
+      return out;
+    }
+  } else if (asked.inputs) throw new AnswerError("answer is for something else");
   if (asked.methods.includes("otp")) {
     if (!decision.otp) throw new AnswerError("no code came back");
     const code = dec.decode(await openBox(keys.privateKey, keys.publicPoint, decision.otp, fillOtpInfo(request.id)));
@@ -371,5 +383,46 @@ export function cookieToSet(cookie, origin) {
   const sameSite = { Strict: "strict", Lax: "lax", None: "no_restriction" }[cookie.sameSite];
   if (sameSite && (sameSite !== "no_restriction" || secure)) out.sameSite = sameSite;
   if (typeof cookie.expires === "number" && cookie.expires > 0) out.expirationDate = cookie.expires;
+  return out;
+}
+
+/**
+ * Whether any of these texts holds one of the secrets: as it is, written for an address or for JSON, or in base64,
+ * alone or with something before it (as "name:password" is). Not a proof against a site that hides it on purpose.
+ */
+export function carries(texts, secrets) {
+  const plain = (text) => {
+    let out = String(text);
+    for (let i = 0; i < 2; i++) {
+      try {
+        out = decodeURIComponent(out.replaceAll("+", "%20"));
+      } catch {
+        break;
+      }
+    }
+    return out;
+  };
+  const marks = secrets.filter((s) => s.length >= 4).flatMap((secret) => {
+    const bytes = new TextEncoder().encode(secret);
+    const shifted = [0, 1, 2].map((before) => {
+      const whole = btoa(String.fromCharCode(...new Uint8Array(before), ...bytes)).replace(/=+$/, "");
+      // Only the characters made of the secret's own bits: those at either end depend on what stands beside it.
+      return whole.slice(Math.ceil((before * 8) / 6), Math.floor(((before + bytes.length) * 8) / 6));
+    });
+    return [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), ...shifted];
+  });
+  return texts.some((text) => {
+    const forms = [String(text), plain(text)];
+    return [...forms, ...forms.map((f) => f.replaceAll("-", "+").replaceAll("_", "/"))].some((f) => marks.some((m) => f.includes(m)));
+  });
+}
+
+/** A cookie of the private window's, as chrome.cookies.getAll gives it, for the ordinary ones: the same, elsewhere. */
+export function cookieToCopy(cookie) {
+  const { name, value, path, secure, httpOnly, sameSite } = cookie;
+  const host = cookie.domain.replace(/^\./, "");
+  const out = { url: `http${secure ? "s" : ""}://${host}${path}`, name, value, path, secure, httpOnly, sameSite };
+  if (!cookie.hostOnly) out.domain = host;
+  if (!cookie.session && cookie.expirationDate) out.expirationDate = cookie.expirationDate;
   return out;
 }

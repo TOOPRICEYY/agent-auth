@@ -37,7 +37,7 @@ h2 {
 label {
   display: block;
 }
-input {
+input, textarea {
   box-sizing: border-box;
   width: 100%;
   font: inherit;

@@ -88,6 +88,7 @@ def phone_decide_fill(
     phone: Phone, signed_request, pin: bytes, verdict: Verdict = Verdict.APPROVE, *, otp: str | None = None,
     pinned_key: str | None = None, decided_at: int | None = None, never: bool = False, old_app: bool = False,
     link: str | None = None, unlinkable: bool = False, text_instead: bool = False,
+    pick: str | None = None, answers: dict[str, str] | None = None,
 ):
     """What the app does for a browser fill: re-seal the item keys to the Chrome it pinned, and MAC the answer.
 
@@ -128,8 +129,16 @@ def phone_decide_fill(
         # is an app from before the agent could ask: it sends neither.
         **({"asked_by": "agent", "never_for_agent": never} if request.asked_by == "agent" and not old_app else {}),
         **({"login_origin": request.login_origin} if request.login_origin and not (old_app or unlinkable) else {}),
+        **({"sends_to": request.sends_to} if request.sends_to and not (old_app or unlinkable) else {}),
         **({"link": link or ("all" if "password" in request.methods else "code")} if request.link == "ask" and not (old_app or unlinkable) else {}),
+        **({"screen": 2} if (request.ask or request.fields) and not old_app else {}),
     )
+    seal_text = lambda text: (lambda b: SealedText(epk=b.epk, ct=b.ct))(sealed.seal(target, text.encode(), sealed.fill_otp_info(request.id)))  # noqa: E731
+    if answers is not None:
+        decision = FillDecision(**fill.wire(decision) | {"answers": [{"id": i, "box": seal_text(text).model_dump()} for i, text in answers.items()]})
+    if pick is not None:
+        decision = FillDecision(**{k: v for k, v in fill.wire(decision).items() if k not in ("login_origin", "link", "never_for_agent")}
+                                | {"verdict": Verdict.DENY, "keys": [], "otp": None, "instead": "pick", "picked": pick})
     if text_instead:  # signed like any deny, with nothing about addresses
         assert request.can_text
         decision = FillDecision(**{k: v for k, v in fill.wire(decision).items() if k not in ("login_origin", "link", "never_for_agent")}
@@ -137,7 +146,8 @@ def phone_decide_fill(
         return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, fill.wire(decision)))
     from agent_auth.approvals.canonical import b64u_encode
 
-    decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())
+    if not request.own_browser:  # that key was never scanned, so there is nothing to prove to it
+        decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())
     return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, fill.wire(decision)))
 def add_approver(registry: DeviceRegistry, by: Phone, new: Phone, kind: str = "phone", machine_id: str = ""):
     """Pair `new` and have `by` sign for it, as the scan on the old phone does."""

@@ -92,7 +92,7 @@ class TotpMethod:
         # Noted first: a page that moves on in the middle of the typing must not get the same code again.
         ctx.sent["totp_tries"] = ctx.sent.get("totp_tries", 0) + 1
         ctx.sent["totp"] = step
-        await code_box.enter(ctx.page, totp(seed))
+        await code_box.enter(ctx, totp(seed))
         return StepResult(StepStatus.ADVANCED, "entered authenticator code")
 
 
@@ -139,5 +139,5 @@ class PhoneCodeMethod:
         # The page had time to go elsewhere while the phone was asked.
         ctx.check_code()
         ctx.sent["phone_code_tries"], ctx.sent["phone_code_at"] = tries + 1, int(time.time())
-        await code_box.enter(ctx.page, code)
+        await code_box.enter(ctx, code)
         return StepResult(StepStatus.ADVANCED, "entered the code from the phone")

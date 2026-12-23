@@ -39,5 +39,6 @@ class OtpMethod:
             return StepResult(StepStatus.FAILED, "relayed code has an unexpected shape")
         ctx.check_code()
 
-        await code_box.enter(ctx.page, code)
+        ctx.sent["otp_tries"] = ctx.sent.get("otp_tries", 0) + 1
+        await code_box.enter(ctx, code)
         return StepResult(StepStatus.ADVANCED, "entered relayed one-time code")

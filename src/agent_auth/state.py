@@ -136,7 +136,7 @@ class _CurrentRelay:
             self._seen = now
             relay = load_relay_config(self._path.parent) if now else None
             self._channels = (
-                [RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"])] if relay else []
+                [RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"], kept=self._path.parent / "on-the-phone.json")] if relay else []
             )
         return self._channels
 

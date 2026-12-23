@@ -102,14 +102,14 @@ async def test_the_page_is_the_same_for_everyone_says_nothing_and_cannot_be_fram
 async def test_only_open_sites_with_a_login_that_needs_no_typing_are_listed(rig):
     listed = await rig.sites(ORIGIN + "/signin", ORIGIN + "/other", "https://unknown.example/", "http://plain.example/", "about:blank")
     [site] = listed["sites"]
-    assert site["origin"] == ORIGIN and {"label": "work", "how": ["session"]} in site["accounts"]
+    assert site["origin"] == ORIGIN and {"label": "work", "how": ["session", "step"]} in site["accounts"]
     assert (await rig.sites())["sites"] == []
     rig.vault.save_passkey(ORIGIN, "work", make_passkey()[0])
-    assert {"label": "work", "how": ["session", "passkey"]} in (await rig.sites(ORIGIN))["sites"][0]["accounts"]
+    assert {"label": "work", "how": ["session", "passkey", "step"]} in (await rig.sites(ORIGIN))["sites"][0]["accounts"]
 
 
 @pytest.mark.parametrize("rule, how", [
-    ("agent_session = false", ["passkey"]), ("agent_fill = false", ["session"]),
+    ("agent_session = false", ["passkey", "step"]), ("agent_fill = false", ["session"]),
     ("agent_session = false\nagent_fill = false", None), ("fill_in_browser = false", None), ("blocked = true", None),
 ])
 async def test_the_owners_rules_for_the_agent_hold_here_too(rig, rule, how):
@@ -117,7 +117,7 @@ async def test_the_owners_rules_for_the_agent_hold_here_too(rig, rule, how):
     rig.load(f'[site."{ORIGIN}"]\n{rule}\n')
     sites = (await rig.sites(ORIGIN))["sites"]
     assert [a["how"] for s in sites for a in s["accounts"] if a["label"] == "work"] == ([how] if how else [])
-    for way in {"session", "passkey"} - set(how or []):
+    for way in {"session", "passkey", "step"} - set(how or []):
         assert (await rig.ask(how=way)).get("status") != "signed_in"
     assert rig.sessions.delivered == [] and rig.logins.delivered == []
 
@@ -136,11 +136,11 @@ async def test_a_guarded_chrome_has_no_such_page(rig):
 async def test_the_phone_is_told_where_it_came_from(rig):
     await rig.ask_and_collect()
     [signed] = rig.sessions.delivered
-    assert (signed.request.asked_on, signed.request.asked_by, signed.request.reason) == ("page", "agent", "R")
+    assert (signed.request.asked_on, signed.request.asked_by, signed.request.reason) == ("page", "agent", "[page /signin] R")
     rig.vault.save_passkey(ORIGIN, "work", make_passkey()[0])
     await rig.ask_and_collect(how="passkey")
     [signed] = rig.logins.delivered
-    assert signed.request.reason.startswith("Asked from the agent-auth page")
+    assert signed.request.reason.startswith("[page /signin] Asked from the agent-auth page")
 
 
 async def test_the_agents_own_tool_cannot_claim_to_be_the_page(rig):

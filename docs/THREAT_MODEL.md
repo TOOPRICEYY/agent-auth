@@ -347,6 +347,27 @@ the extension changes:
   the extension, and the agent hears how it ended. On by default;
   `agent_fill = false` per site, the phone's "never
   for this site", or withholding the extension's site access turns it off.
+- **The agent can name the boxes and buttons it means (`fields`), but not a
+  value.** Pages differ too much for rules to know them all, so its word is
+  taken for *which* box, and checked for whether that box will do. It may be
+  wrong, or talked into it by a page. A name has to fit exactly one thing that
+  can be seen. The password only goes into a box that hides it, and not into one
+  for a new password, a security question, or a form that is plainly less the
+  sign-in than another on the page. A code does not go into a chat, a card
+  number or a postcode. The button has to belong with the box, and must not pay, delete, post,
+  show the password, or send things to another address; if a
+  press does make the password readable, it is taken out at once. All this is
+  checked before the phone rings and again at each thing typed. The phone shows
+  what the *page* calls each part, and says where agent-auth would have used
+  others. The named button counts for the page it was named on only. With
+  `fill="step"` all the choices named are offered or none, a word inside a
+  button counts as the whole button, and what else could be pressed on the page
+  is listed. A form that sends to another
+  address is refused where the agent named it, and otherwise used only if the
+  page has no other; then the phone names that address, and an app too old to do
+  so cannot approve it. (What a page's own script sends elsewhere is not seen.) What is left: labels are the page's words. Where strangers can
+  write *forms* into a site's pages, one with a password box and no better one
+  beside it looks to the phone like the sign-in.
 - **The agent can change which account a site uses by default.** That is the
   one setting it can change, and it gives it no reach: it could always name
   any account it can list, and each sign-in is approved on a screen that names
@@ -366,6 +387,38 @@ the extension changes:
   against the approved host again in the extension before they are set.
   What this trusts beyond a fill: the broker sees the session, as it does for
   every login in its own browser.
+  A code the site wants after the password is typed into that same browser,
+  after the phone was asked for it, at most three in one sign-in. The request
+  says it is still open in `on-the-phone.json`, so that one left by a crash is
+  taken off the phone at the next start.
+  Whatever else the site asks there goes to the phone in the page's words, by
+  the rules below for a page in your Chrome. Two things differ. The agent
+  cannot see the page, so it cannot read an answer in it or write words into
+  it. And the request (`own_browser`) names a key that the broker made for that
+  one question, which no camera has scanned: the phone takes the broker's
+  signature for it, as it does for a texted code, and refuses to seal anything
+  stored to such a key. A broker that was taken over could so ask you for an
+  answer; it could already ask you for a code.
+- **The private window: a password in your Chrome that the agent's extension cannot read.**
+  For sites that turn the broker's browser away, and only if you turned on
+  "Allow in Incognito" for this extension
+  ([how it works](CHROME_EXTENSION.md#sites-that-turn-agent-auths-own-browser-away)).
+  The wall between the agent and the password is then Chrome's: an extension
+  not allowed in Incognito does not see those tabs, their requests, their
+  cookies or their pictures. It holds only while that switch is off for the
+  agent's extension, which this one has no way to check. It does not hold
+  against a DevTools connection, a program running as you, or, for what is on the
+  screen, an agent with screen control. An extension that is not allowed there
+  can still open an Incognito window, which shares the session; so this
+  one gives up as soon as another appears, and removes what it had signed in with:
+  the cookies set before, the site's own afterwards, and what its page stored.
+  An extension that may switch other extensions off can stop that until this
+  one is back on. And what the site stored under a further address of its own may stay
+  until the last Incognito window is closed; the agent is told to say so.
+  What reaches the ordinary tab is a session, readable to the agent as after any
+  sign-in: this protects the password and the code, not the session. The phone is
+  asked for it separately, and told where the password goes. `agent_fill = false`
+  rules it out.
 - **Passkeys in your Chrome (`fill="passkey"`): a signature, never the key.**
   The broker signs the page's challenge after the phone approves an ordinary
   passkey request marked as the agent's. Each is its own approval, never
@@ -391,6 +444,12 @@ the extension changes:
   not acceptable, and for any agent with DevTools-based tools, set
   `agent_fill = false` and use the hand-over
   ([details](CHROME_EXTENSION.md#agents-with-devtools)).
+  It can also come later than that: a page may keep what was typed in its own
+  memory and show it again. For 6 seconds after sending, the extension empties a
+  box that shows the password; this is for the button that reveals it, and it is
+  no protection from an agent that waits. After that, without the guard, any
+  agent that can read the page can read what it shows, Claude's own Chrome
+  extension included.
 - **Linked addresses: a wider place for one login, by your word only.** A
   link lets a login stored for one address be used on one other address under
   the same registered name. It is made only by an approval signed by the
@@ -415,6 +474,25 @@ the extension changes:
   page, so they can lie; long ones are cut and say so.
 - **A code that was not taken is asked for again**, at most twice in a request.
   The password is never sent again.
+- **Whatever else a page asks for is answered on the phone, in the page's
+  words.** A security question, which number to use, a number to match in an
+  app, new terms: the extension reads what there is to fill in or to choose
+  and the words around it, and knows nothing of what they mean. The page is
+  read again before each press, and nothing goes on if terms, a price, a
+  ticked box, the button's name or the address it goes to changed since; the
+  owner is then shown the new state. What a form would send along with the
+  answer is listed: values, ticks and preset choices. A ticked "trust this
+  browser" is unticked. Buttons that pay, buy, delete or sign up are named but
+  cannot be chosen. An answer goes only into the boxes that were shown, never
+  into an address, and is cleared from the page if the page does not go on.
+  It is asked for again once if it was turned down, and at most four are given
+  in one sign-in. The agent is told how it ended, not what was asked or
+  answered. What stays open: the words come from the page (or from an agent
+  that can write into it) and can lie; a script on the page can send an answer
+  anywhere, as with a password; words in a picture, a drawing or a frame are
+  not read, and then the phone says that the page has more; hidden fields are
+  not listed; and an agent that reads the page while the answer is in it can
+  read the answer, unless it is behind the guard.
 - **Texted codes are only as private as your messages.** agent-auth takes them
   from your phone, sealed to the extension, and never reads Messages. An
   agent with access to Messages or mail on the computer can read them there,
@@ -435,8 +513,9 @@ the extension changes:
 - **The sign-in page: an agent with only a browser can ask too.** agent-auth
   serves a page on 127.0.0.1 whose buttons the extension draws
   ([how it works](CHROME_EXTENSION.md#asking-from-a-page-for-an-agent-with-only-a-browser)).
-  A press asks for a session hand-over or a passkey, never a fill, for a site
-  that is open in a tab of that Chrome and allowed in the extension. What this
+  A press asks for a session hand-over, a passkey, or that a choice a page offers is put to you, for a site
+  that is open in a tab of that Chrome and allowed in the extension. Nothing is ever typed into a tab the agent can
+  see: the daemon refuses such a step for a request from this page, also in the middle of one. What this
   adds, and what holds it:
   - *Anything that can click in that Chrome can make the phone ring.* That
     includes an agent you gave no MCP tools. The approval is still the gate,
@@ -451,6 +530,11 @@ the extension changes:
     its address. The buttons live in the extension's own script world and the
     call needs the extension's token. Another program on this computer
     answering at the same path on another port is told nothing.
+  - *An agent can point at the wrong box.* The names it writes on the page go
+    through the checks of its own tool (above), in the tab and again in
+    agent-auth's browser, where they must come to parts of the same names.
+    Where they differ from what agent-auth would take, the reason on the phone
+    begins with that.
   - *The phone cannot say who pressed.* It says where the request came from.
     A stolen extension token could make the same request (see the known gaps).
 - **For a web page: nothing new to ask with.** Pages cannot message the
@@ -566,6 +650,6 @@ that session can. And the approver must be reachable for every sign-in.
 | The Mac approver falls back from Touch ID to the login password | Whoever knows that password can approve on a Mac approver | Biometry-only keys, with a recovery path |
 | Phone keys are software keys behind biometrics | See "Phone keys not hardware-backed" above | Secure Enclave / StrongBox |
 | An approver removed while a file-writer holds its key | Dates inside devices.json are the signer's own word; a removed device's holder who can also write that file can re-admit it | Separate-user mode keeps the file out of reach |
-| An approval names a site, not a page | On a site with no `login_url` set, the agent picks the page the password is typed into (the phone shows the path) | Set `login_url` for sites that host other people's pages |
+| An approval names a site, not a page | On a site with no `login_url` set, the agent picks the page the password is typed into. The phone shows its path, for sign-ins, hand-overs and fills, and says so when it is not a page on which signing in worked before. Any website can open a page of the site in a tab; with sign-in forms on several pages, the extension takes none until the agent names one | Set `login_url` for sites that host other people's pages |
 | The extension's token is readable by the user who runs Chrome | While the agent runs as that user it can make the extension's calls | A third account for the agent |
 | Approver endorsements do not name the broker | A signature made for one computer would verify on another that pairs the same two devices | Add `broker_id` to the signed object, with an app release |

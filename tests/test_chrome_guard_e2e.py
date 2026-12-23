@@ -182,7 +182,10 @@ def test_without_the_guard_the_attacks_work(rig):
         await asyncio.to_thread(rig.phone_answers)
         await asyncio.to_thread(e2e.until, lambda: got, 40)
         assert got["status"] == "filled" and not t.saw()
-        await t.press(page, "Back")
+        # For its first seconds after sending, the extension empties a box that shows the password (LEFTOVER_MS in
+        # page.js). That is there for the eye beside a password box; it does not stop an agent that waits.
+        await asyncio.sleep(7)
+        assert await t.press(page, "Back")
         await t("take_snapshot", pageId=page)
         assert t.saw()  # what the page kept
 
@@ -237,7 +240,7 @@ def test_a_page_that_keeps_the_password_is_gone(rig):
         assert not await t.press(page, "Back")
         for _ in range(3):  # nor does the browser's own Back bring it back as it was
             await t("navigate_page", pageId=page, type="back")
-            await t.press(page, "Back")
+            assert not await t.press(page, "Back")  # else it could be the extension that emptied the box, not the guard
             await t("take_snapshot", pageId=page)
         assert not t.saw()
 

@@ -93,6 +93,10 @@ def write_message(stream: BinaryIO, message: dict) -> None:
     stream.flush()
 
 
+STOPPED = ("agent-auth on this computer stopped or restarted, so the request ended and nobody was signed in by it. "
+           "Wait a few seconds, load this page again and press again. If that fails too, tell the user.")
+
+
 def handle(message: dict, http: httpx.Client) -> dict:
     kind = message.get("type")
     try:
@@ -103,9 +107,12 @@ def handle(message: dict, http: httpx.Client) -> dict:
         elif kind == "fill":
             body = {k: message.get(k) for k in ("url", "account", "methods", "browser")}
             body["guard"] = guard_id()
+            body["page"] = str(message.get("page") or "")[:2048]
             if message.get("agent_request") is not None:
                 body["agent_request"] = str(message["agent_request"])
                 body["tab_title"] = str(message.get("tab_title") or "")[:120]
+                body["fields"] = message.get("fields")
+                body["sends_to"] = str(message.get("sends_to") or "")[:300]
             r = http.post("/browser/fill", json=body, timeout=LONGEST_S)
         elif kind == "session":
             body = {
@@ -113,6 +120,8 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "browser": message.get("browser"),
                 "agent_request": str(message.get("agent_request", "")),
                 "tab_title": str(message.get("tab_title") or "")[:120],
+                "private_window": message.get("private_window") is True,
+                "fields": message.get("fields"),
             }
             r = http.post("/browser/session", json=body, timeout=LONGEST_S)
         elif kind == "passkey":
@@ -121,6 +130,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "agent_request": str(message.get("agent_request", "")),
                 "challenge": str(message.get("challenge", ""))[:2048],
                 "rp_id": str(message.get("rp_id", ""))[:253],
+                "page": str(message.get("page") or "")[:2048],
                 "allow": [str(a)[:1400] for a in (message.get("allow") or [])][:20],
                 "tab_title": str(message.get("tab_title") or "")[:120],
             }
@@ -129,13 +139,19 @@ def handle(message: dict, http: httpx.Client) -> dict:
             urls = [str(u)[:2048] for u in (message.get("urls") or [])][:100]
             r = http.post("/browser/page/sites", json={"urls": urls, "guard": guard_id()})
         elif kind == "page_ask":
-            body = {k: str(message.get(k) or "") for k in ("url", "account", "how", "browser")}
+            body = {k: str(message.get(k) or "") for k in ("url", "account", "how", "browser", "fields")}
             body["reason"], body["guard"] = str(message.get("reason") or "")[:200], guard_id()
             r = http.post("/browser/page/ask", json=body, timeout=LONGEST_S)
         elif kind == "agent_next":
             r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80], "guard": guard_id()}, timeout=40.0)
         elif kind == "agent_step":
-            r = http.post("/browser/agent-fill/step", json={"id": str(message.get("request", "")), "url": str(message.get("url", "")), "offer": message.get("offer"), "again": message.get("again") is True})
+            r = http.post("/browser/agent-fill/step", json={"id": str(message.get("request", "")), "url": str(message.get("url", "")), "offer": message.get("offer"), "again": message.get("again") is True, "ask": message.get("ask"), "sent": message.get("sent") is True})
+        elif kind == "agent_moved":
+            r = http.post("/browser/agent-fill/moved", json={"id": str(message.get("request", ""))})
+        elif kind == "agent_window":
+            r = http.post("/browser/agent-fill/window", json={"id": str(message.get("request", "")), "url": str(message.get("url", ""))[:2048], "allowed": message.get("allowed") is True})
+        elif kind == "agent_open":
+            r = http.post("/browser/agent-fill/open", json={"id": str(message.get("request", ""))})
         elif kind == "agent_done":
             body = {"id": str(message.get("request", "")), "status": str(message.get("status", "")),
                     "detail": str(message.get("detail") or "")[:1200]}
@@ -143,11 +159,13 @@ def handle(message: dict, http: httpx.Client) -> dict:
         else:
             return {"status": "error", "detail": "unknown message type"}
     except httpx.HTTPError:
-        return {"status": "error", "detail": "the agent-auth daemon could not be reached"}
+        return {"status": "error", "detail": STOPPED if kind == "page_ask" else "the agent-auth daemon could not be reached"}
     try:
         answer = r.json()
     except ValueError:
         answer = {}
+    if r.status_code >= 500 and kind == "page_ask":
+        return {"status": "error", "detail": STOPPED}
     if r.status_code != 200:
         return {"status": "error", "detail": str(answer.get("detail") or f"daemon answered {r.status_code}")}
     return {"status": "ok", **answer} if kind == "accounts" else answer

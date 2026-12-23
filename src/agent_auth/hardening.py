@@ -58,7 +58,7 @@ def needs_admin(method: str, path: str) -> bool:
 
 # The Chrome extension's own calls (see agent_auth.browser_token). The two the
 # agent makes, to ask, are not among them.
-_BROWSER = re.compile(r"^/browser/(accounts|page/sites|page/ask|fill|session|passkey|agent-fill/next|agent-fill/step|agent-fill/done|agent-fill/lost)$")
+_BROWSER = re.compile(r"^/browser/(accounts|page/sites|page/ask|fill|session|passkey|agent-fill/next|agent-fill/step|agent-fill/window|agent-fill/open|agent-fill/done|agent-fill/lost|agent-fill/moved)$")
 
 
 def needs_browser(path: str) -> bool:

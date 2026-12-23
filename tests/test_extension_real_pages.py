@@ -226,7 +226,7 @@ def test_hand_over(rig, path):
 def test_a_hand_over_with_no_form_to_sign_in_on_never_rings_the_phone(rig):
     shown = {
         "/framed": "no sign-in form",  # the broker's own browser does not look inside frames
-        "/refused": "“Error Page | Shop”, HTTP 403",  # as eBay answers it
+        "/refused": "HTTP 403",  # as eBay answers it
         "/digits/ebay": None,  # asks for something it has: goes on to the phone
     }
     for path, words in shown.items():

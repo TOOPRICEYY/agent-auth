@@ -103,3 +103,9 @@ export async function createKeys(name = "Chrome") {
   await run("readwrite", (store) => store.put(row, ID));
   return hydrate(row);
 }
+
+// Beside the keys, which private window is open (private_window.js). Kept here because it must outlast this script.
+const WINDOW = "private-window";
+export const noteWindow = (id) => run("readwrite", (store) => store.put(id, WINDOW));
+export const notedWindow = () => run("readonly", (store) => store.get(WINDOW));
+export const forgetWindow = () => run("readwrite", (store) => store.delete(WINDOW));

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import httpx
@@ -102,10 +103,10 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
     it ended, nothing else. The user may take ten minutes to answer: if the
     answer is waiting, call this again at once with the same arguments.
 
-    `url` is the sign-in page's address. You do not choose a tab: a tab on
-    that site is used (the one in front if it is, else the one used last); it
-    need not be in front. If no tab is open on the site, the answer is
-    wrong_tab: open it first.
+    `url` is the full address of the sign-in page. A tab on that page is used,
+    else the tab of that site with the sign-in form; it need not be in
+    front. wrong_tab: no tab is open on the site (open it first), or several
+    pages with a form are (give the full address of the one you opened).
     `account` is needed only when several are stored for the site and none is
     its default. The user may pick another on their phone; the answer says so.
     `browser` is the name of the Chrome you are driving, needed only when
@@ -126,7 +127,8 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
 
 @mcp.tool()
 async def fill_in_my_browser(
-    ctx: Context, url: str, fill: str = "login", account: str | None = None, reason: str = "", browser: str | None = None
+    ctx: Context, url: str, fill: str = "login", account: str | None = None, reason: str = "", browser: str | None = None,
+    fields: dict[str, str | list[str]] | None = None,
 ) -> str:
     """Ask for a login to be filled into the user's own Chrome, in a tab on that site.
 
@@ -139,18 +141,22 @@ async def fill_in_my_browser(
     you but how it ended.
 
     `url` is the page's address; only its site (scheme, host, port) is used.
-    You do not choose a tab: a tab on that site is filled (the one in front
-    if it is, else the one used last); it need not be in front.
+    A tab on the very page `url` names is filled, else the tab of that site with
+    the sign-in form; it need not be in front.
     `fill` is "login" (the whole sign-in: username and password, sent on at
     once, step by step where the name is asked for first, and the
     authenticator code if one is stored), "password" (the same without the
     stored code, which then needs an approval of its own),
     "code" (authenticator code), "phone_code" (a code the user types on
-    their phone) or "passkey" (the agent's own passkey for the site: the
+    their phone), "step" (the page wants something else before it lets the user
+    in: how to send a code, an answer to a security question, a yes in the
+    site's own app, new terms. The user is shown the page's words and choices on
+    their phone and answers there; you choose nothing for them) or "passkey" (the agent's own passkey for the site: the
     extension presses the page's passkey button and answers the page's
     passkey question; no secret enters the page). If the page asks for
     a code right after the password, that is handled within this call: the
-    user's phone asks them for it (a texted code is typed there) and you wait,
+    user's phone asks them for it (a texted code is typed there), and so are
+    most other things a page asks for in between, one after another; you wait,
     up to several minutes. Ask for a code yourself only where a page asks for
     one later. Never look for a code in the user's messages or mail, and never
     press a page's "text me a code" yourself without asking the user, unless
@@ -159,6 +165,23 @@ async def fill_in_my_browser(
     browser, do not agree on the user's behalf: decline or skip it.
     A login stored for another address of the same site can be used too: the
     user's phone asks them to link the two addresses the first time.
+    `fields` says which boxes and buttons you mean, so that nothing has to be
+    guessed. You have looked at the page, so give it whenever you can tell; pages
+    differ too much for agent-auth to know them all. Each is a CSS selector (it
+    also finds what is in open shadow roots) or the exact visible name of one
+    thing that is on the page now. First open the sign-in dialog or tab yourself
+    if there is one.
+    For a login: "username", "password", and "button", the one that sends them
+    on. Where only the name is asked for first, leave "password" out: the next
+    page is found without you. For a code: "code" (of a row of one-digit boxes,
+    the first) and "button", if there is one.
+    With fill "step": "boxes", a list of every box or dropdown to fill in, with
+    "button"; or "choices", a list of every way to go on, the refusing one too.
+    Leave "button" out if the choices are themselves what is pressed. Give it
+    where they are round buttons or boxes to tick; the user says which to tick.
+    Never put a value in `fields`. The user sees on the phone what the page
+    calls what you named. If the answer says that a name could not be used, look
+    again and correct it.
     `account` is needed only when several are stored for the site and none is
     its default. The user may pick another on their phone; the answer says so.
     `browser` is the name of the Chrome you are driving, as in
@@ -169,11 +192,15 @@ async def fill_in_my_browser(
     The answer says what the page did next. not_accepted means it still asks,
     or the site showed an error page: do not send a login twice, look at the
     page and tell the user. filled means it was sent and the page moved on;
-    look at the page to see whether it is signed in.
+    look at the page to see whether it is signed in. If it then asks for
+    something else, such as new terms to accept or a yes in an app, ask once
+    more with fill "step": the user answers on their phone, so never send them
+    to the computer for it.
     If the answer is denied, off, refused or not_allowed, do not retry: tell
     the user.
     """
-    body = {"url": url, "fill": fill, "account": account, "reason": reason, "browser": browser or MY_BROWSER}
+    body = {"url": url, "fill": fill, "account": account, "reason": reason, "browser": browser or MY_BROWSER,
+            "fields": json.dumps(fields, sort_keys=True) if fields else ""}
     return await _ask_phone("fill_in_my_browser", ctx, "/browser/agent-fill", body)
 
 

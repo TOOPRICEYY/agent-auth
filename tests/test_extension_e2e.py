@@ -87,6 +87,8 @@ def until(check, timeout=20.0, what="condition"):
 class Rig:
     """Everything running, with the handles a test needs."""
 
+    chrome_args: list[str] = []
+
     def __init__(self, tmp: Path, site=None):
         import uvicorn
         from playwright.sync_api import sync_playwright
@@ -195,7 +197,7 @@ class Rig:
             str(profile),
             executable_path=CHROMIUM,
             headless=False,  # extensions need the full browser; --headless=new gives it without a display
-            args=["--headless=new", f"--disable-extensions-except={ext}", f"--load-extension={ext}", "--no-sandbox"],
+            args=["--headless=new", f"--disable-extensions-except={ext}", f"--load-extension={ext}", "--no-sandbox", *self.chrome_args],
             env=env,
         )
         if not self.context.service_workers:
@@ -242,14 +244,16 @@ class Rig:
         return [SignedFillRequest.model_validate(w["envelope"]) for w in waiting]
 
     def phone_answers(self, verdict=Verdict.APPROVE, *, pin: bytes | None = None, before=None,
-                      otp: str | None = None, link: str | None = None, unlinkable: bool = False, text_instead: bool = False) -> SignedFillRequest:
+                      otp: str | None = None, link: str | None = None, unlinkable: bool = False, text_instead: bool = False,
+                      pick: str | None = None, answers: dict[str, str] | None = None) -> SignedFillRequest:
         """What the app does: fetch, verify the broker's signature, decide, send."""
         signed = until(lambda: (p := self.pending()) and p[0], what="a request on the phone")
         assert signing.verify(self.broker_public, signed.request.model_dump(mode="json"), signed.sig)
         assert signed.request.browser.enc_public_key == self.browser_key  # the phone seals only to the Chrome it pinned
         if before:
             before()
-        answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict, otp=otp, link=link, unlinkable=unlinkable, text_instead=text_instead)
+        answer = phone_decide_fill(self.phone, signed, pin or self.pin, verdict, otp=otp, link=link, unlinkable=unlinkable, text_instead=text_instead,
+                                   pick=pick, answers=answers)
         r = self.relay.post(
             f"/v1/mailboxes/{self.mailbox}/requests/{signed.request.id}/decision",
             # Exactly the fields the phone signed, as the app sends them.
@@ -538,7 +542,7 @@ def test_the_agent_asks_the_phone_approves_and_the_form_is_filled_and_sent(rig):
     answer = rig.agent_asks()
     seen = rig.phone_answers(before=lambda: until(lambda: rig.badge(tab), what="the digits on the toolbar button"))
     # The phone was told who asked, in whose words, about which page; and the digits are the ones Chrome shows.
-    assert (seen.request.asked_by, seen.request.reason) == ("agent", "Reading your invoices.")
+    assert (seen.request.asked_by, seen.request.reason) == ("agent", "[page /login] Reading your invoices.")
     assert (seen.request.origin, seen.request.account, seen.request.methods) == (rig.site.origin, "work", ["password"])
     assert seen.request.tab_title == "Sign in" or seen.request.tab_title  # whatever the page calls itself, as Chrome reports it
     # The page then asks for a code. The phone is asked for it at once, as an approval of its own.

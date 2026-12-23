@@ -26,6 +26,7 @@ from agent_auth.auth.send import send
 
 BACKGROUND_S = 5.0
 _COUNTED = {"document", "script", "stylesheet", "xhr", "fetch"}
+OURS_S = 2.0  # a call started this soon after something was sent is the page's answer to it, and is waited for longer
 REPEATED = 3  # the same call more often than this is a heartbeat
 _POLL_S = 0.05
 
@@ -44,9 +45,10 @@ class PageWatch:
         self._open: dict[Any, tuple[float, bool]] = {}
         self.changed_at = time.monotonic()
         self.requests = 0  # counted requests ever started
+        self.sent_at: float | None = None  # when something was last sent on this document
         self.loads = 0  # documents that arrived in the main frame
         self.loading = False
-        self._times: dict[tuple[str, str], int] = {}  # how often this document has made each call
+        self._times: dict[tuple[str, str, int], int] = {}  # how often this document has made each call
         page.on("request", self._started)
         page.on("requestfinished", self._ended)
         page.on("requestfailed", self._ended)
@@ -64,7 +66,7 @@ class PageWatch:
             return
         load = request.resource_type == "document" and self._is_load(request)
         if not load:
-            what = (request.method, request.url.split("?")[0])
+            what = (request.method, request.url.split("?")[0], hash(request.post_data_buffer or b""))  # one address may serve every call, as with GraphQL
             self._times[what] = self._times.get(what, 0) + 1
             if self._times[what] > REPEATED:
                 return
@@ -89,12 +91,25 @@ class PageWatch:
             self.loading = False
             self.loads += 1
             self._times.clear()
+            self.sent_at = None
             self._open = {r: v for r, v in self._open.items() if v[1]}
         self.changed_at = time.monotonic()
 
     def busy(self) -> bool:
         now = time.monotonic()
-        return any(load or now - at < BACKGROUND_S for at, load in self._open.values())
+        return any(load or now - at < (SLOW_SITE_S if self._ours(at) else BACKGROUND_S) for at, load in self._open.values())
+
+    def asking(self) -> bool:
+        """Is any call still open, a long one too? On a page that shows nothing yet, that is what it waits for."""
+        return bool(self._open)
+
+    def _ours(self, at: float) -> bool:
+        return self.sent_at is not None and -0.1 <= at - self.sent_at < OURS_S
+
+    def sent(self) -> None:
+        """Something is about to be sent: what the page calls next is new, however often it called there before."""
+        self.sent_at = time.monotonic()
+        self._times.clear()
 
     def quiet_for(self) -> float:
         """Seconds since the page last started, finished or loaded anything; 0 while it is waiting."""
@@ -198,14 +213,15 @@ async def type_in(box: Any, value: str) -> None:
 def mark(page: Any) -> tuple[int, int]:
     """Where the page is now, to tell `reaction` what counts as new."""
     w = watch(page)
+    w.sent()
     return w.requests, w.loads
 
 
-async def submit(page: Any, box: Any, selector: str) -> None:
-    """Send on the step `box` belongs to (auth/send.py) and wait for the site's reaction to it."""
+async def submit(page: Any, box: Any, selector: str) -> bool:
+    """Send on the step `box` belongs to (auth/send.py) and wait for the site's reaction to it. False if there was none."""
     before = mark(page)
     await send(page, box)
-    await reaction(page, selector, before)
+    return await reaction(page, selector, before)
 
 
 async def reaction(page: Any, selector: str, before: tuple[int, int]) -> bool:

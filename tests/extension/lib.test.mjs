@@ -341,3 +341,17 @@ test("a code about to run out is not typed; the next one is waited for", () => {
   assert.equal(waitForNextCode(codes, 30_100), 0); // the next one, fresh
   assert.equal(waitForNextCode(undefined, 5), 0); // nothing of the kind
 });
+
+test("a password in what is brought over is found in the forms sites keep it in", async () => {
+  const { carries } = await import("../../src/agent_auth/chrome_extension/lib.js");
+  const secret = "correct-horse?9";
+  const b64 = (s) => Buffer.from(s).toString("base64");
+  const url = (s) => b64(s).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  for (const user of ["a", "ab", "abc"]) {
+    for (const text of [`${user}:${secret}`, encodeURIComponent(`x=${secret}`), b64(`${user}:${secret}`), encodeURIComponent(b64(`${user}:${secret}`)), url(`${user}:${secret}zz`), JSON.stringify({ secret })]) {
+      assert.equal(carries(["other", text], [secret]), true, text);
+    }
+  }
+  assert.equal(carries(["a session", b64("user:another-one"), "%zz"], [secret]), false);
+  assert.equal(carries(["abc"], ["abc"]), false); // too short to tell from anything else
+});

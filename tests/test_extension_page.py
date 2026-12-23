@@ -344,7 +344,8 @@ def _sent_to(page):
 def test_a_sites_only_code_form_may_send_it_elsewhere(browser, other):
     page = _page(browser, other + _CODE_AWAY)
     sent = _sent_to(page)
-    assert _run(page, "fill", {"code": "482913"}, {"submit": True})["filled"] == ["code"]
+    assert _run(page, "fill", {"code": "482913"}, {"submit": True}) == {"filled": [], "refused": "away"}  # the phone has not named that address
+    assert _run(page, "fill", {"code": "482913"}, {"submit": True, "away": "https://auth.test"})["filled"] == ["code"]
     page.wait_for_timeout(1500)
     assert sent == ["https://auth.test/x"]
 
@@ -353,7 +354,9 @@ def test_a_sites_only_button_may_send_the_login_elsewhere(browser):
     page = _page(browser, "<form method=post action='https://wrong.test/'><input name=user><input type=password><button type=button>Forgot password?</button>"
                           "<button formaction='https://auth.test/in'>Sign in</button></form>")
     sent = _sent_to(page)
-    assert _run(page, "fill", {"username": "g", "password": "pw"}, {"submit": True})["filled"] == ["username", "password"]
+    assert _run(page, "look", {})["away"] == "https://auth.test"
+    assert _run(page, "fill", {"username": "g", "password": "pw"}, {"submit": True})["refused"] == "away"  # the phone has not named that address
+    assert _run(page, "fill", {"username": "g", "password": "pw"}, {"submit": True, "away": "https://auth.test"})["filled"] == ["username", "password"]
     page.wait_for_timeout(500)
     assert sent == ["https://auth.test/in"]
 

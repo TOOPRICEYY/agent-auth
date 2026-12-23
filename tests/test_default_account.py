@@ -204,6 +204,8 @@ def test_the_owner_picks_another_account_for_a_fill_on_the_phone(fresh):
     # The site turns that code down, so the owner is asked once more: for the same account, still not to be changed.
     more = until(lambda: [e for e in on_phone(rig) if e["request"]["id"] != code["id"]], 40, "the request for another code")[0]["request"]
     assert more["account"] == "spare" and admin_call(rig, "requests.accounts", {"request_id": more["id"]})["data"]["others"] == []
+    if (left := 30 - time.time() % 30) < 8:  # the site takes only the code of this very half minute
+        time.sleep(left)
     rig.phone_answers(otp=totp(SEED))
     until(lambda: answer, 40, "the agent's answer")
     assert "The user chose the account “spare”" in answer["detail"], answer

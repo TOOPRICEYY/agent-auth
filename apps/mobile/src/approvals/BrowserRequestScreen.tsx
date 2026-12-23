@@ -10,7 +10,7 @@ import { NextRequest } from "@/approvals/NextRequest";
 import { AskCard, FieldsCard, PageWords } from "@/approvals/AskCard";
 import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
 import { useRequest } from "@/approvals/useRequest";
-import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildPick, buildTextInstead, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
+import { type BrowserCard, askedByAgent, asksForTextedCode, browserMatches, buildFillDecision, buildPick, buildTextInstead, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import { type Typed, allTyped, answersOf, carriesOn, clip, ownCodeFits, pageLine, pageText, waitsElsewhere } from "@/fill/ask";
 import { hostName, sameSite } from "@/protocol/site";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
@@ -81,7 +81,9 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
   return (
     <NextRequest
       pairing={pairing}
-      isNext={(f) => f.kind === "fill" && carriesOn(asked, f.signed.request)}
+      isNext={(f) =>
+        (f.kind === "fill" && carriesOn(asked, f.signed.request)) || (f.kind === "approval" && asksForTextedCode(asked, f.signed.request))
+      }
       words={asked.text_offer ? `Asking ${asked.origin} to text you the code…` : `Opening the text option on ${asked.origin}…`}
       waitMs={TEXT_WAIT_MS}
       nothing={{
@@ -174,7 +176,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
               : waits
                 ? `Go on with the sign-in to ${where}`
                 : mode === "fill"
-                  ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in Chrome on ${computerLabel(pairing)}${fill?.sends_to ? `, which sends it to ${fill.sends_to}` : ""}`
+                  ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in ${fill?.own_browser ? "agent-auth's own browser" : "Chrome"} on ${computerLabel(pairing)}${fill?.sends_to ? `, which sends it to ${fill.sends_to}` : ""}`
                   : `Sign Chrome in to ${where}`;
       const now = Math.floor(Date.now() / 1000);
       const signed = await identity.key.unlock(prompt, (k) => {
@@ -246,6 +248,8 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const needsCode = (wantsCode && !(ownCode && !typing) && !isCode(otp)) || (!!ask && inputs > 0 && !(ownCode && !typing) && !allTyped(ask, typed));
   // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
   const waiting = !!fill && waitsElsewhere(fill);
+  // The page is in agent-auth's own browser on the computer: there is no Chrome to have scanned, and nothing stored goes to it.
+  const ownBrowser = fill?.own_browser === true;
   const keyless = !waiting && lacksKeys(request, state.pairing.deviceId);
   // Nothing to approve: one of the page's ways is picked, or it waits for something done elsewhere.
   const picking = choices > 0 && (picked !== null || inputs === 0);
@@ -277,7 +281,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
     />
   ) : offer ? (
     <ActionButton maxScale={FOOTER_SCALE} color={theme.approve} label="Text me" busy={sending} disabled={busy} onPress={() => void answer("text")} />
-  ) : keyless ? null : !pinned ? (
+  ) : keyless ? null : !pinned && !ownBrowser ? (
     <ActionButton maxScale={FOOTER_SCALE} color={theme.accent} label="Scan Chrome's code" disabled={busy} onPress={() => void scanner.start()} />
   ) : (
     <ActionButton
@@ -289,7 +293,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           ? "I've approved it there"
           : linking || fill?.fields?.differs
             ? `${linking ? "Link and fill in" : "Fill in"}${fill?.fields?.differs ? " anyway" : ""}`
-            : `${inputs > 0 ? "Send to" : mode === "fill" ? "Fill in" : "Sign in"} ${pinned.name.trim() || "Chrome"}`
+            : `${inputs > 0 ? "Send to" : mode === "fill" ? "Fill in" : "Sign in"} ${ownBrowser ? site : pinned?.name.trim() || "Chrome"}`
       }
       busy={sending}
       disabled={busy || needsCode}
@@ -405,7 +409,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       This page sends your {load} to {hostOf(sendsTo)}, another address of the same site.
     </Text>
   );
-  const stranger = !pinned && !mismatch && (!keyless || picking || offer) ? (
+  const stranger = !pinned && !ownBrowser && !mismatch && (!keyless || picking || offer) ? (
     <Card tone="warn">
       <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
         This Chrome is not linked to this phone yet. If you are not at that computer, deny.
@@ -491,12 +495,12 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           {mode === "fill" ? (
             <>
               <Text style={[rs.body, rs.left, { color: theme.text }]}>
-                Chrome will get {gets} and put {inputs > 0 || wantsCode ? "it" : "them"} into the page at {site}
+                {ownBrowser ? "agent-auth's own browser, which the agent cannot see," : "Chrome"} will get {gets} and put {inputs > 0 || wantsCode ? "it" : "them"} into the page at {site}
                 {request.asked_by === "agent" ? ", then submit the form at once." : "."}
               </Text>
               <Text style={[rs.small, { color: theme.muted }]}>
-                Encrypted until it reaches {pinned ? pinned.name : "the extension"}, so nothing on the way can read it.
-                {agent && fill?.follows ? " The agent may be able to read it on the page." : ""}
+                Encrypted until it reaches {ownBrowser ? "agent-auth on the computer" : pinned ? pinned.name : "the extension"}, so nothing on the way can read it.
+                {agent && fill?.follows && !ownBrowser ? " The agent may be able to read it on the page." : ""}
               </Text>
             </>
           ) : (

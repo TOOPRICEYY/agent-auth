@@ -79,9 +79,22 @@ toolbar button. Approving is all you do. Then:
    would also be sent are removed first, since a signed-out one left behind can
    win over the new one. One that the site shares with its other subdomains is
    gone there too.
+   **If the site wants a second step**, that is finished there too, from your
+   phone. Where the site asks how to send a code, the phone shows its text
+   option in the site's own words, and only your "text me" has it sent. Then the
+   phone asks for the code, whatever kind it is, and agent-auth types it into its
+   own browser. A code the site turns down is asked for again, up to three in
+   all. **Anything else it asks** (a security question, which of two numbers to
+   use, a number to match in an app, a link to open, new terms) your phone
+   shows in the page's own words, and you answer there: pick, type, or do it
+   elsewhere and let the page go on. What you type is sealed for agent-auth on
+   the computer and typed into its own browser, where the agent cannot see it.
+   This needs an iPhone app that knows these questions. What still cannot be
+   finished: a captcha, a security key, a locked account, a new password the
+   site insists on, and a link that only works on the device it is opened on.
 4. The agent hears "signed in" only if the page that loads shows it: a way to
    sign out, an account menu, a greeting. If the site took the password and now
-   asks for a second step, such as how to send you a code, the answer is
+   still wants a second step that could not be finished, the answer is
    `second_step_needed`, and the half-finished sign-in is left in your tab. If
    the page asks for nothing but does not clearly show that it is signed in, it
    is `unconfirmed`, and the agent is told to look. "Signed in" needs a way to
@@ -89,7 +102,8 @@ toolbar button. Approving is all you do. Then:
    unfinished about it. The agent sees the page and judges better than any list
    of words, so where there is doubt it is asked to.
 5. If the page still asks to sign in, the site did not take the session.
-   Some sites tie a session to the browser that made it. The agent is told
+   Some sites tie a session to the browser that made it. If you allowed the
+   private window (next section), it goes on there. Otherwise the agent is told
    so, and is told to use `fill_in_my_browser` instead.
 
 No password, code or passkey enters the Chrome the agent can read. The agent
@@ -100,6 +114,44 @@ It is on by default, uses the same "Let the
 agent ask" grant on the options page (which now includes Chrome's cookie
 permission for those sites), and is turned off per site with
 `agent_session = false`. The phone's "never for this site" covers it too.
+
+### Sites that turn agent-auth's own browser away
+
+Some sites (eBay is one) answer agent-auth's own browser with an error, though
+they let your Chrome in. agent-auth does not disguise its browser. Instead the
+extension can open an **Incognito window** of its own, sign in there, bring the
+session to your tab and close the window. Chrome shows an extension the
+Incognito windows only if you allow that for that very extension, so with the
+setting on for agent-auth and off for the agent's extension, the agent cannot
+list, read, picture or script the page your password is typed into.
+
+Set it up once, on the computer:
+
+1. Open `chrome://extensions`, choose **Details** under **agent-auth**, and turn
+   on **Allow in Incognito**.
+2. Look at the same switch under the extension your agent uses (**Claude**) and
+   leave it **off**. If it is on, the agent can read the password in that
+   window. agent-auth cannot check this for you: Chrome does not tell one
+   extension how another is set.
+
+What happens then, when a site turns the hand-over away and your own tab does
+show its sign-in form:
+
+- Your phone asks, by itself, for the password, and the request says "in a private
+  window". An earlier yes to the hand-over does not cover this one, because now
+  the password enters your Chrome. Codes are asked for on the phone as well.
+- However it ends (signed in, Deny, no answer, an error), the window's cookies
+  are removed and it is closed. If it worked, the session is in your tab first.
+- It is not used while another Incognito window is open, and it is given up as
+  soon as one opens: all Incognito windows of a Chrome share their sign-ins.
+- Your password is never typed into the ordinary tab instead.
+- `agent_fill = false` for a site keeps this off too. It is never used in a
+  Chrome that belongs to the guard.
+
+What it does not hide: a picture of the whole screen shows the window, so an
+agent with screen control ("computer use") can see it, with dots for the
+password and digits for a code. A program with a DevTools connection to that
+Chrome sees Incognito windows like any other. The extension never uses the clipboard.
 
 ## Asking from a page, for an agent with only a browser
 
@@ -122,18 +174,32 @@ for that site." What happens then:
    without typing a password into the page. It never lists what else is
    stored.
 2. The agent may write a reason, and presses **Sign in to ... as ...** or
-   **Use the passkey for ...**.
+   **Use the passkey for ...**. If the site's form is unusual, it can first
+   write down which boxes and which button it means, by visible name or CSS
+   selector, never a value. They are checked on the page in the tab as those of
+   the agent's own tool are; one that will not do is named on the page, and your
+   phone does not ring. agent-auth's own browser and the private window then
+   use the same ones. If they are not the ones agent-auth would have taken,
+   your phone says so and what the page calls them.
 3. The page shows four digits. Your phone shows the same ones, with the site,
    the account and "Asked from the agent-auth page in this Chrome". It does not say who
    pressed, because agent-auth cannot know: an agent and a person at that
    Chrome look the same.
-4. On Approve, the site's tab is signed in by the hand-over described above, or
+4. On Approve, the site's tab is signed in by the hand-over described above
+   (through the private window, if the site needs it and you allowed that), or
    by the passkey, and the page says how it ended. Closing the page takes the
    request off your phone.
 
-Passwords and codes cannot be put into a page this way, only sessions and
-passkeys. So a site where the hand-over does not work
-(eBay is one) and that has no stored passkey still needs `fill_in_my_browser` or
+**Pass on what ... asks now** is for a tab that already shows a choice or waits
+for something, such as new terms to accept. Your phone shows the page's words
+and what it offers, and what you pick is pressed in the tab.
+
+Passwords, codes and answers are never put into a tab the agent can see this
+way: a page that wants something typed is not passed on, not even after a
+choice you made. Signing in from the start asks you for it out of sight. A site
+that turns agent-auth's own browser away needs
+[the private window](#sites-that-turn-agent-auths-own-browser-away), a stored
+passkey, `fill_in_my_browser`, or
 [the guard](#a-chrome-of-the-agents-own-with-a-guard).
 
 The page has a limit of its own, on top of the one all requests share: 3
@@ -160,15 +226,24 @@ What happens when it asks:
 1. The agent names a site, what to fill (`login` for the whole sign-in,
    `password`, `code` for an authenticator code, or `phone_code` for one you
    type on the phone) and a reason. With several accounts stored it also names
-   the account, unless one is the site's default. It does not name a tab, a frame or an address to open.
+   the account, unless one is the site's default. It does not name a tab or a frame, and nothing is opened for it.
 2. The extension picks **a tab on the site named**, by Chrome's own record of
-   each tab's address: the tab in front if it is on that site, otherwise the
-   one used most recently. It need not be in front, so the agent can work in a
-   background tab. If no tab is open on the site, it stops: your phone is not
+   each tab's address: a tab on the very page the agent named, otherwise the
+   one with the sign-in form. If several different pages of the site have one,
+   it takes none and the agent must name one, because any website can open a
+   page of another site in a new tab. The phone shows the page's path. The tab
+   need not be in front, so the agent can work in a background tab. If no tab is open on the site, it stops: your phone is not
    asked and the agent is told "wrong tab". The same if the page has no
    sign-in field after five seconds, is for signing up, or has a password
    field with neither a form nor a sign-in button. After you approve, the tab
    is checked again and filled only if it is still on that site.
+   The agent can also say which boxes and buttons it means, with `fields`: a
+   selector or the visible name of each (`username`, `password`, `code`,
+   `button`; for a `step`, `boxes` or `choices`). It has looked at the page, and
+   agent-auth cannot know every page by rules. agent-auth checks them, tells the
+   agent what is wrong with one that will not do, without ringing your phone, and
+   shows you what the page calls them. In a trial with 40 made-up pages that
+   neither had seen, 29 worked without this and 37 with it.
 3. Your phone shows **Requested by the agent, not by you**, the site and
    account, the agent's reason marked as unverified, the page's title, and four
    digits. The same digits are on the extension's toolbar button.
@@ -514,6 +589,7 @@ What it does not cover:
 | Its protocol checks | `lib.js` there; tests in `tests/extension/` run under Node |
 | Native messaging host | `agent-auth native-host`, `src/agent_auth/native_host.py` |
 | Broker side | `src/agent_auth/approvals/fill.py`, `/browser/accounts` and `/browser/fill` in the daemon |
+| The private window | `private_window.js` and `signInPrivately` in `background.js`, `/browser/agent-fill/window` in the daemon |
 | The page to ask from | `src/agent_auth/approvals/ask_page.py`, `ask.js` in the extension, `/browser/page/*` in the daemon |
 | Phone side | `apps/mobile/src/fill/fill.ts`, `apps/mobile/app/fill/[id].tsx` |
 | Wire format | `protocol/schemas/SignedFill*.schema.json`, vectors in `protocol/testvectors/` |
