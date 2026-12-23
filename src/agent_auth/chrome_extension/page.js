@@ -95,8 +95,7 @@ export function onPage(origin, step, what = {}, how = {}) {
   const worth = (el) => {
     const text = says(el);
     if (NOT_THIS.test(text)) return 0;
-    // Anyone may write a button into a comment that sends a form elsewhere.
-    if (el.hasAttribute("formaction") && leaves(null, el)) return 0;
+    if (away(el)) return 0;
     return (SIGN_IN.test(text) ? 4 : ONWARD.test(text) ? 3 : 0) + (el.type === "submit" || el.type === "image" ? 1 : 0);
   };
   /** Does what is in the form go to another address when this button (or the form by itself) sends it? */
@@ -107,6 +106,8 @@ export function onPage(origin, step, what = {}, how = {}) {
     const { protocol, origin: at } = new URL(to, document.baseURI);
     return /^https?:$/.test(protocol) && at !== origin;
   };
+  /** Anyone may write a button into a comment that sends a form elsewhere. */
+  const away = (button) => button.hasAttribute("formaction") && leaves(null, button);
   const best = (buttons, least = 1) => buttons.reduce((a, b) => (worth(b) >= least && worth(b) > (a ? worth(a) : 0) ? b : a), null);
   const isLink = (el) => el.matches("a, [role=link]") && shown(el) && SIGN_IN.test(says(el)) && !NOT_THIS.test(says(el));
   /**
@@ -121,7 +122,8 @@ export function onPage(origin, step, what = {}, how = {}) {
     const form = field.form;
     if (form) {
       const own = [...below(form), ...form.elements].filter(isButton);
-      const button = best(own);
+      // One that sends it elsewhere only if it stands in the form itself, and nothing else there could send it.
+      const button = best(own) ?? (own.every((b) => away(b) || NOT_THIS.test(says(b))) ? below(form).find((b) => isButton(b) && away(b) && !NOT_THIS.test(says(b))) ?? null : null);
       // Some forms have their button outside them, as dialogs do. Not where the form has one of its own that says otherwise.
       if (button || own.some((b) => b.type === "submit")) return { root: form, form, button, others: own };
     }
@@ -268,23 +270,25 @@ export function onPage(origin, step, what = {}, how = {}) {
       const p = a.getBoundingClientRect(), q = b.getBoundingClientRect();
       return Math.abs(p.width - q.width) <= 2 && Math.abs(p.top - q.top) <= 2;
     };
-    const next = (a, b) => b && (b.maxLength === 1 || (small(b) && alike(a, b)));
+    const next = (a, b) => b && leaves(a.form) === leaves(b.form) && (b.maxLength === 1 || (small(b) && alike(a, b)));
     for (let i = 0; i < boxes.length; i += 1) {
       const first = boxes[i];
       if (first.disabled || !(first.maxLength === 1 || small(first) || oneTime(first))) continue;
       let n = 1;
       while (next(boxes[i + n - 1], boxes[i + n])) n += 1;
       const row = boxes.slice(i, i + n);
-      if (n >= 4 && n <= 10 && (length === undefined || n === length) && asksForCode(row)) return row;
+      if (n >= 4 && n <= 10 && (length === undefined || n === length) && !strays(first) && asksForCode(row)) return row;
       i += n - 1; // the whole row or none of it
     }
     return null;
   };
+  /** Is it named as something other than a code? */
+  const forElse = (el) => (!codeLike(el) && (ID.test(hint(el)) || OTHER.test(hint(el)) || (/\p{L}{2}/u.test(naming(el)) && !CODE_WORDS.test(naming(el))))) || notCode(el);
+  /** In a form that sends it elsewhere, beside a box that may be for the code and does not: a stranger's, most likely. */
+  const strays = (el) => leaves(el.form, around(el).button) && inputs.some((o) => o !== el && numeric(o) && !forElse(o) && !leaves(o.form, around(o).button));
   /** Where a one-time code goes: one field, or a row of one-digit boxes. */
   const codeAt = (length) => {
-    // In a form that sends it elsewhere, beside one that does not: a stranger's, most likely.
-    const strays = (el) => leaves(el.form, around(el).button) && inputs.some((o) => o !== el && numeric(o) && !leaves(o.form, around(o).button));
-    const namely = (el) => strays(el) || (el.maxLength === 1 && !oneTime(el)) || (!codeLike(el) && (ID.test(hint(el)) || OTHER.test(hint(el)) || (/\p{L}{2}/u.test(naming(el)) && !CODE_WORDS.test(naming(el))))) || notCode(el);
+    const namely = (el) => strays(el) || (el.maxLength === 1 && !oneTime(el)) || forElse(el);
     const row = digitBoxes(length);
     if (row) return row;
     // A field that says it wants a one-time code. Failing that, and only on a
