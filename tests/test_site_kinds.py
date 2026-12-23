@@ -58,6 +58,7 @@ DONE = object()
 MENU = "<nav><a href=#1>Visits</a> <a href=#2>Messages</a> <a href=#3>Results</a> <a href=#4>Billing</a> <a href=#5>Doctors</a> <a href=/Authentication/Logout>Log out</a></nav>"
 ANSWERED = {
     "a security question": (check("<label>What was your first pet? <input name=answer></label><button>Continue</button>", "", "Security question"), {"i0": "Rex the dog"}, ("answer", "Rex the dog")),
+    "a security question whose answer is hidden": (check("<label>What was your first pet? <input name=answer type=password></label><button>Continue</button>", "", "Security question"), {"i0": "Rex the dog"}, ("answer", "Rex the dog")),
     "two phone numbers": (send("<button name=way value=1>Text •••• 1234</button><button name=way value=2>Text •••• 9876</button>"), "9876", ("way", "2")),
     "only e-mail, once asked": (send("<button name=way value=email>Email a code to g•••@mail.com</button>"), "Email", ("way", "email")),
     "new terms": (go("<button name=terms value=yes>I agree</button><button name=terms value=no>Decline</button>", "We updated our terms", "Please accept our new terms to continue to your account."), "I agree", ("terms", "yes")),

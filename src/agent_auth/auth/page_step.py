@@ -100,6 +100,23 @@ async def read(page: Any) -> Found | None:
     return first
 
 
+async def hides_an_answer(page: Any) -> bool:
+    """Is every box that hides what is typed one for an answer ("First pet?"), and none for a password?"""
+    at = origin_of(page.url)
+    asked = False
+    for frame in origin_frames(page, at):
+        try:
+            if not await frame.locator('input[type="password"]:visible').count():
+                continue
+            seen = await run(frame, at, "look")
+        except Exception:  # between two pages, or not answering: taken for a password, as before
+            return False
+        if seen["password"] or seen["signUp"] or seen["code"]:
+            return False
+        asked = True
+    return asked
+
+
 async def is_step(page: Any, found: Found) -> bool:
     """Is it the sign-in that asks this, right after the login was sent? As isStep in the extension (background.js)."""
     from agent_auth.auth.detect import _standing

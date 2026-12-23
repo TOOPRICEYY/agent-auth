@@ -34,7 +34,7 @@ from agent_auth.auth.detect import asks_for_a_code, detect_settled
 from agent_auth.auth.human import HumanMethod
 from agent_auth.auth.named_fields import NamedFields
 from agent_auth.auth.otp import OtpMethod
-from agent_auth.auth.page_step import Steps
+from agent_auth.auth.page_step import Steps, hides_an_answer
 from agent_auth.auth.passkey import PasskeyMethod
 from agent_auth.auth.password import PasswordMethod
 from agent_auth.auth.push_2fa import Push2faMethod
@@ -259,9 +259,10 @@ class Orchestrator:
                 if ctx.named is not None:
                     challenge = Challenge.PASSWORD  # whatever the rules make of that page
                 entered = any(s.endswith(":advanced") for s in steps)
-                if ask_owner and entered and self._for_the_owner(challenge, ctx, texted, await asks_for_a_code(page)):
+                hidden = challenge is Challenge.PASSWORD and "password" in ctx.sent and origin_of(page.url) == ctx.origin and await hides_an_answer(page)
+                if ask_owner and entered and (hidden or self._for_the_owner(challenge, ctx, texted, await asks_for_a_code(page))):
                     try:
-                        went = await ask_owner.take(page, unsure=challenge is Challenge.NONE)
+                        went = await ask_owner.take(page, unsure=hidden or challenge is Challenge.NONE)
                     except ApprovalError as e:
                         return done(outcome_of(e), str(e), asked=True)
                     if went and went.on:
