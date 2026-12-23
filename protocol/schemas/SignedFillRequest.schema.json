@@ -349,6 +349,20 @@
           "title": "Origin",
           "type": "string"
         },
+        "own_browser": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The page is in agent-auth's own browser on the computer, not in the owner's Chrome. `browser.enc_public_key` is then a key the computer made for this request alone, so there is no pin to match it against and no MAC to make. Only with an `ask`, never with keys, a password or an authenticator's code: nothing that is stored may be sealed to it. An approval must carry `screen: 2`.",
+          "title": "Own Browser"
+        },
         "reason": {
           "default": "",
           "description": "The agent's own words. Unverified.",

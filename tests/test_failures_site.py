@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from agent_auth.approvals.models import SignedRequest
+from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdict
 from failure_rig import FailureRig, read_post, titled, until
 from test_extension_e2e import _SKIP
 
@@ -61,6 +61,23 @@ UNKNOWN = {
 }
 
 
+ASKED = {"birth-date", "birth-date-plain", "security-key", "number-match"}  # there is something to do on the phone
+
+
+def turned_down(rig) -> str:
+    """The phone shows what the page wants, and the owner says no to that."""
+    page = rig.press(account="work")
+    first = rig.phone_answers_session()
+    return said_no(rig, page, rig.asked(SignedFillRequest, {first.request.id}))
+
+
+def said_no(rig, page, asked) -> str:
+    rig.text_me(asked, verdict=Verdict.DENY)
+    said = rig.told(page)
+    time.sleep(7)  # a no keeps the site quiet for a while
+    return said
+
+
 def test_a_lockout_notice_is_not_signed_in(rig):
     second_page(rig, LOCKED)
     said = rig.told(after_password(rig))
@@ -72,7 +89,7 @@ def test_a_lockout_notice_is_not_signed_in(rig):
 @pytest.mark.parametrize("kind", UNKNOWN)
 def test_a_second_step_we_do_not_know_is_not_signed_in(rig, kind):
     second_page(rig, UNKNOWN[kind])
-    said = rig.told(after_password(rig))
+    said = turned_down(rig) if kind in ASKED else rig.told(after_password(rig))
     rig.clean()
     assert ": signed in." not in said, said
 
@@ -138,9 +155,10 @@ def test_a_slow_page_after_the_password(rig, wait):
 
 def test_a_prompt_in_the_sites_app_that_nobody_answers(rig):
     second_page(rig, titled("Portal", "<h1>Approve the sign-in</h1><p>Approve the request on your phone.</p>"))
+    rig.answer_within(8)
     said = rig.told(after_password(rig))
     rig.clean()
-    assert ": signed in." not in said and ("approve" in said.lower() or "app" in said.lower()), said
+    assert ": signed in." not in said and "unavailable" in said, said
 
 
 def test_a_prompt_in_the_sites_app_that_is_turned_down(rig):
@@ -219,9 +237,10 @@ def test_an_expired_code_and_a_page_with_only_send_a_new_one(rig):
     rig.site.hook = hook
     page, code = rig.up_to("code")
     rig.enter(code, "482913")
-    said = rig.told(page)
-    rig.clean()
-    assert ": signed in." not in said and "code" in said, said
+    again = rig.asked(SignedFillRequest, {code.request.id})
+    assert "Your code has expired" in again.request.ask.says and [c.label for c in again.request.ask.choices] == ["Send a new code to my phone"]
+    said = said_no(rig, page, again)
+    assert ": signed in." not in said and rig.site.sent() == ["text"], said
 
 
 def test_a_lockout_after_a_wrong_code(rig):
@@ -286,7 +305,11 @@ def test_a_code_box_that_does_not_say_what_it_is_for_is_asked_on_the_phone(rig):
 
 def test_two_numbers_to_choose_from(rig):
     rig.site.ways = titled("Portal", "<h1>Verify your identity</h1><p>How would you like to receive your code?</p><button>Text •••• 1234</button><button>Text •••• 9876</button>")
-    said = rig.told(after_password(rig))
+    page = after_password(rig)
+    asked = rig.asked(SignedFillRequest, ())
+    assert [c.label for c in asked.request.ask.choices] == ["Text •••• 1234", "Text •••• 9876"]
+    rig.text_me(asked, pick=asked.request.ask.choices[1].id)  # its buttons do nothing
+    said = rig.told(page)
     rig.clean()
     assert "second step needed" in said, said
 

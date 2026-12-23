@@ -84,8 +84,14 @@ toolbar button. Approving is all you do. Then:
    option in the site's own words, and only your "text me" has it sent. Then the
    phone asks for the code, whatever kind it is, and agent-auth types it into its
    own browser. A code the site turns down is asked for again, up to three in
-   all. A security question, a link sent by e-mail or a number to match cannot
-   be finished this way; the agent is told which it was.
+   all. **Anything else it asks** (a security question, which of two numbers to
+   use, a number to match in an app, a link to open, new terms) your phone
+   shows in the page's own words, and you answer there: pick, type, or do it
+   elsewhere and let the page go on. What you type is sealed for agent-auth on
+   the computer and typed into its own browser, where the agent cannot see it.
+   This needs an iPhone app that knows these questions. What still cannot be
+   finished: a captcha, a security key, a locked account, a new password the
+   site insists on, and a link that only works on the device it is opened on.
 4. The agent hears "signed in" only if the page that loads shows it: a way to
    sign out, an account menu, a greeting. If the site took the password and now
    still wants a second step that could not be finished, the answer is
@@ -168,7 +174,13 @@ for that site." What happens then:
    without typing a password into the page. It never lists what else is
    stored.
 2. The agent may write a reason, and presses **Sign in to ... as ...** or
-   **Use the passkey for ...**.
+   **Use the passkey for ...**. If the site's form is unusual, it can first
+   write down which boxes and which button it means, by visible name or CSS
+   selector, never a value. They are checked on the page in the tab as those of
+   the agent's own tool are; one that will not do is named on the page, and your
+   phone does not ring. agent-auth's own browser and the private window then
+   use the same ones. If they are not the ones agent-auth would have taken,
+   your phone says so and what the page calls them.
 3. The page shows four digits. Your phone shows the same ones, with the site,
    the account and "Asked from the agent-auth page in this Chrome". It does not say who
    pressed, because agent-auth cannot know: an agent and a person at that
@@ -178,7 +190,13 @@ for that site." What happens then:
    by the passkey, and the page says how it ended. Closing the page takes the
    request off your phone.
 
-Passwords and codes are never put into a tab the agent can see this way. A site
+**Pass on what ... asks now** is for a tab that already shows a choice or waits
+for something, such as new terms to accept. Your phone shows the page's words
+and what it offers, and what you pick is pressed in the tab.
+
+Passwords, codes and answers are never put into a tab the agent can see this
+way: a page that wants something typed is not passed on, not even after a
+choice you made. Signing in from the start asks you for it out of sight. A site
 that turns agent-auth's own browser away needs
 [the private window](#sites-that-turn-agent-auths-own-browser-away), a stored
 passkey, `fill_in_my_browser`, or

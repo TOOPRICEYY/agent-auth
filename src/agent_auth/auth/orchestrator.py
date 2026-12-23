@@ -261,7 +261,7 @@ class Orchestrator:
                 entered = any(s.endswith(":advanced") for s in steps)
                 if ask_owner and entered and self._for_the_owner(challenge, ctx, texted, await asks_for_a_code(page)):
                     try:
-                        went = await ask_owner.take(page, only_if_likely=challenge is Challenge.NONE)
+                        went = await ask_owner.take(page, unsure=challenge is Challenge.NONE)
                     except ApprovalError as e:
                         return done(outcome_of(e), str(e), asked=True)
                     if went and went.on:

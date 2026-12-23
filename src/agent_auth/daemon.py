@@ -1970,7 +1970,7 @@ async def _look_at_sign_in(broker, origin: str, account, url: str, starting, nam
         return _Look(trouble=f"agent-auth could not open that page in its own browser ({type(e).__name__}).")
 
 
-async def _put_step(broker, wish, origin: str, account, browser, page, found, again: bool):
+async def _put_step(broker, wish, origin: str, account, browser, tab_title: str, page, found, again: bool):
     """Put one step of a hand-over to the owner's phone, as the page in agent-auth's own browser words it.
 
     What they type is sealed to a key made here for this one question, so it is opened in this process and goes into
@@ -1982,29 +1982,38 @@ async def _put_step(broker, wish, origin: str, account, browser, page, found, ag
 
     from agent_auth import sealed
     from agent_auth.approvals.canonical import b64u_encode
-    from agent_auth.approvals.fill import FillDenied, FillError, FillPicked, page_ask
-    from agent_auth.approvals.models import FillBrowser, Method, PageAsk
+    from agent_auth.approvals.fill import FillDenied, FillError, FillPicked, FillTextInstead, page_ask
+    from agent_auth.approvals.models import FillBrowser, Method, PageAsk, TextOffer
     from agent_auth.approvals.service import ApprovalDenied, ApprovalUnavailable
-    from agent_auth.auth.page_step import Said
+    from agent_auth.auth import ask_for_text
+    from agent_auth.auth.page_step import NotAsked, Said
 
     at, ask = found.at, page_ask(found.ask)
     if ask is None:
-        raise ApprovalUnavailable("the page asked for something that could not be shown on the phone")
+        raise NotAsked("more than a request may hold")
     if _refused_for(at) or not all(broker.policy.for_origin(o).allows(Method.OTP) for o in (origin, at)):
-        raise ApprovalUnavailable(f"the owner's rules do not let {at} ask them anything")
+        raise NotAsked(f"the owner's rules keep {at} from asking for anything typed")
     link = None
     if at != origin:
         ready = broker.links is not None and broker.links.covers(origin, at, password=False)
         link = broker.links.scope(origin, at) if ready else "ask"
     key = ec.generate_private_key(ec.SECP256R1())
     ours = FillBrowser(enc_public_key=sealed.public_key(key), nonce=b64u_encode(_secrets.token_bytes(16)), code=browser.code)
+    # The text option goes along by itself as well: an app from before it could show a page's own words asks for that.
+    offer = await ask_for_text.offered(page, origin) if at == origin and ask["choices"] and not ask["inputs"] else None
     broker.agent_fills.longer(wish)
     try:
         signed, decision = await broker.fills.fill(
             origin=at, account=account.label, methods=[Method.OTP], browser=ours, keys=[], asked_by="agent",
             reason=f"[in agent-auth's own browser] {_no_note(wish.reason)}", tab_title=await _title(page), follows=True,
             login_origin=origin if link else None, link=link, again=again, ask=PageAsk(**ask), own_browser=True,
+            can_text=bool(offer), text_offer=TextOffer(button=offer["button"][:80], says=offer["says"][:500]) if offer else None,
         )
+    except FillTextInstead:
+        way = ask_for_text.Way(agreed=offer)
+        if await _have_it_texted(broker, wish, origin, account, browser, tab_title, page, way):
+            return Said(texted=True)
+        raise ApprovalUnavailable("the site's text option could not be used")
     except FillPicked as e:
         return Said(picked=e.picked)
     except FillDenied as e:
@@ -2030,7 +2039,7 @@ async def _title(page) -> str:
         return ""
 
 
-async def _have_it_texted(broker, wish, origin: str, account, browser, tab_title: str, page) -> bool:
+async def _have_it_texted(broker, wish, origin: str, account, browser, tab_title: str, page, way=None) -> bool:
     """The site asks how to send a code. Show the owner what it offers and, if they say so, have it texted.
 
     All of it happens in agent-auth's own browser, and so does typing the code later: nothing that drives the
@@ -2045,7 +2054,7 @@ async def _have_it_texted(broker, wish, origin: str, account, browser, tab_title
 
     if not broker.policy.for_origin(origin).allows(Method.OTP):
         return False
-    way = ask_for_text.Way()
+    way = way or ask_for_text.Way()
     for _ in range(MOST_OFFERS):  # a page may want more than one thing pressed, and the owner sees each
         offer = await ask_for_text.work(page, origin, way)
         if not offer:
@@ -2116,7 +2125,7 @@ async def _hand_over_after_look(
             reason=wish.reason,
             grants=[grant],
             have_it_texted=partial(_have_it_texted, broker, wish, origin, account, browser, body.tab_title),
-            ask_owner=Steps(partial(_put_step, broker, wish, origin, account, browser, page)),
+            ask_owner=Steps(partial(_put_step, broker, wish, origin, account, browser, body.tab_title, page)),
             named=look.named,
         )
         if outcome.status == "signed_in" and not outcome.steps:

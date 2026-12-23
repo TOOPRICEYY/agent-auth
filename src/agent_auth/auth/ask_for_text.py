@@ -52,6 +52,12 @@ async def _look(page: Any, origin: str, way: Way) -> list[dict]:
     return seen
 
 
+async def offered(page: Any, origin: str) -> dict | None:
+    """The site's offer to text a code, if the page shows one now. Presses nothing."""
+    seen = await _look(page, origin, Way())
+    return seen[-1].get("offer") if seen else None
+
+
 async def work(page: Any, origin: str, way: Way) -> dict | None:
     """Go as far as may be gone. The site's offer, if the owner has to see it first; {} once a code was sent; None if it cannot be done."""
     calm, started = 0, time.monotonic()

@@ -390,6 +390,14 @@ the extension changes:
   after the phone was asked for it, at most three in one sign-in. The request
   says it is still open in `on-the-phone.json`, so that one left by a crash is
   taken off the phone at the next start.
+  Whatever else the site asks there goes to the phone in the page's words, by
+  the rules below for a page in your Chrome. Two things differ. The agent
+  cannot see the page, so it cannot read an answer in it or write words into
+  it. And the request (`own_browser`) names a key that the broker made for that
+  one question, which no camera has scanned: the phone takes the broker's
+  signature for it, as it does for a texted code, and refuses to seal anything
+  stored to such a key. A broker that was taken over could so ask you for an
+  answer; it could already ask you for a code.
 - **The private window: a password in your Chrome that the agent's extension cannot read.**
   For sites that turn the broker's browser away, and only if you turned on
   "Allow in Incognito" for this extension
@@ -498,8 +506,9 @@ the extension changes:
 - **The sign-in page: an agent with only a browser can ask too.** agent-auth
   serves a page on 127.0.0.1 whose buttons the extension draws
   ([how it works](CHROME_EXTENSION.md#asking-from-a-page-for-an-agent-with-only-a-browser)).
-  A press asks for a session hand-over or a passkey, never a fill of a tab the agent can see, for a site
-  that is open in a tab of that Chrome and allowed in the extension. What this
+  A press asks for a session hand-over, a passkey, or that a choice a page offers is put to you, for a site
+  that is open in a tab of that Chrome and allowed in the extension. Nothing is ever typed into a tab the agent can
+  see: the daemon refuses such a step for a request from this page, also in the middle of one. What this
   adds, and what holds it:
   - *Anything that can click in that Chrome can make the phone ring.* That
     includes an agent you gave no MCP tools. The approval is still the gate,
@@ -514,6 +523,11 @@ the extension changes:
     its address. The buttons live in the extension's own script world and the
     call needs the extension's token. Another program on this computer
     answering at the same path on another port is told nothing.
+  - *An agent can point at the wrong box.* The names it writes on the page go
+    through the checks of its own tool (above), in the tab and again in
+    agent-auth's browser, where they must come to parts of the same names.
+    Where they differ from what agent-auth would take, the reason on the phone
+    begins with that.
   - *The phone cannot say who pressed.* It says where the request came from.
     A stolen extension token could make the same request (see the known gaps).
 - **For a web page: nothing new to ask with.** Pages cannot message the

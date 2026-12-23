@@ -820,6 +820,18 @@ async function readAsk(tabId, origin) {
   return first;
 }
 
+/**
+ * Is it the sign-in that asks this? The page function goes by the page alone,
+ * and one can sign out of settings and mails too, so a way to sign out makes
+ * it say no. Right after the password, though, a page that is little else than
+ * a second step, or than a box to fill in under a heading that says it is not
+ * done, is that step, "Log out" on it or not. auth/page_step.py does the same.
+ */
+async function isStep(tabId, origin, found, entered) {
+  if (!found || found.likely) return Boolean(found);
+  return Boolean(entered) && (await standingOf(tabId, await look(tabId, origin))).some((s) => !s.full && (s.second || (s.shut && found.ask.inputs.length > 0)));
+}
+
 /** The same question, by what it asks for and what there is to choose. Not by all its words: a clock runs down, a button to send it again wakes up. */
 function sameQuestion(a, b) {
   if (!a || !b) return false;
@@ -850,8 +862,9 @@ async function wentOn(tabId, found, ms, stop = () => false, answered = false) {
     if (gone >= 3) return true;
     // The same question, and the page says that it was wrong: no need to wait for more. A box that is only empty may
     // be a slow page at work, so that takes longer: a right answer given twice can lock an account.
-    const told = answered && !gone && asks.seen.words.some((w) => TURNED_DOWN.test(w) && !words.includes(w));
-    back = told || (answered && !gone && tab?.status === "complete" && !asks.holds) ? back + 1 : 0;
+    const same = answered && !gone && asks; // null while the next page is on its way
+    const told = same && asks.seen.words.some((w) => TURNED_DOWN.test(w) && !words.includes(w));
+    back = told || (same && tab?.status === "complete" && !asks.holds) ? back + 1 : 0;
     if (back >= (told ? 3 : EMPTIED_LOOKS)) return false;
     await pause(400);
   }
@@ -926,7 +939,7 @@ async function askInItsWords(wish, found, at, done, before, more = {}) {
   const step = await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, ask: found.ask, ...more, ...(again ? { again } : {}) }).catch(() => null);
   if (step?.final) {
     // Nothing may be typed into this tab (asked from agent-auth's own page): said as it is, and the end of it.
-    await done("refused", `${before}${step.detail}.`);
+    await done(before ? "not_accepted" : "nothing_filled", `${before}${step.detail}.`);
     return true;
   }
   if (step?.status !== "ok") return false;
@@ -951,7 +964,7 @@ async function nextOnPage(wish, tabId, done, before, sent) {
       if (step?.final) return done("not_accepted", `${before}The page now asks for a code. ${step.detail}.`);
     } else if (!shows.some((d) => d.password)) {
       const found = await readAsk(tabId, at);
-      if (found?.likely && (await askInItsWords({ ...wish, tabId }, found, at, done, before))) return;
+      if ((await isStep(tabId, at, found, wish.entered)) && (await askInItsWords({ ...wish, tabId }, found, at, done, before))) return;
     }
   }
   await done("filled", `${before}The page no longer asks for that. That alone does not show that it is signed in: look at the page. If it asks for one more thing, such as new terms to accept, ask with fill=step. Do not send the login again.`);
@@ -1178,18 +1191,19 @@ async function askAndFill(wish, tab, site, done, before = "") {
           const way = ways ? { pressed: [], sent: false, agreed: null } : undefined;
           const offer = ways ? (await haveItTexted(tabId, asks, way))?.offer : undefined;
           const found = ways ? await readAsk(tabId, asks) : null;
-          if (found?.ask.choices.length && (await askInItsWords({ ...wish, tabId, way }, found, asks, done, `${said} The page then asked how to send a code. `, offer ? { offer } : {}))) return;
+          if (found?.ask.choices.length && (await askInItsWords({ ...wish, tabId, way, entered: true }, found, asks, done, `${said} The page then asked how to send a code. `, offer ? { offer } : {}))) return;
           const step = ways && !offer ? null : await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, offer }).catch(() => null);
           if (step?.status === "ok") {
             const now = await chrome.tabs.get(tabId);
-            return await askAndFill({ ...wish, origin: asks, methods: step.methods, way: way && { ...way, agreed: offer } }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
+            return await askAndFill({ ...wish, origin: asks, methods: step.methods, entered: true, way: way && { ...way, agreed: offer } }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
           }
         }
         if (ended === "filled" && !asks) {
           values = {};
           const at = (await originOf(tabId))?.origin;
           const found = at && (await mayTouch(at)) ? await readAsk(tabId, at) : null;
-          if (found?.likely && (await askInItsWords({ ...wish, tabId }, found, at, done, `${before}${said} The page then asked for something else. `))) return;
+          const entered = wish.entered || filled.includes("password");
+          if ((await isStep(tabId, at, found, entered)) && (await askInItsWords({ ...wish, tabId, entered }, found, at, done, `${before}${said} The page then asked for something else. `))) return;
         }
         said += ` ${words}`;
       }

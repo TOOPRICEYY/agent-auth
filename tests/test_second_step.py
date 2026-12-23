@@ -14,7 +14,7 @@ from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdic
 from agent_auth.auth.base import Challenge
 from agent_auth.auth.detect import _standing, detect
 from conftest import chromium_path, phone_decide_fill
-from portal import BY_MAIL, HOME, QUIET, WAYS, Portal
+from portal import FOR_MONEY, HOME, QUIET, WAYS, Portal
 from test_extension_e2e import _SKIP, Rig, until
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -133,8 +133,8 @@ def hand_over(rig) -> dict:
     return answer
 
 
-def test_a_site_that_asks_how_to_send_a_code_is_not_called_signed_in(rig):
-    rig.site.ways = BY_MAIL  # which the phone cannot be asked about yet
+def test_a_site_that_wants_more_than_the_phone_can_give_is_not_called_signed_in(rig):
+    rig.site.ways = FOR_MONEY
     answer = hand_over(rig)
     assert answer["status"] == "second_step_needed" and "Not signed in yet" in answer["detail"], answer
     # The half-finished sign-in is in the person's tab, and nobody chose for them.
@@ -156,7 +156,7 @@ def test_a_page_that_shows_nothing_either_way_is_not_called_signed_in(rig):
 def test_the_sign_in_page_says_the_same(rig):
     from agent_auth.approvals.ask_page import PATH
 
-    rig.site.ways = BY_MAIL
+    rig.site.ways = FOR_MONEY
     ask = rig.context.new_page()
     try:
         ask.goto(str(rig.daemon.base_url).rstrip("/") + PATH)
@@ -256,11 +256,12 @@ def test_a_prompt_in_the_sites_own_app_is_waited_for(rig):
     answer = rig.agent_signs_in(url=f"{rig.site.origin}/login")
     rig.phone_answers_session()
     until(rig.site.posts.__len__, 30, "the password to be sent")
-    time.sleep(2)
-    assert not answer and rig.pending_ids() == [], "the owner is asked by the site, not twice"
+    # The phone says what the site waits for. Nothing has to be pressed there: it goes once the site has its answer.
+    told = asked(rig, SignedFillRequest).request
+    assert told.ask.kind == "wait" and "Approve the request" in told.ask.says and not told.ask.inputs and not answer
     rig.site.approve_all()
     until(lambda: answer, 60, "the agent's answer")
-    assert answer["status"] == "signed_in", answer
+    assert answer["status"] == "signed_in" and rig.pending_ids() == [], answer
 
 
 # Last: a no quiets the site.

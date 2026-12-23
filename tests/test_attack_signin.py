@@ -11,7 +11,8 @@ from urllib.parse import parse_qs
 import pytest
 
 from agent_auth.approvals.ask_page import PATH
-from agent_auth.approvals.models import SignedFillRequest, SignedRequest
+from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdict
+from agent_auth.auth.page_step import MOST_ASKS
 from fakesite import PASSWORD, USERNAME
 from portal import CODE, HOME, WAYS, Portal
 from test_extension_e2e import _SKIP, Rig, until
@@ -100,6 +101,12 @@ def evil():
     e = Evil()
     yield e
     e.server.shutdown()
+
+
+def by_text(rig, signed) -> dict:
+    """The owner takes the choice that has a code texted, or else the first one."""
+    choices = signed.request.ask.choices
+    return fill_answer(rig, signed, pick=next((c.id for c in choices if "Text" in c.label), choices[0].id))
 
 
 def address(rig):
@@ -234,9 +241,8 @@ def test_what_is_pressed_is_what_the_owner_read(rig):
     choice = asked(rig, SignedFillRequest, {first.request.id})
     rig.site.pages[SECOND] = pay
     rig.site.pages["/flip"] = lambda: "yes"
-    time.sleep(3)
-    reply(rig, choice, fill_answer(rig, choice, text_instead=True))
-    until(lambda: [i for i in rig.pending_ids() if i != choice.request.id] or "second step" in status(rig), 60, "what follows")
+    until(lambda: choice.request.id not in rig.pending_ids(), 30, "the old question to leave the phone")
+    until(lambda: rig.pending_ids() or "second step" in status(rig), 60, "what follows")
     assert rig.site.sent() == []
     if rig.pending_ids():
         again = asked(rig, SignedFillRequest, {first.request.id, choice.request.id})
@@ -244,7 +250,7 @@ def test_what_is_pressed_is_what_the_owner_read(rig):
         rig.ask.get_by_role("button", name="Take the request back").click()
 
 
-def test_at_most_three_presses_and_each_is_shown(rig):
+def test_each_press_is_shown_and_there_is_an_end_to_them(rig):
     n = {"i": 0}
 
     def more():
@@ -255,13 +261,14 @@ def test_at_most_three_presses_and_each_is_shown(rig):
     answer, choice = up_to_the_choice(rig)
     seen = {choice.request.id}
     while True:
-        reply(rig, choice, fill_answer(rig, choice, text_instead=True))
+        reply(rig, choice, by_text(rig, choice))
         until(lambda: answer or [i for i in rig.pending_ids() if i not in seen], 90, "what follows")
         if answer:
             break
         choice = asked(rig, SignedFillRequest, seen)
         seen.add(choice.request.id)
-    assert answer["status"] == "second_step_needed" and len(rig.site.sent()) <= len(seen) <= 3, (answer, rig.site.sent())
+    # Ended by the limit on one sign-in, or by the one on how often the phone may ring.
+    assert answer["status"] in ("second_step_needed", "unavailable") and len(rig.site.sent()) <= len(seen) <= MOST_ASKS, (answer, rig.site.sent())
 
 
 @pytest.mark.parametrize("ways", [
@@ -291,7 +298,7 @@ def test_no_text_before_the_owner_says_so(rig, ways):
             r = w["envelope"]["request"]
             if r.get("kind") == "browser_fill":
                 s = SignedFillRequest.model_validate(w["envelope"])
-                reply(rig, s, fill_answer(rig, s, text_instead=True))
+                reply(rig, s, by_text(rig, s))
                 s2 = asked(rig, SignedRequest, {s.request.id})
             else:
                 s2 = SignedRequest.model_validate(w["envelope"])
@@ -321,8 +328,11 @@ def test_a_site_that_takes_no_code_cannot_go_on_asking(rig):
 def test_a_pending_app_prompt_is_not_called_signed_in(rig):
     rig.site.ways = APP + "<nav><a href='/Authentication/Logout'>Log out</a></nav>"
     answer = rig.agent_signs_in(url=f"{rig.site.origin}/login")
-    rig.phone_answers_session()
-    until(lambda: answer, 195, "the end")
+    first = rig.phone_answers_session()
+    told = asked(rig, SignedFillRequest, {first.request.id})
+    assert told.request.ask.kind == "wait" and not answer
+    reply(rig, told, fill_answer(rig, told, verdict=Verdict.APPROVE))  # "Done", but it was not
+    until(lambda: answer, 120, "the end")
     mine = {c["value"] for c in rig.context.cookies(rig.site.origin)}
     print("TOLD", answer, "| THE SITE HAS THIS SESSION AS half:", bool(mine & rig.site.half), "full:", bool(mine & rig.site.full))
     assert answer["status"] != "signed_in"

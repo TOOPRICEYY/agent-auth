@@ -61,6 +61,11 @@ class Said:
     picked: str = ""
     answers: dict[str, str] | None = None
     done: bool = False  # done elsewhere: just go on
+    texted: bool = False  # the site's text option, by its own older question: that was worked, and a code is on its way
+
+
+class NotAsked(Exception):
+    """This page is not one the phone may be asked about. Nothing rang."""
 
 
 @dataclass
@@ -87,6 +92,19 @@ async def read(page: Any) -> Found | None:
             return found
         first = first or found
     return first
+
+
+async def is_step(page: Any, found: Found) -> bool:
+    """Is it the sign-in that asks this, right after the login was sent? As isStep in the extension (background.js)."""
+    from agent_auth.auth.detect import _standing
+
+    if found.read.get("likely"):
+        return True
+    try:
+        at = await page.evaluate(_standing())
+    except Exception:  # between two pages
+        return False
+    return not at["full"] and (at["second"] or (at["shut"] and bool(found.ask["inputs"])))
 
 
 def _still(text: str) -> str:
@@ -195,10 +213,10 @@ class Steps:
         self._asks = self._answers = self._moves = self._down = 0
         self._told: Found | None = None
 
-    async def take(self, page: Any, only_if_likely: bool = False) -> Went | None:
-        """Put what the page asks now to the owner and do what they say. None if there is nothing to ask."""
+    async def take(self, page: Any, unsure: bool = False) -> Went | None:
+        """Put what the page asks now to the owner and do what they say. None if there is nothing to ask. `unsure`: it may be where a signed-in visitor lands."""
         found, again = await read(page), False
-        if found is None or (only_if_likely and not found.read.get("likely")):
+        if found is None or (unsure and not await is_step(page, found)):
             return None
         while True:
             if self._asks >= MOST_ASKS:
@@ -209,13 +227,21 @@ class Steps:
                 return Went(stuck="the site asked the same again, so it most likely turned the user's answers down. Sites lock accounts after a few wrong ones, so do not ask again by yourself")
             self._down += repeated
             self._asks += 1
-            said = await self._ask(page, found, again or repeated)
+            try:
+                said = await self._ask(page, found, again or repeated)
+            except NotAsked:
+                return None
             if said is None:
                 return Went(on=True)
+            if said.texted:
+                return Went(on=True, sent=True)
             if said.picked:
                 label = next((c["label"] for c in found.ask["choices"] if c["id"] == said.picked), "")
                 did = await _pick(page, found, said.picked)
-                if did == "changed" and (now := await read(page)):
+                if did == "changed":
+                    now = await read(page)
+                    if now is None or now.document != found.document:
+                        return Went(on=True)  # another page: choosing it was enough to send it, or it moved on by itself. Look afresh
                     # Something else shows now, perhaps because of the choice itself: terms, a price. The owner has not seen that.
                     found, again = now, True
                     continue
