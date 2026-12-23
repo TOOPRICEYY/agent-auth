@@ -12,6 +12,7 @@ import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAcc
 import { useRequest } from "@/approvals/useRequest";
 import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildPick, buildTextInstead, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import { type Typed, allTyped, answersOf, carriesOn, clip, ownCodeFits, pageLine, pageText, waitsElsewhere } from "@/fill/ask";
+import { hostName, sameSite } from "@/protocol/site";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
 import { buildSessionDecision, sessionAskedBy, sessionWith } from "@/session/session";
 import { findBrowser, pinBrowser } from "@/storage/browserStore";
@@ -173,7 +174,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
               : waits
                 ? `Go on with the sign-in to ${where}`
                 : mode === "fill"
-                  ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in Chrome on ${computerLabel(pairing)}`
+                  ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in Chrome on ${computerLabel(pairing)}${fill?.sends_to ? `, which sends it to ${fill.sends_to}` : ""}`
                   : `Sign Chrome in to ${where}`;
       const now = Math.floor(Date.now() / 1000);
       const signed = await identity.key.unlock(prompt, (k) => {
@@ -253,7 +254,10 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const site = hostOf(request.origin);
   const origins = [request.origin, ...(fill?.login_origin ? [fill.login_origin] : [])];
   // Not the green button for what agent-auth itself would not have done, or for an address it does not know.
-  const doubtful = !!fill?.fields?.differs || fill?.link === "ask";
+  // Sent on by the page's own form. Plain words when it stays with the site, a warning when it leaves it or goes unencrypted.
+  const sendsTo = fill?.sends_to;
+  const leaves = !!sendsTo && !(sendsTo.startsWith("https://") && sameSite(hostName(sendsTo), hostName(request.origin)));
+  const doubtful = !!fill?.fields?.differs || fill?.link === "ask" || leaves;
   const asker = mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified):" : "The agent says (unverified):";
 
   const primary = mismatch ? null : picking && !way ? (
@@ -386,6 +390,21 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       )}
     </Card>
   ) : null;
+  const load = fill?.methods.includes("password") ? "login" : "code";
+  const sentOn = !sendsTo ? null : leaves ? (
+    <Card tone="warn">
+      <Text accessibilityRole="header" style={[rs.body, rs.left, rs.bold, { color: theme.warnText }]}>
+        This page sends your {load} to {hostOf(sendsTo)}, not to {site}.
+      </Text>
+      <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
+        Some sites do that, and so do fakes. Deny unless you know that address belongs to them.
+      </Text>
+    </Card>
+  ) : (
+    <Text style={[rs.body, rs.left, { color: theme.text }]}>
+      This page sends your {load} to {hostOf(sendsTo)}, another address of the same site.
+    </Text>
+  );
   const stranger = !pinned && !mismatch && (!keyless || picking || offer) ? (
     <Card tone="warn">
       <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
@@ -459,6 +478,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       </View>
 
       {unlinked}
+      {sentOn}
       {stranger}
       {fill?.fields?.differs ? chosen : null}
       {fill?.follows ? asks : null}
