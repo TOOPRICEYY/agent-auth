@@ -40,6 +40,23 @@ def test_boxes_named_on_the_page_are_used_in_the_private_window(private):
     rig.done()
 
 
+def test_a_way_chosen_in_the_private_window_is_not_offered_again_at_the_code(private):
+    rig = private.fresh()
+    rig.page.goto(f"{rig.site.origin}/login")
+    page = rig.press()
+    first = rig.in_the_window()
+    rig.fills(first)
+    asked = rig.asked(SignedFillRequest, {first.request.id})
+    rig.text_me(asked, pick=next(c.id for c in asked.request.ask.choices if "Text" in c.label))
+    code = rig.asked(SignedFillRequest, {first.request.id, asked.request.id})
+    assert not code.request.can_text and not code.request.text_offer, "it is on its way already"
+    rig.text_me(code, otp=rig.site.code)
+    said = rig.told(page, 90)
+    assert ": signed in." in said, said
+    rig.nothing_left()
+    rig.done()
+
+
 def test_a_question_in_the_private_window_is_answered_on_the_phone(private):
     rig = private.fresh()
     from test_site_kinds import ANSWERED

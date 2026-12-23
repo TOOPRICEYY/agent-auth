@@ -65,6 +65,7 @@ HEADERS = {
 
 
 _SAID_HERE = (
+    ("Check the stored login (`agent-auth vault add` replaces it) or sign in by hand", "The user should check the login that is stored for this site"),
     ("or leave `fields` out", "or leave those boxes empty"),
     ("with fill=step", "with “Pass on what the site asks now”"),
     ("name it in `fields` as `boxes` or `choices`", "name its choices on this page"),

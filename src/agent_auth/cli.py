@@ -366,6 +366,9 @@ def main(argv: list[str] | None = None) -> None:
     if cmd == "serve":
         from agent_auth import PORT, separate
         from agent_auth.daemon import app
+        from agent_auth.ensure import let_go_of_the_starter
+
+        let_go_of_the_starter()
 
         installed = separate.load()
         if installed and installed.is_service_process() and not sys.stdout.isatty():

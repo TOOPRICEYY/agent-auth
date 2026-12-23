@@ -55,6 +55,7 @@ def go(inside: str, heading: str, words: str = "") -> str:
 
 # What the site shows, what its owner does on the phone (the answer typed, the choice picked, or DONE elsewhere), and what the site then got.
 DONE = object()
+MENU = "<nav><a href=#1>Visits</a> <a href=#2>Messages</a> <a href=#3>Results</a> <a href=#4>Billing</a> <a href=#5>Doctors</a> <a href=/Authentication/Logout>Log out</a></nav>"
 ANSWERED = {
     "a security question": (check("<label>What was your first pet? <input name=answer></label><button>Continue</button>", "", "Security question"), {"i0": "Rex the dog"}, ("answer", "Rex the dog")),
     "two phone numbers": (send("<button name=way value=1>Text •••• 1234</button><button name=way value=2>Text •••• 9876</button>"), "9876", ("way", "2")),
@@ -62,6 +63,8 @@ ANSWERED = {
     "new terms": (go("<button name=terms value=yes>I agree</button><button name=terms value=no>Decline</button>", "We updated our terms", "Please accept our new terms to continue to your account."), "I agree", ("terms", "yes")),
     "a question about staying signed in": (go("<button name=stay value=yes>Yes</button><button name=stay value=no>No</button>", "Stay signed in?"), "No", ("stay", "no")),
     "in German": (send("<button name=way value=sms>SMS an •••• 1234</button>", "Wie möchten Sie den Code erhalten?", "Bestätigen Sie Ihre Identität"), "SMS", ("way", "sms")),
+    "in Polish": (send("<button name=way value=sms>SMS na •••• 1234</button>", "Jak wysłać kod?", "Potwierdź tożsamość"), "SMS", ("way", "sms")),
+    "beside the site's whole menu": (MENU + send("<button name=way value=1>Mobile ending 11</button><button name=way value=2>Mobile ending 22</button>", "Please choose how to receive your code before you can see your records.", "Hello Gabriel"), "22", ("way", "2")),
     "an e-mailed link": (titled("Portal", f"<h1>Check your email</h1><p>We sent a link to g•••@mail.com. Open it to go on.</p>{POLLS}"), DONE, None),
     "a number to match": (titled("Portal", f"<h1>Approve sign in request</h1><p>Open your Authenticator app and enter the number shown to sign in.</p><p style='font-size:40px'>42</p>{POLLS}"), DONE, None),
 }

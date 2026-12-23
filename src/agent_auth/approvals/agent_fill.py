@@ -109,7 +109,7 @@ class Wish:
 MOST_OFFERS = 3
 MOST_TRIES = 2
 MOST_ASKS = 8
-MOST_MOVES = 3  # how often a page may take its question back by itself; each time the phone may ring again
+MOST_MOVES = 3  # how often a page may take its question back by itself; each time the phone may ring again. After that it is only taken off the phone
 MOST_WORDS = 1200  # of an answer to the agent
 
 
@@ -481,7 +481,7 @@ class AgentFills:
     def moved_on(self, wish_id: str) -> bool:
         """The page went on while the phone was asked, as when the owner approved in the site's own app."""
         wish = self._wish
-        if wish is None or wish.id != wish_id or wish.ask is None or not wish.claimed or wish.outcome.done() or wish.moves >= MOST_MOVES:
+        if wish is None or wish.id != wish_id or wish.ask is None or not wish.claimed or wish.outcome.done():
             return False
         wish.moves += 1
         wish.answered = True

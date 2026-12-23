@@ -181,3 +181,14 @@ def test_passing_on_counts_for_the_pages_own_limit(rig):
     said = rig.told(page)
     limit.unlink()
     assert "Do not retry" in said and rig.pending_ids() == [], said
+
+
+def test_an_odd_form_with_nothing_named_is_not_told_as_a_wrong_password(rig):
+    """The button that says "Sign in" does nothing there. The login was never sent, and the chat hears what to do."""
+    rig.site.hook = odd
+    rig.page.goto(f"{rig.site.origin}/login")
+    page = rig.press()
+    rig.phone_answers_session()
+    said = rig.told(page)
+    assert "did nothing" in said and "name its boxes and the button" in said and "rejected" not in said, said
+    assert not [p for p in rig.site.posts if p[0] == "/login"]

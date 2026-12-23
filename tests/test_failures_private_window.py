@@ -56,6 +56,7 @@ class Rig(PrivateRig):
             return False
 
     def reopen(self):
+        self.stop_restarted_daemons()
         try:
             self.context.close()
         except Exception:
@@ -753,6 +754,7 @@ def test_the_extension_is_reloaded(rig, stage):
 @stages
 def test_chrome_is_closed_and_opened_again(rig, stage):
     up_to(rig, stage)
+    rig.stop_restarted_daemons()
     rig.context.close()
     until(lambda: not rig.pending_ids(), 15, "the phone to be clear")
     rig.reopen()

@@ -1536,7 +1536,7 @@ async def _browser_fill(body: FillIn):
             code_origins=code_origins,
             follows=bool(wish and wish.follows),
             codes=codes,
-            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and (not wish.ask or wish.offer or wish.ask["kind"] == "code") and all(rules.allows(Method.OTP) for rules in both)),
+            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and not (wish.asks and wish.sent_out) and (not wish.ask or wish.offer or wish.ask["kind"] == "code") and all(rules.allows(Method.OTP) for rules in both)),
             text_offer=TextOffer(**wish.offer) if wish and wish.offer and not wish.texted else None,
             texted=bool(wish and wish.texted),
             again=bool(wish and wish.repeats),
@@ -2481,7 +2481,7 @@ async def browser_agent_fill_step(body: AgentFillStep):
     for: the stored authenticator code, or one typed there (a texted one).
     Called again once the site was told to text a code, if that was the owner's answer.
     """
-    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.agent_fill import MOST_MOVES, AgentFillRefused
     from agent_auth.approvals.fill import page_ask, plain
     from agent_auth.approvals.models import Method
     from agent_auth.policy.same_site import same_site
@@ -2506,6 +2506,8 @@ async def browser_agent_fill_step(body: AgentFillStep):
         return {"status": "refused", "detail": "nothing on that page can be put to the owner"}
     if wish.in_open_tab and (ask is None or ask["inputs"]):
         return {"status": "refused", "detail": NOT_IN_AN_OPEN_TAB, "final": True}
+    if wish.moves > MOST_MOVES:
+        return {"status": "refused", "detail": "What the site shows kept changing before the user could answer, and the phone was not asked once more", "final": True}
     home = broker.policy.for_origin(stored_for)
     # A second try is typed, or worked out by the phone: the stored code was just turned down.
     has_seed = not body.again and not wish.to_text and offer is None and ask is None and not body.sent and login is not None and login.has_totp

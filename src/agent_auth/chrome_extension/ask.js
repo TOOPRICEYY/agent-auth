@@ -171,10 +171,12 @@ if (window.top === window) {
       waiting.account = message.account;
       // Not "waiting for the phone": this is also shown while the site is looked at before, and while it signs in after.
       const where = message.privately ? " This site turns agent-auth's own browser away, so it signs in in a private window that agent-auth opened. That closes by itself; leave it alone." : "";
-      say(`Waiting for the sign-in to ${waiting.origin} as “${waiting.account}” to finish.${where} The user is asked on their phone, also for whatever else the site wants: a code, a question, a choice. Nothing has to be done here. Keep this page open: closing it takes the request back.`);
+      say(waiting.how === "step"
+        ? `Waiting for the user to choose on their phone what ${waiting.origin} asks. Nothing has to be done here. Keep this page open: closing it takes the request back.`
+        : `Waiting for the sign-in to ${waiting.origin} as “${waiting.account}” to finish.${where} The user is asked on their phone, also for whatever else the site wants: a code, a question, a choice. Nothing has to be done here. Keep this page open: closing it takes the request back.`);
       main.replaceChildren(
         ...(message.code
-          ? [el("p", { className: "muted", textContent: "When the phone asks, it shows these digits. They change with each question:" }), el("p", { className: "code", textContent: message.code })]
+          ? [el("p", { className: "muted", textContent: "The question on the phone shows these digits. They change with each question:" }), el("p", { className: "code", textContent: message.code })]
           : []),
         button("Take the request back", () => tell({ type: "cancel" }), true),
       );

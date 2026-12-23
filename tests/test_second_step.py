@@ -64,6 +64,13 @@ NEITHER = {
         "本人確認": "<button>続ける</button>",
     }.items()},
     "a question over the page": page_of("App", NAV + "<a href='#'>Log out</a><div role=dialog>One thing first<button>Go on</button></div>"),
+    # The menu is all there, and what the page itself says is a condition, or in a language nobody here reads.
+    **{f"notice {t[:24]}": page_of("Portal", NAV + f"<a href='#'>Log out</a><h1>{t}</h1><p>{p}</p>") for t, p in {
+        "Your access is on hold": "Call the office to have it opened.",
+        "Hello Gabriel": "Please choose how to receive your code before you can see your records.",
+        "Twoje konto zostało zablokowane": "Zadzwoń do nas.",
+        "Potwierdź tożsamość": "Jak wysłać kod?",
+    }.items()},
     "locked, with the site's menu": page_of("Portal", NAV + "<h1>Your account is locked</h1><a href='#'>Log out</a>"),
     "large text for a heading": page_of("Portal", "<div style='font-size:26px'>Verify your identity</div><a href='#'>Log out</a>"),
     "greeting": page_of("t", "<h1>Welcome back, Gabe</h1><button>Text me</button>"),

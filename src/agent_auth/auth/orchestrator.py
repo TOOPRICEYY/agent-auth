@@ -266,6 +266,7 @@ class Orchestrator:
                         return done(outcome_of(e), str(e), asked=True)
                     if went and went.on:
                         steps.append("asked:advanced")
+                        ctx.sent["asked"] = ctx.sent.get("asked", 0) + 1
                         texted = texted or went.sent
                         continue
                     if went:

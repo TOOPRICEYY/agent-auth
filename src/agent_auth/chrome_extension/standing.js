@@ -12,7 +12,11 @@
  * { second: the page is a question about a second step, and `wants` says which, in our words,
  *   leaves: it has a way to sign out (which pages halfway through a sign-in have too),
  *   full: it is a place to be, with things to do and to go to, not one question on an empty page,
- *   shut: it calls itself something unfinished, or has a question open over it,
+ *   shut: it calls itself something unfinished, or has a question open over it, or is a notice,
+ *   notice: beside its menu there are only a few words, and they put a condition or are in a language not known here,
+ *   barred: it says that the way in is closed: locked, suspended. Nothing there is a step of a sign-in,
+ *   foreign: its own words are in no language that this function reads,
+ *   asks: there is something to fill in that is not a search, a newsletter or a message,
  *   signedIn: it is full, has what a signed-in page has, and nothing about it looks unfinished }.
  *
  * "signedIn" is the claim that does harm when it is wrong, so any doubt takes it
@@ -82,7 +86,16 @@ export function standing() {
     /verif|confirm|authenti|two.?(step|factor)|\b[2m]fa\b|multi.?factor|security (key|check|code|question|alert)|passkey|approv|\block(ed|out)\b|suspend|disabled|deactivat|restricted|blocked|expire|denied|not (allowed|authori[sz]ed|available)|unable|problem|\berror\b|went wrong|fail|try again|(one|another|last|next|more) step|almost|before (you|we)|to continue|required|(update|change|reset|choose|create|new) (a |your )*(new )?password|date of birth|birthday|sign.?in\b|log.?in\b|(accept|agree|updated|our) .*(terms|policy|conditions)/i;
   const firsts = all.filter((el) => is(el, "h1") && shown(el)).map((el) => tidy(el.innerText));
   const over = all.some((el) => is(el, "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]") && shown(el));
-  const shut = over || [...called.slice(0, 9), ...firsts].some((t) => UNFINISHED.test(t));
+  // A site may keep its whole menu around "your access is on hold". What the page itself says, without its links and its frame.
+  const FRAME = "nav, header, footer, aside, [role=navigation], [role=banner], [role=contentinfo]";
+  const own = all.filter((el) => !el.closest(`${CONTROL}, ${FRAME}, script, style, noscript`));
+  const words = tidy(own.flatMap((el) => [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.data.trim() && shown(el)).map((n) => n.data)).join(" "));
+  const HELD = /\bon hold\b|\b(before|until|unless|once) (you|we|your|this|it)\b|\b(in order )?to (continue|proceed|go on|regain)\b|\b(choose|select|pick|enter|confirm|complete|provide|answer) .{0,80}\b(code|identity|access|account|sign.?in)\b|\b(locked|suspended|blocked|expired|deactivated|disabled|frozen|paused)\b|\bnot (allowed|authori[sz]ed|available)\b|\b(call|contact|visit) .{0,60}\b(open|unlock|restore|reactivate|access)/i;
+  const spoken = tidy([words, ...controls.filter(({ el }) => is(el, "label, button, input") && !el.closest(FRAME) && shown(el)).map(({ text }) => text)].join(" "));
+  const foreign = spoken.split(" ").length + spoken.replace(/[\x00-\u024f]/g, "").length >= 4 && !/(?<!\p{L})(the|you|your|is|are|to|and|of|we|no|not|for|in|new|my|what|where|when|which|how|with|this|next)(?!\p{L})/iu.test(spoken);
+  const notice = words.length < 400 && (HELD.test(words) || foreign);
+  const barred = [...called.slice(0, 9), words].some((t) => /\b(locked|suspended|blocked|deactivated|disabled|frozen|gesperrt|bloqu\w+|blocat\w*|zablokowan\w*)\b/i.test(t));
+  const shut = over || notice || [...called.slice(0, 9), ...firsts].some((t) => UNFINISHED.test(t));
   // Links to help, terms and languages are on every page, and usually at its foot.
   const ASIDE = /help|support|contact|privacy|terms|legal|cookie|language|imprint|^(home|back|cancel|continue|next|ok|yes|no|not now|skip|close|learn more)$/i;
   const places = new Set(controls.filter(({ el, text }) => is(el, "a, button, [role=link], [role=button], [role=menuitem]") && !el.closest("footer, [role=contentinfo]") && !ASIDE.test(text) && !OUT.test(text) && shown(el)).map(({ text }) => text));
@@ -96,5 +109,5 @@ export function standing() {
       !el.closest("footer, header, nav, [role=search], [role=contentinfo]") &&
       !/search|find|\bq\b|query|newsletter|subscribe|message|comment|reply|write|note/i.test([el.name, el.id, el.placeholder, el.getAttribute("aria-label"), el.getAttribute("role")].join(" ")),
   );
-  return { second, wants, leaves, full, shut, signedIn: full && (leaves || mine) && !second && !shut && !invites && !asks };
+  return { second, wants, leaves, full, shut, notice, barred, foreign, asks, signedIn: full && (leaves || mine) && !second && !shut && !invites && !asks };
 }

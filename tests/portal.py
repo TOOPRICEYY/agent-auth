@@ -21,7 +21,7 @@ WAYS = """<title>Portal - Extra Security Required</title><h1>Verify your identit
 <a href="/Authentication/Logout">Log out</a><footer><a href="/contact">Email us</a></footer>"""
 BY_MAIL = WAYS.replace('<button name="way" value="text">Text to my phone</button>', "")
 # A way that costs money: never put to the phone as a step of a sign-in, and nobody chooses it for them.
-FOR_MONEY = WAYS.replace('<button name="way" value="text">Text to my phone</button>', "").replace("Send to my email", "Buy a security code for $5")
+FOR_MONEY = WAYS.replace('<button name="way" value="text">Text to my phone</button>', "").replace("Send to my email", "Send a security code for $5")
 CODE = """<title>Portal - Extra Security Required</title><h1>Verify your identity</h1>
 <p>We sent a code by {way}. Enter it below.</p>
 <form method="post" action="/Authentication/SecondaryValidation/check"><input name="code" autocomplete="one-time-code">

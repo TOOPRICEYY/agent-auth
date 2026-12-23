@@ -20,12 +20,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from agent_auth.auth import settle
 from agent_auth.auth.on_page import origin_frames, run
 from agent_auth.policy.engine import origin_of
 
 MOST_ASKS = 8  # in one sign-in
 MOST_ANSWERS = 4  # typed ones, whatever the page calls each question
 MOST_MOVES = 3  # how often a page may take its question back by itself
+SLOW_S = 15.0  # longer, while the page still waits for its server
 MOVED_S = 15.0  # how long a page gets to go on after a choice or an answer,
 DONE_S = 45.0  # and after the owner said that it is done elsewhere
 HOLD_S = 3600.0
@@ -62,6 +64,10 @@ class Said:
     answers: dict[str, str] | None = None
     done: bool = False  # done elsewhere: just go on
     texted: bool = False  # the site's text option, by its own older question: that was worked, and a code is on its way
+
+
+class KeptChanging(Exception):
+    """The page took its question back more often than the phone may ring for that."""
 
 
 class NotAsked(Exception):
@@ -104,7 +110,8 @@ async def is_step(page: Any, found: Found) -> bool:
         at = await page.evaluate(_standing())
     except Exception:  # between two pages
         return False
-    return not at["full"] and (at["second"] or (at["shut"] and bool(found.ask["inputs"])))
+    inputs, choices = bool(found.ask["inputs"]), bool(found.ask["choices"])
+    return at["second"] or (at["shut"] and not at["barred"] and (not at["full"] or at["notice"]) and (inputs or (at["notice"] and choices)))
 
 
 def _still(text: str) -> str:
@@ -126,10 +133,17 @@ def same_question(a: Found | None, b: Found | None) -> bool:
     )
 
 
+def new_words(old: Found, new: Found) -> bool:
+    """A box of the same name under another question ("Answer"), and nothing says that the last answer was wrong."""
+    was, now = ([_still(w) for w in f.read["seen"]["words"]] for f in (old, new))
+    return any(w not in now for w in was) and any(w not in was for w in now) and not any(_TURNED_DOWN.search(w) and w not in was for w in now)
+
+
 async def went_on(page: Any, found: Found, within_s: float, answered: bool = False) -> bool:
     """Wait for the page to show something other than `found`, and to have settled on it."""
     until, gone, back = time.monotonic() + within_s, 0, 0
-    while time.monotonic() < until:
+    waiting = settle.watch(page)
+    while (now_s := time.monotonic()) < until or (now_s < until + SLOW_S and waiting.busy()):
         now = await read(page)
         same = now is not None and now.document == found.document and same_question(now, found)
         gone = 0 if same else gone + 1
@@ -154,6 +168,7 @@ async def _pick(page: Any, found: Found, chosen: str) -> str:
         if origin_of(page.url) != found.at:
             return "pressed" if tried else "changed"
         what = {"sum": found.read["sum"], "body": found.read["body"], "id": chosen, "label": label, "tried": min(tried, 4)}
+        settle.watch(page).sent()
         try:
             result = await run(found.frame, found.at, "pick", what)
         except Exception:
@@ -168,6 +183,8 @@ async def _pick(page: Any, found: Found, chosen: str) -> str:
     return "stuck"
 
 
+MOST_CHANGED = 3  # answers in one sign-in that found the page other than it was shown
+NEVER_STILL = "the user answered, but the page never says the same for long, so it was never as they had seen it, and nothing was sent on"
 NOT_SENT = {
     "address": "the form would have put the answer into the page's address, so it was stopped",
     "changed": "the page changed as the answer was typed, so its button was not pressed",
@@ -192,6 +209,7 @@ async def _answer(page: Any, found: Found, answers: dict[str, str]) -> str:
     await asyncio.sleep(0.6)  # what comes up with the typing may take a moment
     for _ in range(10):
         await asyncio.sleep(0.4)
+        settle.watch(page).sent()
         try:
             did = await run(found.frame, found.at, "send", {"seen": found.read["seen"], "button": found.read["button"], "to": found.read["to"]})
         except Exception:
@@ -210,7 +228,7 @@ class Steps:
 
     def __init__(self, put: Callable[[Found, bool], Awaitable[Said]]):
         self._put = put
-        self._asks = self._answers = self._moves = self._down = 0
+        self._asks = self._answers = self._moves = self._down = self._changed = 0
         self._told: Found | None = None
 
     async def take(self, page: Any, unsure: bool = False) -> Went | None:
@@ -222,7 +240,7 @@ class Steps:
             if self._asks >= MOST_ASKS:
                 return Went(stuck="the site kept asking for more, and no more was put to the user")
             typed = bool(found.ask["inputs"])
-            repeated = typed and same_question(found, self._told)
+            repeated = typed and same_question(found, self._told) and not new_words(self._told, found)
             if (repeated and self._down >= 1) or (typed and self._answers >= MOST_ANSWERS):
                 return Went(stuck="the site asked the same again, so it most likely turned the user's answers down. Sites lock accounts after a few wrong ones, so do not ask again by yourself")
             self._down += repeated
@@ -231,6 +249,8 @@ class Steps:
                 said = await self._ask(page, found, again or repeated)
             except NotAsked:
                 return None
+            except KeptChanging:
+                return Went(stuck="what the site showed kept changing before the user could answer, and the phone was not asked once more")
             if said is None:
                 return Went(on=True)
             if said.texted:
@@ -243,6 +263,9 @@ class Steps:
                     if now is None or now.document != found.document:
                         return Went(on=True)  # another page: choosing it was enough to send it, or it moved on by itself. Look afresh
                     # Something else shows now, perhaps because of the choice itself: terms, a price. The owner has not seen that.
+                    self._changed += 1
+                    if self._changed >= MOST_CHANGED:
+                        return Went(stuck=NEVER_STILL)
                     found, again = now, True
                     continue
                 if did != "pressed":
@@ -263,6 +286,9 @@ class Steps:
             await self._wipe(found)
             now = await read(page)
             if why == "changed" and now is not None:
+                self._changed += 1
+                if self._changed >= MOST_CHANGED:
+                    return Went(stuck=NEVER_STILL)
                 found, again = now, True
                 continue
             if why:
@@ -275,16 +301,20 @@ class Steps:
     async def _ask(self, page: Any, found: Found, again: bool) -> Said | None:
         """The phone's answer, or None if the page went on by itself, as when the owner approves in the site's own app."""
         asked = asyncio.create_task(self._put(found, again))
-        moved = asyncio.create_task(went_on(page, found, HOLD_S)) if self._moves < MOST_MOVES else None
+        moved = asyncio.create_task(went_on(page, found, HOLD_S))
         try:
-            await asyncio.wait({asked, *([moved] if moved else [])}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({asked, moved}, return_when=asyncio.FIRST_COMPLETED)
             if asked.done():
                 return asked.result()
             self._moves += 1
-            return None if moved.result() else await asked
+            if not moved.result():
+                return await asked
+            if self._moves > MOST_MOVES and await read(page) is not None:
+                raise KeptChanging
+            return None
         finally:
             for task in (asked, moved):
-                if task is not None and not task.done():
+                if not task.done():
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
             if asked.done() and not asked.cancelled():

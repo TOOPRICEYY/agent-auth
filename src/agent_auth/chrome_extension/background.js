@@ -826,12 +826,13 @@ async function readAsk(tabId, origin) {
  * Is it the sign-in that asks this? The page function goes by the page alone,
  * and one can sign out of settings and mails too, so a way to sign out makes
  * it say no. Right after the password, though, a page that is little else than
- * a second step, or than a box to fill in under a heading that says it is not
- * done, is that step, "Log out" on it or not. auth/page_step.py does the same.
+ * a second step, or than a box to fill in under words that say it is not done
+ * (or that this cannot read), is that step, "Log out" on it or not.
+ * auth/page_step.py does the same.
  */
 async function isStep(tabId, origin, found, entered) {
   if (!found || found.likely) return Boolean(found);
-  return Boolean(entered) && (await standingOf(tabId, await look(tabId, origin))).some((s) => !s.full && (s.second || (s.shut && found.ask.inputs.length > 0)));
+  return Boolean(entered) && (await standingOf(tabId, await look(tabId, origin))).some((s) => s.second || (s.shut && !s.barred && (!s.full || s.notice) && (found.ask.inputs.length > 0 || (s.notice && found.ask.choices.length > 0))));
 }
 
 /** The same question, by what it asks for and what there is to choose. Not by all its words: a clock runs down, a button to send it again wakes up. */
@@ -968,6 +969,7 @@ async function nextOnPage(wish, tabId, done, before, sent) {
       if ((await isStep(tabId, at, found, wish.entered)) && (await askInItsWords({ ...wish, tabId }, found, at, done, before))) return;
     }
   }
+  if (now && now.origin !== wish.origin) return await done("unconfirmed", `${before}The tab then went to another address, so how that ended is not known. Look at the tab.`);
   await done("filled", `${before}The page no longer asks for that. That alone does not show that it is signed in: look at the page. If it asks for one more thing, such as new terms to accept, ask with fill=step. Do not send the login again.`);
 }
 
@@ -1307,6 +1309,9 @@ const isOf = (site, host) => Boolean(site) && (host === site || host.endsWith(`.
  * took the login and is not done. And a page that asks for nothing is signed in only if something on it says so.
  * Pages that draw themselves with JavaScript show nothing at first, so each has to hold for a second.
  */
+/** "Signed in" is only said of a page that has looked so for about three seconds: a question may open over it a moment late. */
+const SURE_LOOKS = 12;
+
 async function judge(tabId, origin, site, secondStep, slow = SLOW_MS) {
   const most = Date.now() + slow;
   let until = Date.now() + RESULT_MS;
@@ -1335,7 +1340,7 @@ async function judge(tabId, origin, site, secondStep, slow = SLOW_MS) {
     const asked = stands.some((s) => s.second && (!(s.leaves || s.full) || secondStep)) || documents.some((d) => d.code || (d.texts && !stands.some((s) => s.leaves)));
     second = !v.asking && asked ? second + 1 : 0;
     calm = !v.asking && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-    if (second >= 5 || (sure >= 5 && !secondStep) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
+    if (second >= 5 || (sure >= SURE_LOOKS && !secondStep) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
     await pause(250);
   }
   v.second = second > 0;
@@ -1366,8 +1371,8 @@ async function tookIt(tabId, origin, site, answer) {
 /** How the sign-in in the private window can end short of a page to look at. The agent cannot see that page, so nothing here sends it there. */
 const PRIVATE_ENDS = {
   not_accepted: "the site did not take what was filled in, or wants something else first (a captcha, a box to tick). Do not ask again by yourself: repeated wrong logins lock accounts. Tell the user",
-  nothing_filled: "the form was gone by the time the owner answered, so nothing was filled",
-  text_me: "the owner wanted the code texted, but how to ask that page for it was not found",
+  nothing_filled: "the form was gone by the time the user answered, so nothing was filled",
+  text_me: "the user wanted the code texted, but how to ask that page for it was not found",
 };
 
 /**
@@ -1437,7 +1442,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
     if (!end && !own.lost) return true; // denied, or no answer: the broker has told the agent
     // Turned down or not, the page says best what it wants now: the login again, another code, or nothing it can name.
     if (own.lost || !["filled", "not_accepted"].includes(end.status)) {
-      return await failed(PRIVATE_ENDS[end.status] ?? (/changed while the owner/.test(end.detail) ? "the page changed while the owner was asked, so nothing was filled" : "the sign-in did not finish"));
+      return await failed(PRIVATE_ENDS[end.status] ?? (/changed while the owner/.test(end.detail) ? "the page changed while the user was asked, so nothing was filled" : "the sign-in did not finish"));
     }
     const v = await judge(own.tabId, site.origin, begun.site, false, /not answered yet/.test(end.detail) ? RESULT_MS : SLOW_MS); // it has been waited for already
     if (own.lost || !v.at) return await failed("the site went on to another address, and whether it was signed in there is not known");

@@ -265,15 +265,21 @@ class FailureRig(Rig):
 
         until(up, within, "a daemon to be back")
 
+    def stop_restarted_daemons(self):
+        """Those that the extension's helper started. On a Mac they keep Chrome's crash helpers up, and closing Chrome waits for those."""
+        first = getattr(self, "_daemon", None)
+        for pid in self.daemons() if hasattr(self, "home") else []:
+            if first is None or pid != first.pid:
+                os.kill(pid, 15)
+
     def close(self):
+        self.stop_restarted_daemons()
         context = getattr(self, "context", None)
         if context:
             try:
                 context.close()
             except Exception:
                 pass
-        for pid in self.daemons() if hasattr(self, "home") else []:
-            os.kill(pid, 15)
         super().close()
 
     # -- what is left behind

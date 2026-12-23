@@ -192,11 +192,13 @@ SETTLE_MS = 6000
 STILL_LOADING_MS = 15000  # the same, for a page that is still waiting for its server
 LOOK_MS = 300
 QUIET_LOOKS = 3
+A_WORD = 30  # characters: a page of "Loading…" and nothing to press is not drawn yet
 
 _SNAPSHOT = """() => [
   location.href,
   document.body ? document.body.innerText.trim().length : 0,
   document.querySelectorAll('input, button, iframe, a').length,
+  /(…|\\.\\.\\.)\\s*$|\\b(load|loading|wait|moment|laden|charg\\w*|cargando)\\b/i.test((document.body?.innerText ?? '').trim().slice(0, 60)),
 ]"""
 
 
@@ -232,12 +234,12 @@ async def detect_settled(page: Any, entered: bool = False) -> Challenge:
         if challenge not in (Challenge.NONE, Challenge.UNKNOWN):
             return challenge
         shot = await _snapshot(page)
-        blank = shot is None or (shot[1] == 0 and shot[2] == 0)
+        blank = shot is None or (shot[2] == 0 and (shot[1] == 0 or (shot[1] <= A_WORD and shot[3])))
         quiet = 0 if blank or waiting.busy() else quiet + 1 if shot == last else 1
         last = shot
         if quiet >= QUIET_LOOKS:
             return challenge
-        if waited >= (max(SETTLE_MS, STILL_LOADING_MS) if waiting.busy() else SETTLE_MS):
+        if waited >= (max(SETTLE_MS, STILL_LOADING_MS) if waiting.busy() or (blank and waiting.asking()) else SETTLE_MS):
             return Challenge.UNKNOWN
         await page.wait_for_timeout(LOOK_MS)
         waited += LOOK_MS

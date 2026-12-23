@@ -58,6 +58,18 @@ class PasswordMethod:
                     StepStatus.NEEDS_HUMAN,
                     "the site took the password and wants the user to choose a new one, which agent-auth does not do. It is not signed in",
                 )
+            if "asked" in ctx.sent:
+                return StepResult(
+                    StepStatus.NEEDS_HUMAN,
+                    "the site took the password, but after a later step it went back to its login page. The sign-in most likely "
+                    "ran out on the way, or that answer was turned down. The stored login was taken, and it was not sent again",
+                )
+            if "unanswered" in ctx.sent:
+                return StepResult(
+                    StepStatus.NEEDS_HUMAN,
+                    "the form did nothing when its button was pressed, so the login was most likely never sent. The page may have "
+                    "another button for that: name its boxes and the button that signs in, and ask again",
+                )
             return StepResult(
                 StepStatus.NEEDS_HUMAN,
                 "the site asked for the password again after it was entered, so it most likely rejected the "
@@ -94,7 +106,8 @@ class PasswordMethod:
             # Returns once the site has reacted, or has had time to. If the
             # same box is still there then, the checks above decide; nothing
             # is retyped.
-            await settle.submit(page, pass_box, detect.PASSWORD)
+            if not await settle.submit(page, pass_box, detect.PASSWORD):
+                ctx.sent["unanswered"] = 1
         elif has_user:
             ctx.sent["username"] = 1
             # Identifier-first: the password box comes next, on a new page or beside this one.
