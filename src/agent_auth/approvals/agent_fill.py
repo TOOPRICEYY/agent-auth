@@ -75,6 +75,8 @@ class Wish:
     follows: bool = False  # this is its second question: the code, after the password was approved
     to_text: bool = False  # the owner chose a texted code; the extension is choosing that on the page
     offer: dict | None = None  # the site's button for that and the words beside it, which the owner sees before it is pressed
+    offers: int = 0  # how many of those the owner was shown in this request
+    again: int = 0  # how often the page asked once more after it was given a code
     texted: bool = False  # it has: this question is for the texted code
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
@@ -87,6 +89,11 @@ class Wish:
         if self.kind == "fill":
             return out
         return {**out, "kind": self.kind, **({"button": self.button} if self.button else {})}
+
+
+MOST_OFFERS = 3
+MOST_TRIES = 2
+MOST_WORDS = 1200  # of an answer to the agent
 
 
 class AgentFillRefused(Exception):
@@ -385,30 +392,37 @@ class AgentFills:
         wish.claimed = True
         return wish
 
-    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str, offer: dict | None = None) -> Wish:
+    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str, offer: dict | None = None, again: bool = False) -> Wish:
         """The password was approved and filled, and the site now asks for a code. The same request goes on with that.
 
         Also when the owner answered a question for a code with "text me instead": with `offer`, to show them what
         the site says about that; without, when it has been told to. A page that begins by asking how to send a code
-        comes with `offer` at once.
-        Each once: whatever the page asks for after this, the agent has to ask for again.
+        comes with `offer` at once, also when all the agent asked for was the code that such a page sends.
+        A page may have more than one thing to press before it sends one, or change while the owner decides: each is
+        an offer of its own, up to MOST_OFFERS.
+        With `again`, the page did not take the code it was given, up to MOST_TRIES more times.
+        The rest once: whatever the page asks for after this, the agent has to ask for again.
         """
         wish = self._wish
         if (
             wish is None
             or wish.id != wish_id
-            or not wish.claimed
             or wish.outcome.done()
             or self._clock() >= wish.expires_at
             or wish.kind != "fill"
-            or (offer is not None and wish.offer is not None)
-            or not (wish.to_text or (not wish.follows and "password" in wish.methods))
+            or (offer is not None and wish.offers >= MOST_OFFERS)
+            or not (
+                (again and offer is None and wish.claimed and not wish.to_text and wish.again < MOST_TRIES and {"otp", "totp"} & set(wish.methods))
+                or (not again and wish.claimed and (wish.to_text or (not wish.follows and "password" in wish.methods)))
+                or (not again and not wish.claimed and wish.collected and offer is not None and wish.methods == ["otp"])
+            )
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.follows, wish.claimed = wish.follows or "password" in wish.methods, False
         wish.origin, wish.methods, wish.login_origin = origin, methods, login_origin
-        wish.texted, wish.to_text = wish.to_text and offer is None, False
-        wish.offer = offer or wish.offer
+        wish.texted, wish.to_text = (wish.texted if again else wish.to_text and offer is None), False
+        wish.again += again
+        wish.offer, wish.offers = offer or wish.offer, wish.offers + (offer is not None)
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish
@@ -479,5 +493,5 @@ class AgentFills:
         wish = self._wish
         if wish is None or wish.id != wish_id or wish.outcome.done():
             return False
-        wish.outcome.set_result({"status": status[:20], "detail": detail[:600]})
+        wish.outcome.set_result({"status": status[:20], "detail": detail[:MOST_WORDS]})
         return True

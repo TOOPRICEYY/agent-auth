@@ -274,7 +274,7 @@ class Rig:
             r = self.daemon.post(
                 "/browser/agent-fill",
                 json={"url": f"{origin or self.site.origin}/login", "account": "work", "reason": "Reading your invoices.", **body},
-                timeout=60,
+                timeout=120,
             )
             got.update(r.json())
 

@@ -31,6 +31,7 @@ import asyncio
 import re
 import secrets
 import time
+import unicodedata
 from collections.abc import Callable
 from functools import partial
 
@@ -119,6 +120,26 @@ def mac_input(decision: FillDecision | dict) -> bytes:
     return canonical_bytes({"purpose": "agent-auth/fill-mac/v1", "decision": body})
 
 
+def plain(text: str) -> str:
+    """Words from the page or the agent, as the phone may show them: one line, nothing invisible, nothing that turns the text around."""
+    out: list[str] = []
+    marks = 0
+    for c in text:
+        kind = unicodedata.category(c)
+        if c.isspace():
+            c = " "
+        elif kind in ("Cc", "Cf", "Co", "Cs", "Cn") or _UNSEEN.match(c):
+            continue
+        marks = marks + 1 if kind in ("Mn", "Me") else 0
+        if marks <= 2:  # an accent or two, not a line drawn through the word
+            out.append(c)
+    return " ".join("".join(out).split())
+
+
+# Drawn as nothing though not a control character: fillers, variation selectors, the blank Braille cell.
+_UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u0335-\u0338\U000e0000-\U000e0fff]")
+
+
 def build_request(
     *,
     broker_id: str,
@@ -141,6 +162,7 @@ def build_request(
     can_text: bool = False,
     text_offer: TextOffer | None = None,
     texted: bool = False,
+    again: bool = False,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -156,8 +178,8 @@ def build_request(
         wants_otp=Method.OTP in methods,
         keys=keys,
         asked_by=asked_by,
-        reason=reason[:200],
-        tab_title=tab_title[:120],
+        reason=plain(reason)[:200],
+        tab_title=plain(tab_title)[:120],
         login_origin=login_origin,
         link=link,
         code_origins=code_origins or None,
@@ -166,6 +188,7 @@ def build_request(
         can_text=can_text or None,
         text_offer=text_offer,
         texted=texted or None,
+        again=again or None,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -302,6 +325,7 @@ class BrowserFills:
         can_text: bool = False,
         text_offer: TextOffer | None = None,
         texted: bool = False,
+        again: bool = False,
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -343,6 +367,7 @@ class BrowserFills:
             can_text=can_text,
             text_offer=text_offer,
             texted=texted,
+            again=again,
         )
         request = self._asking = signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at
