@@ -59,6 +59,8 @@ def up_to_the_code(rig, page):
 
 @pytest.mark.parametrize("page, how, button, says", [
     ("/text/ebay", "", "Text me", ["(•••) •••-••12", CONSENT]),
+    ("/text/ebay-2", "", "Text me", ["6xx-xxx-xx63", CONSENT]),
+    ("/text/card", "", "Text me", ["6xx-xxx-xx63", CONSENT]),
     ("/text/menu", "", "Text me at (•••) •••-••12", []),
     ("/text/radios", "sms", "Send code", ["•••• 12"]),
 ])
@@ -94,11 +96,11 @@ def test_a_page_that_first_asks_how_to_send_a_code_is_put_to_the_owner_with_its_
     assert rig.codes.texts == ["sms"]
 
 
-@pytest.mark.parametrize("page", ["/text/two", "/text/none"])
-def test_where_that_is_not_plain_the_agent_is_asked_to_do_it_and_may_ask_again_at_once(rig, page):
+@pytest.mark.parametrize("page, why", [("/text/two", "more than one phone number"), ("/text/none", "no such option was found")])
+def test_where_that_is_not_plain_the_agent_is_asked_to_do_it_and_may_ask_again_at_once(rig, page, why):
     answer, _ = up_to_the_code(rig, page)
     until(lambda: answer, 40, "the agent's answer")
-    assert answer["status"] == "text_me" and "fill=phone_code" in answer["detail"], answer
+    assert answer["status"] == "text_me" and "fill=phone_code" in answer["detail"] and why in answer["detail"], answer
     assert rig.codes.texts == [] and rig.pending_ids() == []
     # The agent has chosen it, and asks for the texted code. No pause as after a Deny.
     rig.codes.texts.append("by the agent")

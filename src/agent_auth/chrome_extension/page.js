@@ -242,9 +242,18 @@ export function onPage(origin, step, what = {}, how = {}) {
   const tidy = (text) => (text ?? "").replace(/\s+/g, " ").trim();
   const isRadio = (el) => el.matches("input[type=radio], [role=radio]");
   const picked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
-  const words = (el) => tidy((isRadio(el) && ([...(el.labels ?? [])].map((l) => l.textContent).join(" ") || el.getAttribute("aria-label") || named(el))) || says(el));
+  const label = (el) => (isRadio(el) ? [...(el.labels ?? [])].map((l) => l.innerText || l.textContent).join("\n").trim() : "");
+  /**
+   * What a choice is called. For a round button what a screen reader would say, in the same order. A label may hold
+   * the whole card, terms and all: then its first line, if that says it is the text.
+   */
+  const words = (el) => {
+    if (!isRadio(el)) return tidy(says(el));
+    const first = tidy(label(el).split("\n")[0]);
+    return tidy(named(el) || el.getAttribute("aria-label") || (TEXT.test(first) && !NEVER.test(first) ? first : label(el)) || says(el));
+  };
   const beside = (el) =>
-    tidy((el.getAttribute("aria-describedby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ") || el.getAttribute("aria-description"));
+    tidy((el.getAttribute("aria-describedby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ") || el.getAttribute("aria-description") || label(el));
   const can = (el) =>
     el.matches("button, a, summary, input[type=submit], input[type=button], input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]") &&
     // A radio is often drawn by something else, and is itself too small to be seen.
@@ -268,7 +277,14 @@ export function onPage(origin, step, what = {}, how = {}) {
     const code = codeAt();
     const state = { code: Boolean(code && asksForCode(code)), did: null };
     const press = (el, key) => {
-      setTimeout(() => el.click(), 0); // after this has returned: it may be a link
+      setTimeout(() => {
+        // As a mouse would: some pages act as the button goes down. Then the click itself. After this has returned: it may be a link.
+        for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
+          const Kind = type.startsWith("pointer") ? PointerEvent : MouseEvent;
+          el.dispatchEvent(new Kind(type, { bubbles: true, composed: true, cancelable: true, view: window, detail: 1, isPrimary: true, pointerType: "mouse", buttons: type.endsWith("down") ? 1 : 0 }));
+        }
+        el.click();
+      }, 0);
       return { ...state, did: key };
     };
     /** The press that has a text sent. Not before the owner has seen the site's words for it. */
@@ -298,18 +314,18 @@ export function onPage(origin, step, what = {}, how = {}) {
     const texts = choices.filter(({ text }) => TEXT.test(text));
     // Two phone numbers to choose from is a choice for the person.
     const numbers = new Set(texts.map(({ el, text }) => (MASKED.exec(`${text} ${beside(el)}`) ?? [])[1]).filter(Boolean));
-    if (numbers.size > 1) return { ...state, several: true };
+    if (numbers.size > 1) return { ...state, several: true, stuck: "several" };
     const radio = texts.find(({ el }) => isRadio(el));
     if (radio && picked(radio.el)) {
       const button = choices.find(({ el, text }) => isButton(el) && SEND.test(text));
-      return button ? send(button.el, button.text, radio.el) : state;
+      return button ? send(button.el, button.text, radio.el) : { ...state, stuck: "unsendable" };
     }
     if (radio) {
       // Some pages listen on the words beside it and not on the button itself: those first, then the button.
       const same = (el) => tidy(el.innerText) === radio.text;
-      const spots = [...(radio.el.labels ?? []), ...everything.filter((el) => el.matches("h1, h2, h3, h4, h5, h6, span, p, div") && shown(el) && same(el)).slice(-1), radio.el];
+      const spots = [...everything.filter((el) => el.matches("h1, h2, h3, h4, h5, h6, span, p, div") && shown(el) && same(el)).slice(-1), ...(radio.el.labels ?? []), radio.el];
       const n = spots.findIndex((_, i) => !pressed.has(`choose ${i}`));
-      return n < 0 ? state : press(spots[n], `choose ${n}`);
+      return n < 0 ? { ...state, stuck: "unchosen" } : press(spots[n], `choose ${n}`);
     }
     if (texts.length) return send(texts[0].el, texts[0].text, null);
     const ways = choices.find(({ text }) => WAYS.test(text) && !pressed.has(text));

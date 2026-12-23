@@ -95,6 +95,21 @@ function ways() { show(`<h1>Let’s verify it’s you</h1><h3>Choose a verificat
   <p id="c">""" + CONSENT + """</p><button id="go" aria-describedby="c">Verify code</button>`); }
 function pick() { const go = document.getElementById("go"); document.querySelector("[aria-labelledby=t]").checked = true; go.textContent = "Text me"; go.onclick = send; }
 </script>""",
+    # The same page by what a screen reader is told of it, noted on 2026-12-23. How it is built is a guess: the round
+    # button lies under a drawn one, in a label that also holds the number, with no space between the two.
+    "ebay-2": '<title>Account Access - Hub Page</title><div id="app">' + _AUTH + '<button onclick="ways()">Other instant verification options</button></div>' + COMMON + _SHOW + """
+const row = (id, name, more, terms, on) => `<label style="position:relative;display:block"><input type="radio" name="how" id="${id}" style="position:absolute;opacity:0" aria-labelledby="${id}n" aria-describedby="${id}d ${terms}" ${on}><span style="position:absolute;inset:0"></span><h2 id="${id}n">${name}</h2><p id="${id}d">${more}</p></label>`;
+function ways() { show(`<h1>Let’s verify it’s you</h1><h3>Choose a verification method:</h3>` + row("a", "Authenticator app", "Use an authenticator app to generate a temporary 6-digit code", "", "checked") +
+  row("t", "Text", "6xx-xxx-xx63", "c", "") + row("e", "Email", "g•••@example.com", "", "") + `<p id="c">""" + CONSENT + """</p><button id="go" aria-describedby="c">Verify code</button>`);
+  setTimeout(() => { document.getElementById("t").onchange = () => setTimeout(() => { const go = document.getElementById("go"); go.textContent = "Text me"; go.onclick = send; }, 1500); }, 350); }
+</script>""",
+    # The terms inside the label, and a choice made as the mouse goes down, not by the click.
+    "card": '<div id="app">' + _AUTH + '<button onclick="ways()">Try another way</button></div>' + COMMON + _SHOW + """
+function ways() { show(`<h1>Let’s verify it’s you</h1><div><input type="radio" name="how" id="a" checked><label for="a">Authenticator app</label></div>
+  <div onmousedown="pick()"><input type="radio" name="how" id="r" onclick="return false"><label for="r"><b style="display:block">Text</b><p>We’ll text you at 6xx-xxx-xx63.</p><p>""" + CONSENT + """</p></label></div>
+  <button id="go">Verify code</button>`); }
+function pick() { const go = document.getElementById("go"); document.getElementById("r").checked = true; go.textContent = "Text me"; go.onclick = send; }
+</script>""",
     # A list of buttons, and one more question before it is sent.
     "menu": '<div id="app">' + _AUTH + '<button onclick="ways()">Try another way</button><button>I need help</button></div>' + COMMON + _SHOW + """
 function ways() { show(`<h1>Choose how to verify</h1><button>Email me at g•••@example.com</button><button onclick="agree()">Text me at (•••) •••-••12</button><button>Call me at (•••) •••-••12</button><a href="/blank">Back</a>`); }

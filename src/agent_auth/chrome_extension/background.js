@@ -530,6 +530,7 @@ async function haveItTexted(tabId, origin, way) {
       // between two pages
     }
     const last = seen.at(-1);
+    if (seen.length) way.stuck = way.sent ? "sent" : (seen.find((s) => s.stuck)?.stuck ?? "none");
     if (last?.several) return null;
     if (last?.offer) return { offer: last.offer };
     if (last?.did) {
@@ -546,6 +547,15 @@ async function haveItTexted(tabId, origin, way) {
   }
   return null;
 }
+
+/** Where haveItTexted got stuck, for the agent. Fixed words, never the page's. */
+const STUCK_SAID = {
+  none: "no such option was found on the page",
+  several: "there is more than one phone number to choose from",
+  unchosen: "the option was found but did not take the click",
+  unsendable: "the option was chosen but no button to send it was found",
+  sent: "the button to send it was pressed, but no box for the code followed, so a text may be on its way: look before having another sent",
+};
 
 const WAYS_SAID = "The page now asks how to send the user a code. Ask the user which way they want, choose that on the page, then ask with fill=phone_code.";
 
@@ -569,7 +579,7 @@ async function howItWent(tabId, origin, sentPassword) {
       const asks = sentPassword ? await asksForCodeAt(tabId, true) : null;
       if (asks && !(await look(tabId, asks)).some((d) => d.code)) return ["filled", `${WAYS_SAID} It is on ${asks}.`, asks, true];
       if (asks) return ["filled", `The page now asks for a code, on ${asks}: for an authenticator code, ask again with that address and fill=code; for one sent to the user, fill=phone_code.`, asks];
-      return ["filled", "The tab then moved on to another site, as single sign-on pages do: look there."];
+      return ["filled", "The tab then moved on to another address, of the same site or of another one: look at the page there to see whether it is signed in."];
     }
     last = await look(tabId, origin);
     if (tab.status !== "complete" || !last.length) {
@@ -670,7 +680,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
         return await askAndFill(next, now, { origin: at, url: `${at}/` }, done, got.offer ? before : `${before}The user had the site text the code. `);
       }
       Object.assign(mine, { status: "failed", detail: "The text option could not be chosen on the page. The agent was told to do it." });
-      await done("text_me", `${before}The user wants the site to text them a code, and has agreed to being texted, but that option could not be chosen automatically. Choose it on the page yourself (if there are several phone numbers, ask the user which), then ask with fill=phone_code.`);
+      await done("text_me", `${before}The user wants the site to text them a code, and has agreed to being texted, but that could not be done automatically${STUCK_SAID[way.stuck] ? ` (${STUCK_SAID[way.stuck]})` : ""}. Choose it on the page yourself (if there are several phone numbers, ask the user which), then ask with fill=phone_code.`);
       return;
     }
     if (answer.status !== "approved") {
