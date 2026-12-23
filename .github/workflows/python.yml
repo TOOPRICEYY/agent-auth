@@ -33,7 +33,9 @@ jobs:
       # Dependencies from the lock file, each checked against its recorded hash; then our own code, with none.
       - run: pip install --require-hashes -r requirements.lock
       - run: pip install --no-deps -e . -e services/relay
-      - run: python -m playwright install --with-deps chromium
+      # Not --with-deps: these machines have a Chrome and so what a Chromium needs. All it would add is fonts for scripts that
+      # no test shows, from a mirror that at times takes eight minutes. Should a Chromium ever not start, the tests fail.
+      - run: python -m playwright install chromium
       # What `agent-auth chrome guard` starts. One package without dependencies; the version is the one the guard pins.
       - run: npm install --prefix "$RUNNER_TEMP/cdm" --ignore-scripts chrome-devtools-mcp@1.17.0
       - run: >-
