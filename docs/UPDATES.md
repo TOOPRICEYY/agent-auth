@@ -125,7 +125,9 @@ does not start extensions loaded this way. Before the extension reloads
 itself, agent-auth reads in Chrome's settings files whether it is on. If it is
 off, or cannot be told, the extension keeps running its old files and the
 Updates screen says so, since a reload would leave that Chrome without
-agent-auth until someone sat down at it.
+agent-auth until someone sat down at it. Chrome writes a change
+of that setting down about ten seconds late, so an update that lands right
+after it was turned off can still do that.
 
 ## Keeping it working
 
