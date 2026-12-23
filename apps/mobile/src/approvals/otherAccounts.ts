@@ -1,5 +1,5 @@
 import { remembered } from "@/admin/hooks";
-import type { AccountList, Status } from "@/admin/types";
+import type { AccountList } from "@/admin/types";
 
 import type { Found } from "./inbox";
 
@@ -28,13 +28,12 @@ export function rememberedOthers(brokerId: string, asked: Asked): string[] | nul
   return whole.answer.accounts.filter((a) => a.origin === origin && a.label !== asked.account).map((a) => a.label);
 }
 
-/** Whether to offer it at all: not for a code that follows a password, nor a fill the person started, and not where the computer is known to lack it. */
-export function offered(brokerId: string, asked: Asked): boolean {
-  if (asked.follows || (asked.kind === "browser_fill" && asked.asked_by !== "agent")) return false;
-  const status = remembered<Status>(brokerId, "status.get")[0];
-  if (status && !status.answer.ops.includes("requests.switch_account")) return false;
-  return rememberedOthers(brokerId, asked)?.length !== 0;
-}
+/**
+ * Whether to offer it: not for a code that follows a password, nor a fill the
+ * person started. What this phone remembers of the computer never hides it:
+ * the computer may have been updated, or been given logins, since.
+ */
+export const offered = (asked: Asked): boolean => !asked.follows && (asked.kind !== "browser_fill" || asked.asked_by === "agent");
 
 /** Whether `found` is the request that took the place of `asked` once it was switched to `label`. */
 export function asksAgain(asked: Asked, label: string, found: Found): boolean {
