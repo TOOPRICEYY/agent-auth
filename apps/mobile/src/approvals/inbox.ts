@@ -1,5 +1,5 @@
 import { RelayClient } from "@/relay/client";
-import type { Pairing } from "@/storage/pairingStore";
+import { type Pairing, computerLabel } from "@/storage/pairingStore";
 import type { SignedFillRequest, SignedHandoffRequest, SignedRequest, SignedSessionRequest, SignedTransferRequest } from "@/protocol/types";
 
 import { classify } from "./classify";
@@ -155,6 +155,17 @@ export async function fetchInbox(pairings: Pairing[]): Promise<Inbox> {
   );
   inbox.withdrawn = [...withdrawn.values()].filter((f) => pairings.some((p) => p.brokerId === f.pairing.brokerId));
   return inbox;
+}
+
+/**
+ * What an empty list means. A computer that did not answer may be holding a
+ * request, so its silence is never reported as nothing waiting.
+ */
+export function emptyText(unreachable: Pairing[], paired: number): string {
+  if (unreachable.length === 0) return "Nothing waiting for you.";
+  const unknown = `Can't tell whether ${unreachable.map(computerLabel).join(" or ")} has a request for you.`;
+  const answered = paired - unreachable.length;
+  return answered > 0 ? `${unknown} Nothing is waiting from your other computer${answered === 1 ? "" : "s"}.` : unknown;
 }
 
 export type Lookup = { found: Found } | { found: null; unreachable: Pairing[] };
