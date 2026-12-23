@@ -507,7 +507,7 @@ async function asksForCodeAt(tabId, ways = false) {
  * Returns { offer }, the site's own words, when the next press would have the
  * text sent and the owner has not seen them yet; { at }, the address that asks
  * for the texted code, once it was sent; or null where that could not be done.
- * `way` carries what was pressed from the one to the other. No secret is involved.
+ * `way` carries what was pressed from the one to the other, and what they agreed to. No secret is involved.
  */
 async function haveItTexted(tabId, origin, way) {
   let calm = 0;
@@ -530,9 +530,11 @@ async function haveItTexted(tabId, origin, way) {
       // between two pages
     }
     const last = seen.at(-1);
-    if (seen.length) way.stuck = way.sent ? "sent" : (seen.find((s) => s.stuck)?.stuck ?? "none");
+    const stuck = seen.find((s) => s.stuck)?.stuck;
+    if (seen.length) way.stuck = stuck === "wanting" ? stuck : way.sent ? "sent" : (stuck ?? "none");
     if (last?.several) return null;
     if (last?.offer) return { offer: last.offer };
+    way.idle = last?.did ? 0 : (way.idle ?? 0) + 1;
     if (last?.did) {
       way.pressed.push(last.did);
       way.sent ||= Boolean(last.sends);
@@ -554,8 +556,15 @@ const STUCK_SAID = {
   several: "there is more than one phone number to choose from",
   unchosen: "the option was found but did not take the click",
   unsendable: "the option was chosen but no button to send it was found",
-  sent: "the button to send it was pressed, but no box for the code followed, so a text may be on its way: look before having another sent",
+  wanting: "the page wants something else filled in first, such as part of the phone number",
+  sent: "the button to send it was pressed, but no box for the code followed",
 };
+const howToGoOn = (stuck) =>
+  stuck === "sent"
+    ? "A text may be on its way: do not have another one sent unless the user says that nothing came. Look at the page, and once it has a box for the code ask with fill=phone_code. Do not send the login again."
+    : "Choose it on the page yourself (if there are several phone numbers, ask the user which), then ask with fill=phone_code. Do not send the login again.";
+
+const WAITS = "If it waits for the user to approve in an app or to open a link, tell them now, with any number it shows, and wait on that page. If it has a button that sends a code, ask them first, then ask with fill=phone_code. Do not send the login again.";
 
 const WAYS_SAID = "The page now asks how to send the user a code. Ask the user which way they want, choose that on the page, then ask with fill=phone_code.";
 
@@ -579,7 +588,7 @@ async function howItWent(tabId, origin, sentPassword) {
       const asks = sentPassword ? await asksForCodeAt(tabId, true) : null;
       if (asks && !(await look(tabId, asks)).some((d) => d.code)) return ["filled", `${WAYS_SAID} It is on ${asks}.`, asks, true];
       if (asks) return ["filled", `The page now asks for a code, on ${asks}: for an authenticator code, ask again with that address and fill=code; for one sent to the user, fill=phone_code.`, asks];
-      return ["filled", "The tab then moved on to another address, of the same site or of another one: look at the page there to see whether it is signed in."];
+      return ["filled", "The tab then moved on to another address, of the same site or of another one: look at the page there to see whether it is signed in. " + WAITS];
     }
     last = await look(tabId, origin);
     if (tab.status !== "complete" || !last.length) {
@@ -605,9 +614,10 @@ async function howItWent(tabId, origin, sentPassword) {
     if (calm >= 3 && last.some((d) => d.broken)) {
       return ["not_accepted", "But the site then showed an error page, so it is most likely not signed in. The login itself may be right. Do not send it again by yourself: look at the page, tell the user, and ask whether to try once more."];
     }
-    if (calm >= 3) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page."];
+    if (calm >= 3) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page. " + WAITS];
   }
   if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
+    if (!sentPassword) return ["not_accepted", "The page still asks for a code: this one was mistyped or too old, or the site wants a second one. If there was a password before it, that was accepted, so do not send the login again. Look at the page. If it wants a new code sent, tell the user; then ask again with fill=phone_code (or fill=code for an authenticator code), at most twice.", origin];
     return ["not_accepted", "The page still asks for it, so the site most likely turned it down, or wants something else first (a captcha, a box to tick). Do not send it again: repeated wrong logins lock accounts. Look at the page and tell the user."];
   }
   return ["filled", "The page had not finished loading when this was written: look at it."];
@@ -645,13 +655,13 @@ async function agentFill(wish) {
 
   if (sentOut && !(await look(tabId, site.origin)).some((d) => d.code)) {
     // The page first asks how to send the code. The owner is shown what it says about a text before one is sent.
-    const way = { pressed: [], sent: false, agreed: false };
+    const way = { pressed: [], sent: false, agreed: null };
     const offer = (await haveItTexted(tabId, site.origin, way))?.offer;
     const step = offer && (await callHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, offer }).catch(() => null));
     if (step?.status !== "ok") {
       return done("text_me", `The page asks how to send the code, and that could not be answered automatically${STUCK_SAID[way.stuck] && !offer ? ` (${STUCK_SAID[way.stuck]})` : ""}. The phone was not asked. Ask the user which way they want, choose that on the page, then ask again with fill=phone_code.`);
     }
-    return askAndFill({ ...wish, methods: step.methods, way }, tab, site, done);
+    return askAndFill({ ...wish, methods: step.methods, way: { ...way, agreed: offer } }, tab, site, done);
   }
   await askAndFill(wish, tab, site, done);
 }
@@ -681,17 +691,17 @@ async function askAndFill(wish, tab, site, done, before = "") {
       tab_title: String(tab.title ?? "").slice(0, 120),
     });
     if (answer.status === "text_instead") {
-      const way = wish.way ? { ...wish.way, agreed: true } : { pressed: [], sent: false, agreed: false };
+      const way = wish.way ?? { pressed: [], sent: false, agreed: null, opening: true };
       const got = await haveItTexted(tabId, site.origin, way);
       const at = got?.at ?? site.origin;
       const step = got && (await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, offer: got.offer }).catch(() => null));
       if (step?.status === "ok") {
         const now = await chrome.tabs.get(tabId);
-        const next = { ...wish, origin: at, methods: step.methods, way: got.offer ? way : undefined };
+        const next = { ...wish, origin: at, methods: step.methods, way: got.offer ? { ...way, agreed: got.offer } : undefined };
         return await askAndFill(next, now, { origin: at, url: `${at}/` }, done, got.offer ? before : `${before}The user had the site text the code. `);
       }
       Object.assign(mine, { status: "failed", detail: "The text option could not be chosen on the page. The agent was told to do it." });
-      await done("text_me", `${before}The user wants the site to text them a code, and has agreed to being texted, but that could not be done automatically${STUCK_SAID[way.stuck] ? ` (${STUCK_SAID[way.stuck]})` : ""}. Choose it on the page yourself (if there are several phone numbers, ask the user which), then ask with fill=phone_code.`);
+      await done("text_me", `${before}The user wants the site to text them a code, and has agreed to being texted, but that could not be done automatically${STUCK_SAID[way.stuck] ? ` (${STUCK_SAID[way.stuck]})` : ""}. ${howToGoOn(way.stuck)}`);
       return;
     }
     if (answer.status !== "approved") {
@@ -783,15 +793,23 @@ async function askAndFill(wish, tab, site, done, before = "") {
       } else {
         const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
         status = ended;
-        if (asks && filled.includes("password")) {
+        if (asks && ended === "not_accepted") {
+          // Mistyped, too old, or a second one is wanted: the owner is asked again, in this same request. The broker counts.
+          values = {};
+          const step = await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, again: true }).catch(() => null);
+          if (step?.status === "ok") {
+            const now = await chrome.tabs.get(tabId);
+            return await askAndFill({ ...wish, origin: asks, methods: step.methods, way: undefined }, now, { origin: asks, url: `${asks}/` }, done, `${before}${said} The page asked for a code again. `);
+          }
+        } else if (asks && filled.includes("password")) {
           values = {};
           // Where the page asks how to send a code, the owner is shown what it says about a text before one is sent.
-          const way = ways ? { pressed: [], sent: false, agreed: false } : undefined;
+          const way = ways ? { pressed: [], sent: false, agreed: null } : undefined;
           const offer = ways ? (await haveItTexted(tabId, asks, way))?.offer : undefined;
           const step = ways && !offer ? null : await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, offer }).catch(() => null);
           if (step?.status === "ok") {
             const now = await chrome.tabs.get(tabId);
-            return await askAndFill({ ...wish, origin: asks, methods: step.methods, way }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
+            return await askAndFill({ ...wish, origin: asks, methods: step.methods, way: way && { ...way, agreed: offer } }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
           }
         }
         said += ` ${words}`;

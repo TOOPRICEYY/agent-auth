@@ -144,7 +144,9 @@ export function onPage(origin, step, what = {}, how = {}) {
       (chosen.many || (!(chosen.place.button && worth(chosen.place.button) >= 3) && chosen.place.others.some((b) => SIGN_UP.test(says(b))))),
   );
   const CODE = /otp|one.?time|totp|2fa|mfa|verif|passcode|\botc\b|(security|auth\w*|login|sign.?in|access|\d.?digit|six.?digit) ?.?code/;
-  const codeLike = (el) => oneTime(el) || (!/user|e-?mail|account/.test(hint(el)) && (CODE.test(hint(el)) || [el.placeholder, el.getAttribute("aria-label")].some((t) => /^(enter )?(the |your )?code$/i.test(t?.trim() ?? ""))));
+  // The three digits of a payment card are called a security code too.
+  const ofCard = (el) => /cc-|\bcv[vc]2?\b|\bcsc\b|card/.test(hint(el)) || inputs.some((o) => o !== el && o.form === el.form && /cc-number|card.?number/.test(hint(o)));
+  const codeLike = (el) => !ofCard(el) && (oneTime(el) || (!/user|e-?mail|account/.test(hint(el)) && (CODE.test(hint(el)) || [el.placeholder, el.getAttribute("aria-label")].some((t) => /^(enter )?(the |your )?code$/i.test(t?.trim() ?? "")))));
 
   const ID = /user|email|login|account|ident/;
   const name = (() => {
@@ -207,7 +209,9 @@ export function onPage(origin, step, what = {}, how = {}) {
   };
   /** Where a one-time code goes: one field, or a row of one-digit boxes. */
   const codeAt = (length) => {
-    const namely = (el) => (ID.test(hint(el)) && !codeLike(el)) || OTHER.test(hint(el));
+    // Nor one for a phone number, or for the answer to a question.
+    const NOT_A_CODE = /phone|mobile|\bcell|question|maiden|\bpet\b|topic/;
+    const namely = (el) => ((ID.test(hint(el)) || NOT_A_CODE.test(hint(el))) && !codeLike(el)) || OTHER.test(hint(el)) || ofCard(el);
     const row = digitBoxes(length);
     if (row) return row;
     // A field that says it wants a one-time code. Failing that, and only on a
@@ -234,51 +238,129 @@ export function onPage(origin, step, what = {}, how = {}) {
 
   // -- having the site text a code
 
-  const TEXT = /^(text|sms)( message)?$|\b(text|sms)\b.*(\b(me|messages?|codes?|send|get|phone|mobile|number|verif\w+)\b|[*•·xX.…-]{2,}\W*\d{2,4}\b)|\b(send|get|receive|use|via|by)\b.*\b(text|sms)\b/i;
-  const WAYS = /\b(other|another|different|more|alternat\w+)\b.*\b(ways?|options?|methods?)\b|\b(can.?t|cannot|don.?t|do not)\b.*\b(use|access|have)\b.*\b(app|authenticator|device|code)\b/i;
+  const MASK = String.raw`(?:[*•·●∗⁕◦#_xX…-]{2,}|\.{3}|…)[^\da-z]{0,4}\d{2,4}\b|\b(?:ending|ends)\s(?:in|with)\s\W*\d{2,4}\b`;
+  const MASKED = new RegExp(MASK, "i");
+  const TEXT = new RegExp(String.raw`^(text|sms)( message)?$|\b(text|sms)\b.*(\b(me|messages?|codes?|send|get|phone|mobile|number|verif\w+)\b|${MASK})|\b(send|get|receive|use|using|via|by)\b.*\b(text|sms)\b`, "i");
+  const WAYS = /\b(other|another|different|more|alternat\w+)\b.*\b(ways?|options?|methods?)\b/i;
   const SEND = /^(send|continue|next|get|request|agree|text)\b/i;
-  const NEVER = /\bsize\b|resend|again|didn.?t|not receive|\b(terms|policy|privacy|rates|learn|help|cancel|back|whatsapp|unsubscribe|opt.?out|stop|remove|delete|add|change|edit|update|trust)\b|e-?mail|\bcall\b|voice/i;
-  const MASKED = /[*•·xX…]{2,}[^\da-z]*(\d{2,4})\b/i;
+  const CONFIRM = /^(submit|verify|confirm|ok|go|proceed)\b/i;
+  const NEVER = /\bsize\b|resend|again|didn.?t|not receive|\b(terms|policy|privacy|rates|learn|help|cancel|back|whatsapp|telegram|messenger|unsubscribe|opt.?out|stop|remove|delete|add|change|edit|update|trust)\b|e-?mail|\bcall\b|voice/i;
+  // A button that may belong to something else on the page.
+  const NOT_FOR_THIS = /\b(pay|buy|order|purchase|subscribe|premium|upgrade|delete|slide|feedback|app|shopping|quote|google|apple|facebook|microsoft)\b|[$€£]/i;
+  const CONSENT = /\b(consent|agree|accept|rates|marketing|promotion\w*|offers|subscri\w*|enrol\w*|charge\w*|fees?|per month|a month)\b|\bby (requesting|continuing|clicking|selecting|tapping|choosing)\b|[$€£]\s?\d/i;
+  const ABOUT = /verif|\bcodes?\b|passcode|identity|it.?s (really )?you|two.?(step|factor)|2.?step|\b2fa\b|authenticat|security check|one.?time/i;
+  const OTHER_BUSINESS = /coupon|promo|discount|voucher|gift|receipt|invoice|\border\b|checkout|shipping|delivery|newsletter|invit|% off|survey|ticket/i;
+  const OTHER_WAY = /e-?mail|@|\bcall\b|voice|authenticator app/i;
   const tidy = (text) => (text ?? "").replace(/\s+/g, " ").trim();
   const isRadio = (el) => el.matches("input[type=radio], [role=radio]");
   const picked = (el) => el.checked === true || el.getAttribute("aria-checked") === "true";
   const label = (el) => (isRadio(el) ? [...(el.labels ?? [])].map((l) => l.innerText || l.textContent).join("\n").trim() : "");
+  const described = (el) =>
+    tidy((el.getAttribute("aria-describedby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ") || el.getAttribute("aria-description"));
   /**
    * What a choice is called. For a round button what a screen reader would say, in the same order. A label may hold
-   * the whole card, terms and all: then its first line, if that says it is the text.
+   * the whole card, terms and all: then its first line, if that says it is the text. All of it goes into the offer.
    */
   const words = (el) => {
     if (!isRadio(el)) return tidy(says(el));
     const first = tidy(label(el).split("\n")[0]);
     return tidy(named(el) || el.getAttribute("aria-label") || (TEXT.test(first) && !NEVER.test(first) ? first : label(el)) || says(el));
   };
-  const beside = (el) =>
-    tidy((el.getAttribute("aria-describedby") ?? "").split(/\s+/).map((id) => (id && el.getRootNode().getElementById?.(id)?.textContent) || "").join(" ") || el.getAttribute("aria-description") || label(el));
+  const about = (el) => `${words(el)} ${label(el)} ${described(el)}`;
+  const holds = (outer, el) => {
+    for (let p = el; p; p = up(p)) if (p === outer) return true;
+    return false;
+  };
+  const PRESSABLE = "button, a, summary, input[type=submit], input[type=button], input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]";
   const can = (el) =>
-    el.matches("button, a, summary, input[type=submit], input[type=button], input[type=radio], [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]") &&
-    // A radio is often drawn by something else, and is itself too small to be seen.
-    (isRadio(el) || shown(el)) && !el.disabled && el.getAttribute("aria-disabled") !== "true" &&
+    el.matches(PRESSABLE) &&
+    // A radio is often drawn by something else, and is itself too small to be seen: then that has to be there.
+    (shown(el) || (isRadio(el) && [...(el.labels ?? []), up(el)].some((e) => e && shown(e)))) && !el.disabled && el.getAttribute("aria-disabled") !== "true" &&
     // Only what stays on this site.
     !(el instanceof HTMLAnchorElement && /^https?:/.test(el.href) && new URL(el.href).origin !== origin);
   const choicesHere = () => everything
     .filter(can)
     .map((el) => ({ el, text: words(el) }))
     .filter(({ text }) => text && text.length <= 160 && !NEVER.test(text));
-  /** Does something on the page put the question itself: how do you want the code? Then a plain "Text to my phone" answers it. */
-  const asksHow = () => everything.some((el) => {
-    if (!el.matches("h1, h2, h3, h4, h5, h6, legend, label, p, span, div, [role=heading]")) return false;
-    const text = tidy(el.textContent);
-    return text.length <= 140 && /\b(code|identity|it.?s (really )?you)\b/i.test(text) &&
-      /\b(how|where|which)\b.*\b(receive|get|send|sent|deliver\w*|verify|confirm)\b|\b(choose|select|pick)\b.*\b(ways?|methods?|options?|how|where)\b/i.test(text) && shown(el);
-  });
-  /** Is this the page that asks how to send a code, with a text among the ways? Strict, since a signed-in page may offer texts of its own. */
-  const offersText = () =>
-    /verif|security code|one.?time|two.?(step|factor)|2.?step|(confirm|prove|make sure) it.?s (really )?you|authenticat/i.test(document.body?.innerText ?? "") &&
-    choicesHere().some(({ el, text }) => TEXT.test(text) && (isRadio(el) || MASKED.test(`${text} ${beside(el)}`) || /\b(code|verif\w*)\b/i.test(text) || asksHow()));
+
+  /** The text that stands directly in a block, with the inline parts in it but not the blocks inside it. */
+  const own = (el) => {
+    const parts = [];
+    const walk = (node) => {
+      for (const n of node.childNodes) {
+        if (n.nodeType === 3) parts.push(n.data);
+        else if (n instanceof HTMLElement && !n.matches("script, style, select, textarea, button, [role=button]") && getComputedStyle(n).display.startsWith("inline") && shown(n)) walk(n);
+        else parts.push(" ");
+      }
+    };
+    walk(el instanceof HTMLElement ? (inside(el) ?? el) : el);
+    return tidy(parts.join(""));
+  };
+  const blocks = (root) => [root, ...below(root)]
+    .filter((e) => e instanceof HTMLElement && !e.matches("script, style, select, textarea, noscript") && !getComputedStyle(e).display.startsWith("inline") && shown(e))
+    .map((e) => ({ el: e, text: own(e) }))
+    .filter(({ text }) => text);
+  /** What the page says this is about, near `el`: the closest part around it with a heading or question on codes or on proving who you are. */
+  const topic = (el) => {
+    const heads = everything.filter((e) => e.matches("h1, h2, h3, h4, h5, h6, legend, label, p, div, span, [role=heading]") && !holds(e, el) && shown(e)).map((e) => ({ e, text: own(e) }))
+      .filter(({ e, text }) => text && text.length <= 160 && ABOUT.test(text) && (e.matches("h1, h2, h3, h4, h5, h6, legend, [role=heading]") || /\b(how|where|which|choose|select|pick|send|sent|text)\b/i.test(text)) && !e.closest("button, a, nav, footer"));
+    for (let root = up(el); root; root = up(root)) {
+      const near = heads.filter(({ e }) => holds(root, e));
+      if (near.length) return { root, off: near.some(({ text }) => OTHER_BUSINESS.test(text)) || OTHER_BUSINESS.test(heading()) };
+    }
+    return null;
+  };
+  const heading = () => everything.find((e) => /^H[12]$/.test(e.tagName) && shown(e))?.innerText ?? "";
+
+  /** The ways on this page to have a text sent: round buttons, else buttons that say so, else one that sends a code beside words that say it goes out as a text. */
+  const textOptions = (choices) => {
+    const says = choices.filter(({ text }) => TEXT.test(text));
+    const radios = says.filter(({ el }) => isRadio(el));
+    if (radios.length) return radios;
+    if (says.length) return says;
+    if (choices.some(({ el }) => isRadio(el))) return [];
+    const told = blocks(document.body).some(({ text }) => /\b(text|sms)\b/i.test(text) && MASKED.test(text) && !/e-?mail|@/i.test(text));
+    return told ? choices.filter(({ el, text }) => isButton(el) && /^(send|get|request|receive)\b.*\b(code|passcode|pin)\b|^send( it)?$/i.test(text)) : [];
+  };
+  /** More than one number, or more than one way of texting: which one is for the person to say. */
+  const manyOptions = (options) => {
+    const digits = (el) => (MASKED.exec(about(el)) ?? [""])[0].replace(/\D/g, "");
+    const numbers = everything.filter((el) => isRadio(el) && can(el) && MASKED.test(about(el)) && !OTHER_WAY.test(about(el)));
+    return new Set(options.map(({ el, text }) => digits(el) || text)).size > 1 || new Set(numbers.map(digits)).size > 1 ||
+      everything.some((el) => el instanceof HTMLSelectElement && shown(el) && [...el.options].filter((o) => /\d{2,4}\W*$/.test(o.text)).length > 1);
+  };
+  /** Is this the page that asks how to send a code, with a text among the ways? A signed-in page may offer texts of its own. */
+  const offersText = () => {
+    const options = textOptions(choicesHere());
+    if (!options.length) return false;
+    const near = topic(options[0].el);
+    return Boolean(near) && !near.off && !everything.some((el) => isButton(el) && /^save\b/i.test(says(el)));
+  };
+  /** What the owner is shown before `el` is pressed: its name and what the page says around it, the parts that matter first. */
+  const offerOf = (el, text) => {
+    const root = topic(el)?.root ?? document.body;
+    const mine = [el, ...(el.labels ?? [])];
+    const others = everything.filter((e) => e.matches(PRESSABLE) && !holds(e, el) && !mine.some((m) => holds(m, e)));
+    const refs = (e) => `${e.getAttribute("aria-labelledby") ?? ""} ${e.getAttribute("aria-describedby") ?? ""}`.split(/\s+/).filter(Boolean);
+    const named = new Set(others.flatMap(refs));
+    for (const id of refs(el)) named.delete(id);
+    const theirs = (e) => others.some((o) => holds(o, e) || [...(o.labels ?? [])].some((l) => holds(l, e))) || named.has(e.id);
+    const around = blocks(root)
+      .filter(({ el: e, text: t }) => !mine.some((m) => holds(m, e)) && !e.closest("nav, header, footer") && (CONSENT.test(t) ? !e.closest("button, a") : !theirs(e) && !OTHER_WAY.test(t)))
+      .map(({ text: t }) => t);
+    const rank = (t) => (MASKED.test(t) ? 0 : CONSENT.test(t) ? 1 : 2);
+    const said = [...(text.length > 80 ? [text] : []), tidy(label(el)), described(el), ...[0, 1, 2].flatMap((r) => around.filter((t) => rank(t) === r))].filter((t) => t && (t !== text || text.length > 80));
+    const once = said.filter((t, i) => !said.some((o, k) => o.includes(t) && (o.length > t.length || k < i)));
+    const whole = once.join(" · ");
+    return { button: text.length > 80 ? `${text.slice(0, 79)}…` : text, says: whole.length > 500 ? `${whole.slice(0, 480)}… (cut short)` : whole };
+  };
 
   if (step === "text") {
-    // At most one press per call. `what.pressed`: what was pressed before. `what.agreed`: the owner has seen what
-    // the site says about it, so the press that has it sent may be made. Until then that one is only reported.
+    // At most one press per call, and none before the owner has answered:
+    //   what.opening  they tapped "text me instead": the page's "other ways" may be opened to find that option.
+    //   what.agreed   the offer they said yes to, as they saw it. Only that is pressed, and only while it still reads
+    //                 the same; whatever else would have to be pressed comes back as an offer of its own.
+    //   what.sent     that was pressed. what.pressed: all that was. what.idle: looks since then that led to nothing.
     const pressed = new Set(what.pressed);
     const choices = choicesHere();
     const code = codeAt();
@@ -294,49 +376,49 @@ export function onPage(origin, step, what = {}, how = {}) {
       }, 0);
       return { ...state, did: key };
     };
-    /** The press that has a text sent. Not before the owner has seen the site's words for it. */
-    const send = (el, text, option) => {
-      if (what.agreed) return { ...press(el, text), sends: true };
-      const short = everything.filter((e) => e instanceof HTMLElement && shown(e) && !e.matches("script, style"));
-      const inner = (test, most, fits = () => true) => {
-        const found = short.filter((e) => { const t = tidy(e.innerText); return t.length <= most && test.test(t) && fits(e, t); });
-        return found.filter((e) => !found.some((o) => o !== e && e.contains(o))).map((e) => tidy(e.innerText));
-      };
-      const said = [
-        ...(option ? [words(option), beside(option)] : []), beside(el),
-        // Not what belongs to another way: its button or label, or words about a call or mail.
-        ...inner(MASKED, 200, (e, t) => !NEVER.test(t) && !e.closest("button, a, label, [role=button], [role=link], [role=radio], [role=option], [role=menuitem], [role=tab]")),
-        ...inner(/\b(consent|agree|rates may apply|by (requesting|continuing|clicking|selecting|tapping))\b/i, 3000),
-      ].filter((t) => t && t !== text);
-      const once = said.filter((t, i) => !said.some((o, k) => o.includes(t) && (o.length > t.length || k < i)));
-      const whole = once.join(" · ");
-      return { ...state, offer: { button: text.slice(0, 80), says: whole.length > 500 ? `${whole.slice(0, 480)}… (cut short)` : whole } };
+    /** A box still to be filled in beside this button, such as "the last 4 digits of your number": not ours to press then. */
+    const wanting = (button) => {
+      let root = button.form ?? up(button);
+      while (root && !inputs.some((i) => holds(root, i)) && root !== document.body) root = up(root);
+      return Boolean(root) && inputs.some((i) => holds(root, i) && numeric(i) && !i.value && !OTHER.test(hint(i)));
     };
+    const agreed = (offer) => Boolean(what.agreed) && offer.button === what.agreed.button && offer.says === what.agreed.says;
+    const options = textOptions(choices);
 
     if (what.sent) {
-      // A site may want it confirmed once more. A page that already has a box for the code is past that.
-      const more = state.code ? null : choices.find(({ el, text }) => isButton(el) && SEND.test(text) && !pressed.has(text));
-      return more ? press(more.el, more.text) : state;
+      // A site may want it confirmed once more. Not while the page is still the one from before, nor once it has a box for the code.
+      if (state.code || (what.idle ?? 0) < 3 || options.some(({ text }) => pressed.has(text))) return state;
+      const more = choices.find(({ el, text }) => isButton(el) && SEND.test(text) && !NOT_FOR_THIS.test(text) && !pressed.has(text));
+      if (!more) return state;
+      if (wanting(more.el)) return { ...state, stuck: "wanting" };
+      const offer = offerOf(more.el, more.text);
+      return agreed(offer) ? { ...press(more.el, more.text), sends: true } : { ...state, offer };
     }
-    const texts = choices.filter(({ text }) => TEXT.test(text));
-    // Two phone numbers to choose from is a choice for the person.
-    const numbers = new Set(texts.map(({ el, text }) => (MASKED.exec(`${text} ${beside(el)}`) ?? [])[1]).filter(Boolean));
-    if (numbers.size > 1) return { ...state, several: true, stuck: "several" };
-    const radio = texts.find(({ el }) => isRadio(el));
-    if (radio && picked(radio.el)) {
-      const button = choices.find(({ el, text }) => isButton(el) && SEND.test(text));
-      return button ? send(button.el, button.text, radio.el) : { ...state, stuck: "unsendable" };
+    if (options.length && manyOptions(options)) return { ...state, several: true, stuck: "several" };
+    if (!options.length) {
+      // Choosing it was enough on some pages: they are at the code already.
+      if (what.agreed && state.code && what.pressed.some((p) => p.startsWith("choose "))) return { ...state, did: "chosen", sends: true };
+      const ways = what.opening ? choices.find(({ text }) => WAYS.test(text) && !pressed.has(text)) : null;
+      return ways ? press(ways.el, ways.text) : state;
     }
-    if (radio) {
-      // Some pages listen on the words beside it and not on the button itself: those first, then the button.
-      const same = (el) => tidy(el.innerText) === radio.text;
-      const spots = [...everything.filter((el) => el.matches("h1, h2, h3, h4, h5, h6, span, p, div") && shown(el) && same(el)).slice(-1), ...(radio.el.labels ?? []), radio.el];
+    const [{ el, text }] = options;
+    const offer = offerOf(el, text);
+    if (!agreed(offer)) return { ...state, offer };
+    if (!isRadio(el)) return { ...press(el, text), sends: true };
+    if (!picked(el)) {
+      // Some pages listen on the words beside it and not on the button itself: its label first, then the words, then the button.
+      const same = everything.filter((e) => e.matches("h1, h2, h3, h4, h5, h6, span, p, div") && shown(e) && tidy(e.innerText) === text && !e.closest("button, a, [role=button], [role=link]"));
+      const spots = [...(el.labels ?? []), ...same.slice(-1), el];
       const n = spots.findIndex((_, i) => !pressed.has(`choose ${i}`));
       return n < 0 ? { ...state, stuck: "unchosen" } : press(spots[n], `choose ${n}`);
     }
-    if (texts.length) return send(texts[0].el, texts[0].text, null);
-    const ways = choices.find(({ text }) => WAYS.test(text) && !pressed.has(text));
-    return ways ? press(ways.el, ways.text) : state;
+    // The button that sends it on: of its own form, else the closest one around it. One that only says "verify" may be
+    // about to change its name now that this is chosen, so that is given a moment.
+    const good = (e) => { const t = says(e); return isButton(e) && !e.disabled && !NEVER.test(t) && !NOT_FOR_THIS.test(t) && (SEND.test(t) || ((what.idle ?? 0) >= 8 && (CONFIRM.test(t) || (el.form && e.type === "submit" && e.form === el.form)))); };
+    let button = el.form ? [...el.form.elements].find(good) : null;
+    for (let root = up(el); root && !button; root = up(root)) button = below(root).find(good);
+    if (button && wanting(button)) return { ...state, stuck: "wanting" };
+    return button ? { ...press(button, says(button)), sends: true } : { ...state, stuck: "unsendable" };
   }
 
   // What an earlier fill in this same document left to report. Kept in the

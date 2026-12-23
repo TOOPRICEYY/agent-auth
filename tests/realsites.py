@@ -121,6 +121,7 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     "radios-2": """<h1>How should we reach you?</h1><form method="post" action="/api/send-text"><label><input type="radio" name="how" value="email"> Email a code</label>
 <label><input type="radio" name="how" value="sms"> Send a text message to •••• 12</label><button name="next" value="/text/boxes">Send code</button></form>""",
     "boxes": f'<div id="app">{_SIX}</div>' + COMMON + "<script>" + _SIX_SCRIPT + "six();</script>",
+    "boxes-kept": '<h1>Enter the code</h1><form method="post" action="/text/check"><input name="code" autocomplete="one-time-code" aria-label="Security code"><button>Verify</button></form>',
     # A shop seen on 2026-12-22: straight after the password it asks how to send a code, with more in the terms than codes.
     "ways": """<h1>Verify your identity</h1><p>Choose how to get your code.</p><form method="post" action="/api/send-text">
 <div><input type="radio" name="how" id="s" value="sms"><label for="s">Text me at (•••) •••-••12</label></div><div><input type="radio" name="how" id="e" value="email" checked><label for="e">Email me at g•••@example.com</label></div>
@@ -131,6 +132,9 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     # Look-alikes on pages that are not about signing in.
     "sale": "<h1>Verify your email for 10% off</h1><h2>How would you like to hear from us?</h2><button>Text to my phone</button><button>Send to my email</button><p>" + STOP + "</p>",
     "receipt": "<h1>Order placed</h1><h2>Where should we send your receipt? Use code SAVE at checkout.</h2><button>Text me</button><button>Email me</button>",
+    "swap": '<div id="app">' + _AUTH + '<button id="it" onclick="send()">Text me at •••-12</button></div>' + COMMON + _SHOW + "</script>",
+    "eager": '<div id="app"><h1>How would you like to receive the code?</h1><p>You agree to pay $4.99 per message.</p><div role="radio" onclick="send()">Text message to •••12</div></div>' + COMMON + _SHOW + "</script>",
+    "eager-2": '<div id="app"><h1>How would you like to receive the code?</h1><label><input type="radio" onchange="send()"> Text me</label><p>You agree to pay $4.99 per message.</p><button onclick="send()"><span>Text me</span></button></div>' + COMMON + _SHOW + "</script>",
     # Two numbers: which one is for the person to say.
     "two": _AUTH + "<button>Text me at •••-12</button><button>Text me at •••-34</button>",
     "none": _AUTH + '<button>I need help</button><a href="https://example.com/text">Get a text message</a><button>Text size</button>',
@@ -374,6 +378,9 @@ class RealSite:
                     case "/api/send-text":
                         site.texts.append(form.get("how", ""))
                         return self._go("/text/boxes") if form.get("next") else self._json({"ok": True}, None)
+                    case "/text/check":
+                        ok = form.get("code") == TEXTED
+                        return self._go("/text/boxes-kept", self._new_session() if ok else None)
                     case "/api/texted":
                         ok = bool(site.texts) and form.get("code") == TEXTED
                         return self._json({"ok": ok}, self._new_session() if ok else None)

@@ -31,6 +31,7 @@ import asyncio
 import re
 import secrets
 import time
+import unicodedata
 from collections.abc import Callable
 from functools import partial
 
@@ -119,6 +120,11 @@ def mac_input(decision: FillDecision | dict) -> bytes:
     return canonical_bytes({"purpose": "agent-auth/fill-mac/v1", "decision": body})
 
 
+def plain(text: str) -> str:
+    """Words from the page or the agent, as the phone may show them: one line, nothing invisible, nothing that turns the text around."""
+    return " ".join("".join(" " if c.isspace() else c for c in text if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs")).split())
+
+
 def build_request(
     *,
     broker_id: str,
@@ -141,6 +147,7 @@ def build_request(
     can_text: bool = False,
     text_offer: TextOffer | None = None,
     texted: bool = False,
+    again: bool = False,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -156,8 +163,8 @@ def build_request(
         wants_otp=Method.OTP in methods,
         keys=keys,
         asked_by=asked_by,
-        reason=reason[:200],
-        tab_title=tab_title[:120],
+        reason=plain(reason)[:200],
+        tab_title=plain(tab_title)[:120],
         login_origin=login_origin,
         link=link,
         code_origins=code_origins or None,
@@ -166,6 +173,7 @@ def build_request(
         can_text=can_text or None,
         text_offer=text_offer,
         texted=texted or None,
+        again=again or None,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -302,6 +310,7 @@ class BrowserFills:
         can_text: bool = False,
         text_offer: TextOffer | None = None,
         texted: bool = False,
+        again: bool = False,
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -343,6 +352,7 @@ class BrowserFills:
             can_text=can_text,
             text_offer=text_offer,
             texted=texted,
+            again=again,
         )
         request = self._asking = signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at

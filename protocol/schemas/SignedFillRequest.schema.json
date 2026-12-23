@@ -35,6 +35,19 @@
           "title": "Account",
           "type": "string"
         },
+        "again": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: the page still asks after it was given a code. That one was mistyped or too old, or it wants a second one.",
+          "title": "Again"
+        },
         "asked_by": {
           "default": "person",
           "description": "person: someone clicked in the extension. agent: the agent asked, and nobody at the browser did.",
