@@ -1059,13 +1059,14 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
     await done(status, said);
     return true;
   };
+  const unasked = /phone was not asked/.test(why) ? "" : " The phone was not asked for that.";
   if (!allowed) {
-    return ended(status, `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${HOW_TO_ALLOW} The phone was not asked for that.`);
+    return ended(status, `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${HOW_TO_ALLOW}${unasked}`);
   }
   // A site shares its cookies between its addresses, and Chrome shows an extension only those of addresses it was given.
   const { protocol } = new URL(site.origin);
   if (step.site && !(await chrome.permissions.contains({ origins: [`${protocol}//*.${step.site}/*`] }))) {
-    return ended(status, `${why} agent-auth could sign in there in a private window of its own, but is allowed on only a part of that site. The user adds *.${step.site} on the agent-auth extension's options page, under Let the agent ask. The phone was not asked for that.`);
+    return ended(status, `${why} agent-auth could sign in there in a private window of its own, but is allowed on only a part of that site. The user adds *.${step.site} on the agent-auth extension's options page, under Let the agent ask.${unasked}`);
   }
   const begun = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed: true }).catch(() => null);
   if (begun?.status !== "ok") return ended(status, `${why} ${begun?.detail ?? "agent-auth did not answer"}.`);
@@ -1074,7 +1075,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   try {
     own = await PrivateWindow.open(begun.url, { host: new URL(site.origin).hostname, site: begun.site });
   } catch (e) {
-    return ended(status, `${why} The private window that agent-auth uses for such sites could not be used: ${String(e?.message ?? e)}. The phone was not asked for that.`);
+    return ended(status, `${why} The private window that agent-auth uses for such sites could not be used: ${String(e?.message ?? e)}.${unasked}`);
   }
   let clean = true;
   let shut = false;

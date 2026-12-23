@@ -30,7 +30,7 @@ if (window.top === window) {
       el("p", {
         className: "muted",
         textContent:
-          "Sign this Chrome in to a site that is open in another tab. The owner approves each request on their phone. No password is put into any open tab.",
+          "Sign this Chrome in to a site that is open in another tab. The user approves each request on their phone. No password is put into any open tab.",
       }),
       said,
       main,
@@ -91,7 +91,7 @@ if (window.top === window) {
         el("p", {
           className: "muted",
           textContent:
-            "If it is open already, one of these is missing: a login stored for that exact address, the owner's permission for this extension to act there (its options page, under Let the agent ask), or a login that works without typing a password into the page.",
+            "If it is open already, one of these is missing: a login stored for that exact address, the user's permission for this extension to act there (its options page, under Let the agent ask), or a login that works without typing a password into the page.",
         }),
         lookAgain(),
       );
@@ -130,11 +130,12 @@ if (window.top === window) {
       main.replaceChildren(lookAgain());
     } else if (message.type === "asked" && waiting) {
       waiting.account = message.account;
-      const where = message.privately ? " This site turns agent-auth's own browser away, so the sign-in happens in a private window that agent-auth opened. It closes by itself; leave it alone." : "";
-      say(`Waiting for the owner to approve ${waiting.origin} as “${waiting.account}” on their phone.${where} Keep this page open: closing it takes the request back.`);
+      // Not "waiting for the phone": this is also shown while the site is looked at before, and while it signs in after.
+      const where = message.privately ? " This site turns agent-auth's own browser away, so it signs in in a private window that agent-auth opened. That closes by itself; leave it alone." : "";
+      say(`Waiting for the sign-in to ${waiting.origin} as “${waiting.account}” to finish.${where} The user is asked on their phone, for a code too if the site wants one. Nothing has to be done here. Keep this page open: closing it takes the request back.`);
       main.replaceChildren(
         ...(message.code
-          ? [el("p", { className: "muted", textContent: "The phone should show these digits:" }), el("p", { className: "code", textContent: message.code })]
+          ? [el("p", { className: "muted", textContent: "When the phone asks, it shows these digits. They change with each question:" }), el("p", { className: "code", textContent: message.code })]
           : []),
         button("Take the request back", () => tell({ type: "cancel" }), true),
       );

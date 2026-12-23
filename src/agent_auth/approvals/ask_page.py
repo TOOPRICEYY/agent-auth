@@ -63,4 +63,4 @@ def for_the_page(detail: str) -> str:
     """How it ended, without advice to use tools that whoever reads the page does not have."""
     sentences = re.split(r"(?<=[.!?])\s+", detail.strip())
     kept = [s for s in sentences if "fill_in_my_browser" not in s and "sign_in_my_browser" not in s]
-    return " ".join(kept)
+    return re.sub(r" ?\(In “[^”]*”\.\)$", "", " ".join(kept))  # which Chrome: the one the page is in
