@@ -1022,7 +1022,7 @@ async function agentSession(wish) {
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("not_accepted", said);
     } else if (second || (answer.second_step && !broken && !signedIn)) {
-      const said = `Not signed in yet: the site took the login and now wants ${answer.wants || wants || "something more"}. Tell the user. Do not choose how a code is sent, and do not enter one.`;
+      const said = `Not signed in yet: the site took the login and now wants ${(/question|link/.test(wants) ? wants : answer.wants || wants) || "something more"}. Tell the user. Do not choose how a code is sent, and do not enter one.`;
       Object.assign(mine, { status: "failed", detail: "The agent asked to sign this browser in. The site took the login and now asks for a second step." });
       await done("second_step_needed", `${said} Once the user has chosen how to get the code, fill_in_my_browser with fill=phone_code asks their phone for it.`);
     } else if (broken) {

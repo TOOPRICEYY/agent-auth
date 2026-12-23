@@ -104,7 +104,7 @@ CAPTCHA_ASKS = """() => [...document.querySelectorAll(
 
 _SENT_CODE = re.compile(r"(text message|sms|we (sent|emailed|texted)|sent (you )?a code|check your (email|inbox))", re.I)
 _AUTH_APP = re.compile(r"(authenticator|authentication (app|code)|two-factor (app|code)|2fa code|totp)", re.I)
-_PUSH = re.compile(r"(approve (the|this) (request|notification|sign[- ]in)|check your (phone|device)|duo push|tap yes on)", re.I)
+_PUSH = re.compile(r"(approve (the |this |your |a )?(request|notification|sign[- ]?in|log[- ]?in)\b|check your (phone|device)|duo push|tap yes on|(enter|pick|tap|choose) the number (shown|below|you see))", re.I)
 _PASSKEY = re.compile(r"(passkey|security key|touch id|windows hello|face id)", re.I)
 _LOGIN_URL = re.compile(r"/(log[-_]?in|sign[-_]?in|signin|auth|sso|session)(/|$|\?)", re.I)
 

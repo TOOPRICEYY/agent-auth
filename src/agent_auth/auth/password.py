@@ -45,6 +45,11 @@ class PasswordMethod:
                     "the site took the password, but after the code it went back to its login page. The code was most likely "
                     "wrong or too late. The password was not sent again",
                 )
+            if await page.locator("input[autocomplete=new-password]:visible").count() or await page.locator(detect.PASSWORD).count() > 1:
+                return StepResult(
+                    StepStatus.NEEDS_HUMAN,
+                    "the site took the password and wants the user to choose a new one, which agent-auth does not do. It is not signed in",
+                )
             return StepResult(
                 StepStatus.NEEDS_HUMAN,
                 "the site asked for the password again after it was entered, so it most likely rejected the "
