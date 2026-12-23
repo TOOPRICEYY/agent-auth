@@ -2,11 +2,12 @@ import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import type { Releaser } from "../approvals/decide";
-import { hasPhoneCode, phoneCode } from "../approvals/phoneCode";
+import { phoneCode } from "../approvals/phoneCode";
 import { verifyObject } from "../crypto/p256";
 import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
+import { askMakesSense, newScreen, ownCodeFits } from "./ask";
 import type { FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
 
 /**
@@ -71,7 +72,7 @@ export function checkFill(
   if (nowS >= request.expires_at) return "expired";
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
-  if (!linkMakesSense(request) || !textMakesSense(request)) return "malformed";
+  if (!linkMakesSense(request) || !textMakesSense(request) || !askMakesSense(request)) return "malformed";
   return null;
 }
 
@@ -143,23 +144,35 @@ export function macInput(decision: Omit<FillDecision, "browser_mac"> | FillDecis
   return canonicalBytes({ purpose: "agent-auth/fill-mac/v1", decision: body });
 }
 
+/** What every answer to a fill request holds, before its MAC. */
+const answerTo = (request: FillRequest, deviceId: string, verdict: Verdict, nowS: number) => ({
+  v: 1 as const,
+  kind: "browser_fill" as const,
+  request_id: request.id,
+  request_hash: sha256B64u(canonicalBytes(request)),
+  verdict,
+  device_id: deviceId,
+  decided_at: nowS,
+  ...(newScreen(request) ? { screen: 2 as const } : {}),
+});
+
+function withMac(body: Omit<FillDecision, "browser_mac">, pinned: BrowserCard | undefined): FillDecision {
+  return { ...body, browser_mac: pinned ? b64uEncode(hmac(sha256, b64uDecode(pinned.pin), macInput(body))) : "" };
+}
+
 /** "Text me instead": nothing is shared, so it is a deny that says what to do next. */
 export function buildTextInstead(request: FillRequest, deviceId: string, nowS: number): FillDecision {
   if (!request.can_text) throw new Error("This site did not offer to text a code.");
-  return {
-    v: 1,
-    kind: "browser_fill",
-    request_id: request.id,
-    request_hash: sha256B64u(canonicalBytes(request)),
-    verdict: "deny",
-    device_id: deviceId,
-    decided_at: nowS,
-    keys: [],
-    otp: null,
-    asked_by: "agent",
-    instead: "text",
-    browser_mac: "",
-  };
+  return withMac({ ...answerTo(request, deviceId, "deny", nowS), keys: [], otp: null, asked_by: "agent", instead: "text" }, undefined);
+}
+
+/** One of the ways the page offers. Nothing is shared: Chrome presses it, and what the page shows next is a new request. */
+export function buildPick(request: FillRequest, deviceId: string, nowS: number, picked: string, pinned?: BrowserCard): FillDecision {
+  if (!request.ask?.choices?.some((c) => c.id === picked)) throw new Error("The page did not offer that.");
+  return withMac(
+    { ...answerTo(request, deviceId, "deny", nowS), keys: [], otp: null, ...(askedByAgent(request) ? { asked_by: "agent" as const } : {}), instead: "pick", picked },
+    pinned,
+  );
 }
 
 export function buildFillDecision(
@@ -176,18 +189,28 @@ export function buildFillDecision(
   neverForAgent = false,
   /** With an approval of a request to link two addresses: how far. */
   link?: LinkScope,
+  /** Typed into the boxes in `ask`. Left out, there are none or this phone works out the code. */
+  typed?: { id: string; value: string }[],
 ): FillDecision {
   const approve = verdict === "approve";
-  if (approve && request.text_offer) throw new Error("There is nothing to fill in yet.");
+  if (approve && request.text_offer && !request.ask) throw new Error("There is nothing to fill in yet.");
   const keys: ReleasedKey[] = [];
   let sealedOtp = null;
+  let answers: FillDecision["answers"];
   if (approve) {
     if (!pinned || !releaser) throw new Error("Scan the code in Chrome's agent-auth extension first.");
     if (!browserMatches(request, pinned)) throw new FillMismatch();
     const choices = linkChoices(request);
     if (choices.length > 0 && (!link || !choices.includes(link))) throw new Error("Choose what the two addresses share first.");
-    const code = otp?.trim() || (hasPhoneCode(request, deviceId) ? phoneCode(request, deviceId, releaser, nowS) : "");
-    if (request.wants_otp && !code) throw new Error("Type the code first.");
+    const inputs = request.ask?.inputs ?? [];
+    const own = ownCodeFits(request, deviceId);
+    if (request.ask && inputs.length === 0 && request.ask.choices?.length) throw new Error("Choose one of the ways first.");
+    if (inputs.length > 0 && !(own && !typed) && !inputs.every((i) => typed?.some((t) => t.id === i.id && t.value !== ""))) {
+      throw new Error("Fill in every box first.");
+    }
+    const wantsCode = request.wants_otp && (!request.ask || (own && !typed));
+    const code = wantsCode ? otp?.trim() || (own ? phoneCode(request, deviceId, releaser, nowS) : "") : "";
+    if (wantsCode && !code) throw new Error("Type the code first.");
     for (const k of request.keys.filter((k) => k.device_id === deviceId)) {
       // Opened under the site and account on screen, as for any sign-in, so
       // a request that shows one site cannot carry another site's key. When
@@ -201,26 +224,24 @@ export function buildFillDecision(
         key.fill(0);
       }
     }
-    if (request.wants_otp && code) {
-      sealedOtp = seal(pinned.enc_public_key, utf8(code), fillOtpInfo(request.id), releaser.random);
+    const sealed = (value: string) => seal(pinned.enc_public_key, utf8(value), fillOtpInfo(request.id), releaser.random);
+    if (code) sealedOtp = sealed(code);
+    if (typed && inputs.length > 0) {
+      answers = inputs.map((i) => ({ id: i.id, box: sealed(typed.find((t) => t.id === i.id)!.value) }));
     }
   }
-  const body: Omit<FillDecision, "browser_mac"> = {
-    v: 1,
-    kind: "browser_fill",
-    request_id: request.id,
-    request_hash: sha256B64u(canonicalBytes(request)),
-    verdict,
-    device_id: deviceId,
-    decided_at: nowS,
-    keys,
-    otp: sealedOtp,
-    // Only for a request the agent started, so answers to everything else
-    // are byte for byte what they were before the agent could ask.
-    ...(askedByAgent(request) ? { asked_by: "agent" as const, never_for_agent: !approve && neverForAgent } : {}),
-    ...(approve && request.login_origin !== undefined ? { login_origin: request.login_origin } : {}),
-    ...(approve && request.link === "ask" ? { link } : {}),
-  };
-  const mac = pinned ? b64uEncode(hmac(sha256, b64uDecode(pinned.pin), macInput(body))) : "";
-  return { ...body, browser_mac: mac };
+  return withMac(
+    {
+      ...answerTo(request, deviceId, verdict, nowS),
+      keys,
+      otp: sealedOtp,
+      // Only for a request the agent started, so answers to everything else
+      // are byte for byte what they were before the agent could ask.
+      ...(askedByAgent(request) ? { asked_by: "agent" as const, never_for_agent: !approve && neverForAgent } : {}),
+      ...(approve && request.login_origin !== undefined ? { login_origin: request.login_origin } : {}),
+      ...(approve && request.link === "ask" ? { link } : {}),
+      ...(answers ? { answers } : {}),
+    },
+    pinned,
+  );
 }

@@ -170,7 +170,7 @@ export function SendingLabel({ id }: { id: string }) {
   const answer = useOutbox().find((a) => a.id === id && a.state === "sending");
   return answer ? (
     <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
-      Sending to {answer.computer}. Not {{ approve: "approved", deny: "denied", text: "asked for" }[answer.verdict]} yet, keep this open.
+      Sending to {answer.computer}. Not {{ approve: "approved", deny: "denied", text: "asked for", pick: "chosen" }[answer.verdict]} yet, keep this open.
     </Text>
   ) : null;
 }
@@ -314,14 +314,20 @@ export function ScanButton({ scanner, label, disabled }: { scanner: ReturnType<t
   return (
     <>
       <ActionButton color={theme.accent} label={label} disabled={disabled} onPress={() => void scanner.start()} />
-      {scanner.refused ? (
-        <>
-          <Text style={[rs.small, { color: theme.deny }]}>
-            The camera is switched off for agent-auth, so the code cannot be scanned. Turn it on in Settings.
-          </Text>
-          <ActionButton color={theme.accent} outline label="Open Settings" onPress={() => void Linking.openSettings()} />
-        </>
-      ) : null}
+      <CameraRefused scanner={scanner} />
+    </>
+  );
+}
+
+export function CameraRefused({ scanner }: { scanner: ReturnType<typeof useScanner> }) {
+  const theme = useTheme();
+  if (!scanner.refused) return null;
+  return (
+    <>
+      <Text style={[rs.small, { color: theme.deny }]}>
+        The camera is switched off for agent-auth, so the code cannot be scanned. Turn it on in Settings.
+      </Text>
+      <ActionButton color={theme.accent} outline label="Open Settings" onPress={() => void Linking.openSettings()} />
     </>
   );
 }
@@ -343,7 +349,7 @@ export const rs = StyleSheet.create({
   card: { padding: 16, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 8 },
   otp: { fontSize: 28, letterSpacing: 6, borderWidth: 1, borderRadius: 10, padding: 12, textAlign: "center" },
   button: { paddingVertical: 15, borderRadius: 12, alignItems: "center", alignSelf: "stretch", minHeight: 50, justifyContent: "center" },
-  buttonText: { fontSize: 17, fontWeight: "600" },
+  buttonText: { fontSize: 17, fontWeight: "600", textAlign: "center" },
   smallButton: { paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, alignItems: "center", minHeight: 44, justifyContent: "center" },
   smallButtonText: { fontSize: 14, fontWeight: "600" },
   disabled: { opacity: 0.4 },

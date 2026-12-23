@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { classify } from "../approvals/classify";
 import { type Releaser, buildDecision, checkRequest, grantChoices, signDecision } from "../approvals/decide";
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { OpenError, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
+import { OpenError, type SealedBox, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { fillKeyInfo, fillOtpInfo } from "../crypto/sealed";
 import {
   FillMismatch,
@@ -14,6 +14,7 @@ import {
   browserCardUri,
   browserMatches,
   buildFillDecision,
+  buildPick,
   buildTextInstead,
   checkFill,
   continuesTexting,
@@ -23,6 +24,7 @@ import {
   parseBrowserCard,
   isBrowserCard,
 } from "../fill/fill";
+import { allTyped, answersOf, continuesPick, pageLine, pageText } from "../fill/ask";
 import { codeFrom, extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
@@ -30,6 +32,7 @@ import { canonicalBytes, canonicalString, sha256B64u } from "../protocol/canonic
 import { PhoneStream, StreamOpening, buildHandoffDecision, checkHandoff, streamKeys } from "../handoff/handoff";
 import type {
   FillRequest,
+  PageAsk,
   SignedFillRequest,
   SignedHandoffRequest,
   SignedRequest,
@@ -673,5 +676,95 @@ describe("a site that can text the code", () => {
     expect(continuesTexting(next, { ...next, id: "again" })).toBe(false);
     expect(continuesTexting(asked, asked)).toBe(false);
     expect(continuesTexting(asked, { ...next, origin: "https://other.example" })).toBe(false);
+  });
+});
+
+describe("what a page asks at a step of a sign-in", () => {
+  const base: FillRequest = { ...fill.request, methods: ["otp"], wants_otp: true, keys: [], asked_by: "agent", follows: true };
+  const ways: PageAsk = { kind: "ways", says: "Verify it is you", choices: [{ id: "a", label: "Text me", says: "Rates apply" }, { id: "b", label: "Email me", says: "" }] };
+  const question: PageAsk = {
+    kind: "question",
+    inputs: [
+      { id: "pet", label: "First pet?", keyboard: "text", secret: true, max_length: 64 },
+      { id: "zip", label: "ZIP", keyboard: "number", secret: false, max_length: 5 },
+    ],
+  };
+  const wait: PageAsk = { kind: "wait", says: "Open the app", show: "57" };
+  const check = (change: object) => {
+    const request = { ...base, ...change } as FillRequest;
+    return checkFill({ request, sig: signObject(REPLY_SK, request) }, { ...brokerKey, publicKey: publicKeyOf(REPLY_SK) }, LIVE);
+  };
+  const approve = (request: FillRequest, typed?: { id: string; value: string }[]) =>
+    buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser(), undefined, false, undefined, typed);
+  const opened = (box: SealedBox) => new TextDecoder().decode(openBox(CHROME_SK, box, fillOtpInfo(base.id)));
+
+  it("accepts every shape within its limits, also a kind it does not know", () => {
+    for (const ask of [ways, question, wait, { kind: "hologram" }, { kind: "" }]) expect(check({ ask })).toBeNull();
+    expect(check({ fields: { by: "agent", differs: true, parts: [{ what: "aura", label: "" }] } })).toBeNull();
+  });
+
+  it("drops what is too long, repeated or not of its shape", () => {
+    const choice = { id: "a", label: "x", says: "" };
+    const input = { id: "a", label: "x" };
+    const bad: unknown[] = [
+      null, "ways", {}, { kind: "x".repeat(25) }, { kind: "ways", says: "x".repeat(3001) }, { kind: "wait", show: "1".repeat(21) }, { kind: "wait", show: 57 },
+      { kind: "ways", choices: "all" }, { kind: "ways", choices: [null] }, { kind: "ways", choices: [choice, choice] },
+      { kind: "ways", choices: Array.from({ length: 9 }, (_, i) => ({ ...choice, id: `${i}` })) }, { kind: "ways", choices: [{ ...choice, id: "" }] },
+      { kind: "ways", choices: [{ ...choice, label: "x".repeat(121) }] }, { kind: "ways", choices: [{ ...choice, says: "x".repeat(1001) }] },
+      { kind: "code", inputs: [input, input] }, { kind: "code", inputs: [{ ...input, max_length: 65 }] }, { kind: "code", inputs: [{ ...input, max_length: 0 }] },
+    ];
+    for (const ask of bad) expect(check({ ask }), JSON.stringify(ask)?.slice(0, 60)).toBe("malformed");
+    for (const fields of [null, {}, { parts: [null] }, { parts: [{ what: "password" }] }]) expect(check({ fields })).toBe("malformed");
+  });
+
+  it("picks a way without sharing anything, and only one the page offered", () => {
+    const request = { ...base, ask: ways, can_text: true, text_offer: { button: "Text me", says: "" } };
+    const decision = buildPick(request, "dev_test", LIVE, "b", chrome);
+    expect(decision).toMatchObject({ verdict: "deny", instead: "pick", picked: "b", screen: 2, keys: [], otp: null, asked_by: "agent" });
+    expect(decision.browser_mac).toBe(b64uEncode(hmac(sha256, b64uDecode(chrome.pin), macInput(decision))));
+    expect(buildPick(request, "dev_test", LIVE, "b").browser_mac).toBe("");
+    expect(() => buildPick(request, "dev_test", LIVE, "c", chrome)).toThrow();
+    expect(() => buildPick(base, "dev_test", LIVE, "b", chrome)).toThrow();
+    expect(() => approve(request)).toThrow(/ways/);
+  });
+
+  it("seals each answer to Chrome alone, and needs them all", () => {
+    const request = { ...base, ask: question };
+    const typed = { pet: " Rex ", zip: " 02139 " };
+    const decision = approve(request, answersOf(question, typed));
+    expect(decision).toMatchObject({ verdict: "approve", otp: null, screen: 2 });
+    expect(decision.answers?.map((a) => [a.id, opened(a.box)])).toEqual([["pet", " Rex "], ["zip", "02139"]]);
+    expect(JSON.stringify(decision)).not.toContain("Rex");
+    expect(decision.browser_mac).toBe(b64uEncode(hmac(sha256, b64uDecode(chrome.pin), macInput(decision))));
+    expect(() => approve(request)).toThrow(/every box/);
+    expect(() => approve(request, answersOf(question, { pet: "Rex" }))).toThrow(/every box/);
+    expect([allTyped(question, typed), allTyped(question, { pet: "Rex", zip: " " })]).toEqual([true, false]);
+  });
+
+  it("goes on with a step done elsewhere without sending a code", () => {
+    const decision = approve({ ...base, ask: wait });
+    expect(decision).toMatchObject({ verdict: "approve", otp: null, keys: [], screen: 2 });
+    expect("answers" in decision || "picked" in decision).toBe(false);
+  });
+
+  it("says that this screen was shown on every answer, and only then", () => {
+    const fields = { by: "agent" as const, parts: [] };
+    for (const verdict of ["approve", "deny"] as const) {
+      expect(buildFillDecision({ ...agentFill.request, fields }, "dev_test", verdict, LIVE, chrome, releaser()).screen).toBe(2);
+      expect("screen" in buildFillDecision(agentFill.request, "dev_test", verdict, LIVE, chrome, releaser())).toBe(false);
+    }
+  });
+
+  it("strips what would disguise the page's words or push them out of sight", () => {
+    expect(pageText("Pay\u202Eevif\u200B now\r\n\n\n\n\n\t ok\u0007 ")).toBe("Payevif now\n\nok");
+    expect(pageLine("Text\n\nme")).toBe("Text me");
+  });
+
+  it("follows on with the page's next step only for the same site and account", () => {
+    const next: FillRequest = { ...base, id: "next", ask: question };
+    expect(continuesPick(base, next)).toBe(true);
+    for (const change of [{ id: base.id }, { origin: "https://other.example" }, { account: "else" }, { created_at: base.created_at - 1 }]) {
+      expect(continuesPick(base, { ...next, ...change })).toBe(false);
+    }
   });
 });
