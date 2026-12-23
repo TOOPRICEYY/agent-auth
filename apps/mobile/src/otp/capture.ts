@@ -1,3 +1,5 @@
+import { hostName, sameSite } from "../protocol/site";
+
 /**
  * Getting an SMS or email code into the approval screen with the least typing.
  *
@@ -25,10 +27,7 @@ const TIED = /(?:^|\s)@([a-z0-9.-]+\.[a-z0-9-]+)\S* #(\d{4,10})\b/i;
 export function codeOfAnother(message: string, origins: string[]): string | null {
   const domain = message.match(TIED)?.[1].toLowerCase();
   if (!domain) return null;
-  // Three parts for the likes of bank.co.uk and shop.com.au, where the last two belong to no one.
-  const site = (host: string) => host.split(".").slice(/\.(com?|org|net|gov|edu|ac|or|ne|go|gob|gouv)\.[a-z]{2}$/.test(host) ? -3 : -2).join(".");
-  const hosts = origins.map((o) => o.toLowerCase().replace(/^https?:\/\//, "").replace(/[:/].*$/, ""));
-  return hosts.some((h) => site(h) === site(domain)) ? null : domain;
+  return origins.some((o) => sameSite(hostName(o), domain)) ? null : domain;
 }
 
 /** Pull the code out of a message like "Your code is 482913". */

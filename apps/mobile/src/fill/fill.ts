@@ -73,7 +73,7 @@ export function checkFill(
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
   if (!wordsMakeSense(request)) return "malformed";
-  if (!linkMakesSense(request) || !textMakesSense(request) || !askMakesSense(request) || !ownBrowserMakesSense(request)) return "malformed";
+  if (!sendsMakesSense(request) || !linkMakesSense(request) || !textMakesSense(request) || !askMakesSense(request) || !ownBrowserMakesSense(request)) return "malformed";
   return null;
 }
 
@@ -107,6 +107,12 @@ function ownBrowserMakesSense(request: FillRequest): boolean {
     request.own_browser === true && request.ask !== undefined && request.keys.length === 0 && !request.codes?.length &&
     request.methods.length === 1 && request.methods[0] === "otp"
   );
+}
+
+/** Another address the page's form sends to: only for what the agent asked to have filled in. */
+function sendsMakesSense({ sends_to, origin, ask, asked_by }: FillRequest): boolean {
+  if (sends_to === undefined) return true;
+  return typeof sends_to === "string" && /^https?:\/\/[^\s/]{1,260}$/.test(sends_to) && sends_to !== origin && ask === undefined && asked_by === "agent";
 }
 
 /** Texting a code: only for a code alone that the agent asked for, and either still to be asked of the site or done. */
@@ -261,6 +267,7 @@ export function buildFillDecision(
       // are byte for byte what they were before the agent could ask.
       ...(askedByAgent(request) ? { asked_by: "agent" as const, never_for_agent: !approve && neverForAgent } : {}),
       ...(approve && request.login_origin !== undefined ? { login_origin: request.login_origin } : {}),
+      ...(approve && request.sends_to !== undefined ? { sends_to: request.sends_to } : {}),
       ...(approve && request.link === "ask" && !waitsElsewhere(request) ? { link } : {}),
       ...(answers ? { answers } : {}),
     },

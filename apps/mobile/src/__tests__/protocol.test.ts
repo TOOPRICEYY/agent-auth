@@ -27,6 +27,7 @@ import { allTyped, answersOf, asksPrivate, carriesOn, isMatchNumber, pageLine, p
 import { codeFrom, codeOfAnother, extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
+import { sameSite } from "../protocol/site";
 import { canonicalBytes, canonicalString, sha256B64u } from "../protocol/canonical";
 import { PhoneStream, StreamOpening, buildHandoffDecision, checkHandoff, streamKeys } from "../handoff/handoff";
 import type {
@@ -689,6 +690,33 @@ describe("a site that can text the code", () => {
     expect(carriesOn(asked, { ...next, origin: "https://other.example", login_origin: asked.origin })).toBe(true);
     expect(carriesOn(asked, asked)).toBe(false);
     expect(carriesOn(asked, { ...next, origin: "https://other.example" })).toBe(false);
+  });
+});
+
+describe("a page whose form sends to another address", () => {
+  const base: FillRequest = { ...fill.request, asked_by: "agent", sends_to: "https://auth.example.net" };
+  const check = (change: object) => {
+    const request = { ...base, ...change } as FillRequest;
+    return checkFill({ request, sig: signObject(REPLY_SK, request) }, { ...brokerKey, publicKey: publicKeyOf(REPLY_SK) }, LIVE);
+  };
+
+  it("is only taken as an address other than the page's own, on what the agent asked to fill in", () => {
+    expect(check({})).toBeNull();
+    for (const change of [{ sends_to: base.origin }, { sends_to: "auth.example.net" }, { sends_to: "https://a.example/ b" }, { sends_to: 7 }, { sends_to: null }, { asked_by: "person" }, { ask: { kind: "wait" } }]) {
+      expect(check(change)).toBe("malformed");
+    }
+  });
+
+  it("is named in an approval, and in nothing else", () => {
+    const decide = (request: FillRequest, verdict: "approve" | "deny") => buildFillDecision(request, "dev_test", verdict, LIVE, chrome, releaser());
+    expect(decide(base, "approve").sends_to).toBe("https://auth.example.net");
+    expect("sends_to" in decide(base, "deny")).toBe(false);
+    expect("sends_to" in decide({ ...fill.request, asked_by: "agent" }, "approve")).toBe(false);
+  });
+
+  it("is told apart by who owns the address", () => {
+    for (const [a, b] of [["signin.shop.com", "auth.shop.com"], ["a.bank.co.uk", "bank.co.uk"], ["localhost", "localhost"]]) expect(sameSite(a, b)).toBe(true);
+    for (const [a, b] of [["shop.com", "shop.net"], ["bank.co.uk", "other.co.uk"], ["me.github.io", "you.github.io"], ["10.0.0.1", "99.1.0.1"], ["localhost", "intranet"]]) expect(sameSite(a, b)).toBe(false);
   });
 });
 

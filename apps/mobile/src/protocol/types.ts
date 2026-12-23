@@ -274,6 +274,8 @@ export interface FillRequest {
    * Vault keys are bound to this one. Always comes with `link`.
    */
   login_origin?: string;
+  /** The page's form sends what is filled in to this other address. */
+  sends_to?: string;
   /** "ask": the two addresses are not linked yet, and approving links them. Otherwise how far they are linked. */
   link?: "ask" | LinkScope;
   /** Other linked addresses where the code from this approval may also be used. */
@@ -355,6 +357,8 @@ export interface FillDecision {
   screen?: 2;
   /** With an approval: this phone's signed word that its screen named the address the login is saved for. */
   login_origin?: string;
+  /** With an approval: the address the screen said the page sends it to. */
+  sends_to?: string;
   /** With an approval of a "ask" link: how far to link the two addresses. */
   link?: LinkScope;
 }
