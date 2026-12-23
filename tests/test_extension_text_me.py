@@ -59,17 +59,17 @@ def up_to_the_code(rig, page):
 
 
 @pytest.mark.parametrize("page, how, button, says", [
-    ("/text/ebay", "", "Text", ["(•••) •••-••12", CONSENT]),
-    ("/text/ebay-2", "", "Text", ["6xx-xxx-xx63", CONSENT]),
-    ("/text/card", "", "Text", ["6xx-xxx-xx63", CONSENT]),
-    ("/text/radios", "sms", "Send a text message to •••• 12", []),
+    ("/text/ebay", "", "Text → Verify code", ["(•••) •••-••12", CONSENT]),
+    ("/text/ebay-2", "", "Text → Verify code", ["6xx-xxx-xx63", CONSENT]),
+    ("/text/card", "", "Text → Verify code", ["6xx-xxx-xx63", CONSENT]),
+    ("/text/radios", "sms", "Send a text message to •••• 12 → Send code", []),
 ])
 def test_the_site_texts_the_code_after_the_owner_saw_its_words_for_that(rig, page, how, button, says):
     answer, second = up_to_the_code(rig, page)
     nothing_yet = lambda: rig.codes.texts == [] or pytest.fail("texted before the owner said so")  # noqa: E731
     third = rig.phone_answers_code(second, answer, before=nothing_yet, text_instead=True)
     offer = third.request.text_offer
-    assert offer.button == button and all(s in offer.says for s in says) and not any(w in offer.says for w in ("Email", "Call")), offer
+    assert offer.button == button and all(part in offer.says for s in says for part in s.split(". ")) and not any(w in offer.says for w in ("Email", "Call")), offer
     assert third.request.can_text and third.request.texted is None
     fourth = rig.phone_answers_code(third, answer, otp=TEXTED)
     assert fourth.request.texted and fourth.request.follows and fourth.request.can_text is None and fourth.request.text_offer is None
@@ -86,7 +86,7 @@ def test_a_page_that_first_asks_how_to_send_a_code_is_put_to_the_owner_with_its_
     answer = rig.agent_asks(account="no-seed", fill="login")
     second = rig.phone_answers_code(rig.phone_answers(), answer, text_instead=True)
     offer = second.request.text_offer
-    assert offer.button == "Text me at (•••) •••-••12" and "marketing messages" in offer.says and "cut short" in offer.says and "Email" not in offer.says, offer
+    assert offer.button == "Text me at (•••) •••-••12 → Continue" and "marketing messages" in offer.says and "cut short" in offer.says and "Email" not in offer.says, offer
     assert second.request.methods == ["otp"] and second.request.follows
     third = rig.phone_answers_code(second, answer, before=lambda: None, otp=TEXTED)
     assert third.request.texted

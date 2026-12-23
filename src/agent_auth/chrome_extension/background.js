@@ -660,7 +660,7 @@ async function howItWent(tabId, origin, sentPassword) {
     if (calm >= 3) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page. " + WAITS];
   }
   if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
-    if (!sentPassword) return ["not_accepted", "The page still asks for a code: this one was mistyped or too old, or the site wants a second one. If there was a password before it, that was accepted, so do not send the login again. Look at the page. If it wants a new code sent, tell the user; then ask again with fill=phone_code (or fill=code for an authenticator code), at most twice.", origin];
+    if (!sentPassword) return ["not_accepted", "The page still asks for a code: this one was mistyped or too old, or the site wants a second one. If there was a password before it, that was accepted, so do not send the login again. Look at the page. If it wants a new code sent, tell the user; then ask again with fill=phone_code (or fill=code for an authenticator code), at most twice.", last.some((d) => d.code && d.sure) ? origin : null];
     return ["not_accepted", "The page still asks for it, so the site most likely turned it down, or wants something else first (a captcha, a box to tick). Do not send it again: repeated wrong logins lock accounts. Look at the page and tell the user."];
   }
   return ["filled", "The page had not finished loading when this was written: look at it."];
