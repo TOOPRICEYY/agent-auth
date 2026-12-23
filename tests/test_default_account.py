@@ -14,7 +14,9 @@ from agent_auth import state
 from agent_auth.approvals.accounts import DefaultAccounts, UnknownAccount
 from agent_auth.approvals.models import SignedRequest, SignedSessionRequest
 from agent_auth.audit.log import AuditLog
+from agent_auth.auth.totp import totp
 from agent_auth.vault.base import Account
+from fakesite import SEED
 from test_admin_api import App
 from test_admin_mac_ops import LOGIN, MacApp, ok, refused  # noqa: F401
 from test_admin_mac_ops import rig as admin  # noqa: F401
@@ -199,9 +201,13 @@ def test_the_owner_picks_another_account_for_a_fill_on_the_phone(fresh):
     assert seen.request.account == "spare"
     assert admin_call(rig, "requests.accounts", {"request_id": code["id"]})["data"]["others"] == []
     rig.phone_answers(otp="123456")
+    # The site turns that code down, so the owner is asked once more: for the same account, still not to be changed.
+    more = until(lambda: [e for e in on_phone(rig) if e["request"]["id"] != code["id"]], 40, "the request for another code")[0]["request"]
+    assert more["account"] == "spare" and admin_call(rig, "requests.accounts", {"request_id": more["id"]})["data"]["others"] == []
+    rig.phone_answers(otp=totp(SEED))
     until(lambda: answer, 40, "the agent's answer")
     assert "The user chose the account “spare”" in answer["detail"], answer
-    assert len(json.loads((rig.home / "prompts.json").read_text())["sent"]) == 2  # the one taken back is not counted
+    assert len(json.loads((rig.home / "prompts.json").read_text())["sent"]) == 3  # the one taken back is not counted
 
 
 @pytest.mark.browser

@@ -240,12 +240,32 @@ _ABOUT = "<h1>Two-step verification</h1><p>We will send a verification code.</p>
     '<p>Visa •••• 4242</p><label>Security code<input name="sc" maxlength="4"></label><button>Place order</button>',
     f"<h1>Enter your card PIN</h1><form>{_ROW}<button>Continue</button></form>",
     f"<h1>Date of birth</h1><form>{_ROW}<button>Continue</button></form>",
-], ids=["message", "phone", "ssn", "question", "card", "card-pin", "birthday"])
+    _ABOUT + '<form><div>Phone number</div><input type="tel" name="value"><button>Continue</button></form>',
+    "<h1>Two-step verification</h1><p>Enter your phone number. We will text you a verification code.</p><form><input type=tel><button>Send</button></form>",
+    f"<h1>Set a 6-digit PIN</h1><form>{_ROW}<button>Continue</button></form>",
+    f"<h1>Enter your membership number</h1><form>{_ROW}<button>Next</button></form>",
+    "<h1>Welcome back</h1><p>Tip: add an authenticator app.</p><form><div>Write to the group</div><input name=body><button>Post</button></form>",
+], ids=["message", "phone", "ssn", "question", "card", "card-pin", "birthday", "phone-by-its-side", "phone-first", "new-pin", "member", "public-post"])
 def test_a_code_is_never_put_where_something_else_is_asked_for(browser, html):
     page = _page(browser, html)
     assert _run(page, "look")["code"] is False
     assert _run(page, "fill", {"code": "482913"}, {"submit": True})["filled"] == []
     assert page.evaluate("[...document.querySelectorAll('input')].every((e) => !e.value)")
+
+
+@pytest.mark.parametrize("html", [
+    "<h1>Verify</h1><form><label>Enter the 6-digit code from the text message<input name=answer></label><button>Verify</button></form>",
+    "<h1>Bestätigung</h1><form><label>Sicherheitscode<input name=securityCode></label><button>Weiter</button></form>",
+    "<h1>確認</h1><form><label>認証コード<input name=x></label><button>次へ</button></form>",
+    "<h1>Enter the 6-digit code we sent you</h1><form><input maxlength=6><button>Verify</button><p>Didn't get it? Resend</p></form>",
+    "<h1>Verify</h1><p>We sent it to your phone.</p><form><label>Code sent to (415) 555-1212<input name=v></label><button>Verify</button></form>",
+    f"<h1>Check your phone</h1><p>We sent a code to the number whose last 4 digits are 1212.</p><form>{_ROW}<button>Continue</button></form>",
+    f"<h1>Enter the code</h1><p>We will never ask for your date of birth or SSN.</p><form>{_ROW}<button>Continue</button></form>",
+], ids=["from-the-text-message", "german", "japanese", "only-a-heading", "sent-to-a-number", "row-last-4-digits", "row-with-a-warning"])
+def test_a_code_box_is_recognised_by_what_it_or_the_words_before_it_ask_for(browser, html):
+    page = _page(browser, html)
+    assert _run(page, "look")["code"] is True
+    assert _run(page, "fill", {"code": "482913"}, {"submit": True})["filled"] == ["code"]
 
 
 _CHOOSE = "<h1>How would you like to receive the code?</h1>"
@@ -257,8 +277,18 @@ _RADIO = '<label><input type="radio" name="m"> Text me at •••-12</label>'
     (f"{_CHOOSE}<button>Text me at •••-12</button><p>{'We may contact you about your account. ' * 20}Each text costs $11.</p>", "Text me at •••-12", "costs $11"),
     (f"{_CHOOSE}<form>{_RADIO}<button>Send code and join text alerts</button></form>", "Text me at •••-12 → Send code and join text alerts", ""),
     (f"{_CHOOSE}<form>{_RADIO}<label><input type=checkbox checked> Trust this device</label><button>Continue</button></form>", "Text me at •••-12 → Continue", "Trust this device"),
-], ids=["terms-in-footer", "price-at-the-end", "button-that-signs-up", "ticked-box"])
+    (f"{_CHOOSE}<form><fieldset>{_RADIO}</fieldset><p id=t>You agree to pay 5 a month.</p><button aria-describedby=t>Continue</button></form>", "Text me at •••-12 → Continue", "You agree to pay"),
+    (f"{_CHOOSE}<button>Text me at •••-12</button><p>Hiermit abonnieren Sie unsere Angebote.</p>", "Text me at •••-12", "abonnieren"),
+    (f"<style>.t::after{{content:' and pay $4.99'}}</style>{_CHOOSE}<button class=t>Text me at •••-12</button>", "Text me at •••-12", "pay $4.99"),
+], ids=["terms-in-footer", "price-at-the-end", "button-that-signs-up", "ticked-box", "terms-of-the-button", "terms-in-german", "drawn-by-the-style-sheet"])
 def test_what_is_put_to_the_owner_names_every_press_and_the_terms(browser, html, button, says):
     page = _page(browser, html)
     offer = _run(page, "text", {"opening": True, "agreed": None, "sent": False, "pressed": [], "idle": 0})["offer"]
     assert offer["button"] == button and says in offer["says"], offer
+
+
+@pytest.mark.parametrize("name, pressed", [("Try another way", True), ("Use a different verification method", True), ("Other instant verification options", True), ("Donate another way", False), ("Renew membership and see other options", False), ("Disable two-step and use another method", False)])
+def test_only_a_button_that_just_shows_other_ways_is_pressed_unasked(browser, name, pressed):
+    page = _page(browser, f"<h1>Enter the code from your app</h1><input name=code autocomplete=one-time-code><button>{name}</button>")
+    did = _run(page, "text", {"opening": True, "agreed": None, "sent": False, "pressed": [], "idle": 0})["did"]
+    assert did == (name if pressed else None)

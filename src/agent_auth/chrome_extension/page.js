@@ -54,6 +54,12 @@ export function onPage(origin, step, what = {}, how = {}) {
     }
     return out;
   };
+  /** Worked out once per element, for what is read while the page is looked over. */
+  const once = (work) => {
+    const known = new Map();
+    return (el) => (known.has(el) ? known : known.set(el, work(el))).get(el);
+  };
+  const allBelow = once((root) => [...(root instanceof HTMLElement && inside(root) ? below(inside(root)) : []), ...below(root)]);
   const up = (node) => node.parentElement ?? node.getRootNode()?.host ?? null;
   const shown = (el) => {
     const box = el.getBoundingClientRect();
@@ -98,7 +104,10 @@ export function onPage(origin, step, what = {}, how = {}) {
    * its form; or, with no form, the smallest part around it with a button
    * that reads like one. { root, form, button } with button possibly null.
    */
-  const around = (field) => {
+  const buttonsIn = once((root) => allBelow(root).filter(isButton));
+  const onwardIn = once((root) => best(buttonsIn(root), 3));
+  const linkIn = once((root) => allBelow(root).find(isLink) ?? null);
+  const around = once((field) => {
     const form = field.form;
     if (form) {
       const own = [...below(form), ...form.elements].filter(isButton);
@@ -107,16 +116,14 @@ export function onPage(origin, step, what = {}, how = {}) {
       if (button || own.some((b) => b.type === "submit")) return { root: form, form, button, others: own };
     }
     // Outside a form a button has to say what it does: an unlabelled one is as likely the eye that shows the password.
-    for (const pick of [(els) => best(els.filter(isButton), 3), (els) => els.find(isLink) ?? null]) {
+    for (const pick of [onwardIn, linkIn]) {
       for (let root = up(form ?? field); root && root !== document.documentElement; root = up(root)) {
-        const shadow = inside(root);
-        const all = [...(shadow ? below(shadow) : []), ...below(root)];
-        const button = pick(all);
-        if (button) return { root: form ?? root, form, button, others: all.filter(isButton) };
+        const button = pick(root);
+        if (button) return { root: form ?? root, form, button, others: buttonsIn(root) };
       }
     }
     return { root: form ?? document.body, form, button: null, others: [] };
-  };
+  });
   const within = (root) => {
     const shadow = root instanceof HTMLElement ? inside(root) : null;
     const set = new Set([...(shadow ? below(shadow) : []), ...below(root), ...(root.elements ?? [])]);
@@ -146,36 +153,61 @@ export function onPage(origin, step, what = {}, how = {}) {
   const CODE = /otp|one.?time|totp|2fa|mfa|verif|passcode|\botc\b|(security|auth\w*|login|sign.?in|access|\d.?digit|six.?digit) ?.?code/;
   /** What a person reads as the box's name, not what its author called it. */
   const naming = (el) => [el.placeholder, el.getAttribute("aria-label"), named(el), el.title, ...[...(el.labels ?? [])].map((l) => l.textContent)].join(" ").replace(/\s+/g, " ").trim();
-  /** The text around a box, from the closest part of the page that has any. */
-  const near = (el) => {
-    for (let root = up(el); root; root = up(root)) {
-      const text = (root.innerText ?? "").replace(/\s+/g, " ").trim();
-      if (text.replace(/[\W_\d]/g, "").length > 2) return text.length <= 600 ? text : "";
+  const textOf = once((e) => (e.innerText ?? "").replace(/\s+/g, " ").trim().slice(-600));
+  /** What stands before a box, the closest first, up to and with the heading it is under. */
+  const before = once((el) => {
+    const out = [];
+    let length = 0;
+    let steps = 0;
+    for (let at = el; at && at !== document.body && length < 1200; at = up(at)) {
+      for (let e = at.previousElementSibling; e && length < 1200 && (steps += 1) < 200; e = e.previousElementSibling) {
+        if (e.matches("script, style, noscript, template, nav, button, a, select") || !shown(e)) continue;
+        const text = textOf(e);
+        if (text.replace(/[^\p{L}]/gu, "").length > 1) out.push(text), (length += text.length);
+        if (/^(H[1-6]|LEGEND)$/.test(e.tagName) || e.querySelector("h1, h2, h3, h4, h5, h6, legend")) return out;
+      }
     }
-    return "";
+    return out;
+  });
+  /** What a box is called: by its own label, else by a few words right before it, unless those only tell where a code went. */
+  const called = once((el) => {
+    const own = naming(el);
+    if (/\p{L}{2}/u.test(own)) return own;
+    const [close = ""] = before(el);
+    return close.length <= 60 && !/\b(sent|texted|never|check|open)\b|[.!]$/i.test(close) ? close : "";
+  });
+  // "Code" in the languages whose word for it looks alike, and in a few that have their own. Also within a longer word: "Sicherheitscode".
+  const A_CODE = /c[oó]d(e|igo|ice)|\bkod\b|passcode|\botp\b|one.?time.?pass|コード|番号を入力|验证码|驗證碼|代码|인증|код/i;
+  const CODE_WORDS = new RegExp(`${A_CODE.source}|digits?\\b|token|\\bpin\\b|\\btan\\b|verif|2fa|authenticat`, "i");
+  // What is not a code that signs in, though it takes digits or a word: a card's own code, a number to be called on,
+  // an answer, a birthday, a postcode, a message.
+  const NOT_A_CODE = /cc-|\bcv[vc]2?\b|\bcsc\b|\bcid\b|\bcard\b|\b(phone|mobile|cell|telephone)\b|(^|\W)your number|\(\d{3}\) ?\d{3}|\bdial|question|maiden|\bpet\b|school|street|birth|\bdob\b|\bssn\b|social security|post.?code|\bzip\b|\b(sort|area|country|referral|promo|coupon|gift|claim|discount|voucher|class|activation) code|have a code|amount|search|looking for|\btopic\b|message|comment|\breply\b|\bchat\b|account number|last (four|4) digits|\b(set|new|create|choose|change|card|atm|debit) .{0,12}(pin|passcode)\b/i;
+  /** What is asked for comes first: "the code from the text message" is a code, "phone number for the code" is not. */
+  const asked = (text) => {
+    const at = A_CODE.exec(text);
+    return at ? text.slice(0, at.index + at[0].length) : text;
   };
-  /** The words that go with a box: of its form or the closest part around it that has a heading, if that is no more than a few lines. */
-  const vicinity = (el) => {
-    let root = up(el);
-    while (root && root !== document.body && !below(root).some((e) => /^H[1-6]$/.test(e.tagName) || e.localName === "p")) root = up(root);
-    const text = root?.innerText ?? "";
-    return text.length <= 1200 ? text : "";
-  };
-  const CODE_WORDS = /\bcodes?\b|digits?\b|passcode|\botp\b|token|\bpin\b|verif|one.?time|2fa|authenticat/i;
-  // Boxes that take digits or a word and are not for a code that signs in: a card's own code, a number to be called
-  // on, an answer, a birthday, a postcode, a message.
-  const NOT_A_CODE = /cc-|\bcv[vc]2?\b|\bcsc\b|\bcid\b|\bcard\b|\b(phone|mobile|cell|telephone)\b(?!.{0,20}\b(code|verif\w*|pin|otp)\b)|(^|\W)your number|\(\d{3}\) ?\d{3}|\bdial|question|maiden|\bpet\b|school|street|birth|\bdob\b|\bssn\b|social security|post.?code|\bzip\b|\b(sort|area|country|referral|promo|coupon|gift|claim|discount|voucher) code|have a code|amount|search|looking for|\btopic\b|message|comment|\breply\b|\bchat\b|\b(new|create|choose|card) .{0,12}pin\b/i;
-  const CARD_NEARBY = /\bcvv|\bcvc|back of (your|the)|card (number|ending)|\b(visa|mastercard|amex|american express)\b/i;
-  /** The same for the words around a row of one-digit boxes, which often do name a phone or a message. */
-  const NOT_A_CODE_ROW = /\bcv[vc]2?\b|birth|\bdob\b|\bssn\b|social security|post.?code|\bzip\b|amount|\b(card|new|create|choose|debit|atm)\b.{0,12}\bpin\b|\b(last|first) (four|4|six|6) digits/i;
-  const pays = (el) => /\b(pay|buy|purchase|place (your )?order)\b/i.test(says(around(el).button ?? document.createElement("i")));
+  const isNot = (text) => NOT_A_CODE.test(/\b(phone|mobile|text|message|sms) (verification |security |login )?(code|pin)\b/i.test(text) ? "" : asked(text));
+  const cardOnPage = inputs.some((o) => /cc-number|card.?number/.test(hint(o)));
+  const goesOnTo = once((el) => says(around(el).button ?? document.createElement("i")));
   /** Never for a sign-in code, whatever else speaks for it. Only the page saying "one-time-code" outweighs it. */
-  const notCode = (el) =>
-    !oneTime(el) &&
-    (NOT_A_CODE.test(`${naming(el)} ${[el.name, el.id].join(" ").replace(/[-_]/g, " ")}`) || /^(tel|cc-|postal|bday)/.test(el.autocomplete) || (el.maxLength > 1 && el.maxLength < 4) ||
-      CARD_NEARBY.test(near(el)) || (/security code/i.test(naming(el)) && /\b(visa|mastercard|amex)\b|card ending/i.test(vicinity(el))) || inputs.some((o) => o !== el && /cc-number|card.?number/.test(hint(o))) || pays(el));
-  const codeLike = (el) =>
-    !notCode(el) && (oneTime(el) || ((!naming(el) || CODE_WORDS.test(naming(el))) && !/user|e-?mail|account/.test(hint(el)) && (CODE.test(hint(el)) || /^(enter )?(the |your )?code$/i.test(naming(el)))));
+  const notCode = once((el) => {
+    if (oneTime(el)) return false;
+    const name = called(el);
+    const sure = A_CODE.test(naming(el)) && !/^(enter |your |the )*security code$/i.test(naming(el).replace(/[^a-z ]/gi, "").trim());
+    if (isNot(name) || isNot(naming(el)) || (el.maxLength > 1 && el.maxLength < 4) || /^(cc-|postal|bday)/.test(el.autocomplete)) return true;
+    // What its author called it, and what stands around it, only where its own label does not settle it.
+    if (!sure && (isNot([el.name, el.id].join(" ").replace(/[-_]/g, " ")) || /^tel/.test(el.autocomplete))) return true;
+    if (!sure && (cardOnPage || before(el).some((t) => /\bcvv|\bcvc|back of (your|the)|\b(visa|mastercard|amex|american express|discover)\b|\b(card|payment|checkout)\b/i.test(t)))) return true;
+    if (/\b(set|create|choose|change) (up )?(a |your |an )?(new )?(\S+ )?(pin|passcode)\b/i.test(before(el).at(-1) ?? "")) return true;
+    return /^(post|reply|comment|publish|apply|redeem|join|pay|buy|purchase|place (your )?order|donate|search)\b/i.test(goesOnTo(el));
+  });
+  const codeLike = once((el) => {
+    if (notCode(el)) return false;
+    const own = naming(el);
+    if (oneTime(el) || A_CODE.test(own) || (/\btan\b/i.test(own) && own.length < 20)) return true;
+    return CODE.test(`${el.name} ${el.id}`.toLowerCase()) || (CODE_WORDS.test(own) && !/user|e-?mail|account/.test(hint(el)) && CODE.test(hint(el)));
+  });
 
   const ID = /user|email|login|account|ident/;
   const name = (() => {
@@ -233,14 +265,14 @@ export function onPage(origin, step, what = {}, how = {}) {
       let n = 1;
       while (next(boxes[i + n - 1], boxes[i + n])) n += 1;
       const row = boxes.slice(i, i + n);
-      if (n >= 4 && n <= 10 && (length === undefined || n === length) && !row.some((el) => notCode(el)) && !NOT_A_CODE_ROW.test(vicinity(row[0]))) return row;
+      if (n >= 4 && n <= 10 && (length === undefined || n === length) && asksForCode(row)) return row;
       i += n - 1; // the whole row or none of it
     }
     return null;
   };
   /** Where a one-time code goes: one field, or a row of one-digit boxes. */
   const codeAt = (length) => {
-    const namely = (el) => (el.maxLength === 1 && !oneTime(el)) || (ID.test(hint(el)) && !codeLike(el)) || OTHER.test(hint(el)) || notCode(el) || (naming(el) !== "" && !CODE_WORDS.test(naming(el)) && !/^[\W\d_x]+$/i.test(naming(el)));
+    const namely = (el) => (el.maxLength === 1 && !oneTime(el)) || (!codeLike(el) && (ID.test(hint(el)) || OTHER.test(hint(el)) || (/\p{L}{2}/u.test(naming(el)) && !CODE_WORDS.test(naming(el))))) || notCode(el);
     const row = digitBoxes(length);
     if (row) return row;
     // A field that says it wants a one-time code. Failing that, and only on a
@@ -260,24 +292,37 @@ export function onPage(origin, step, what = {}, how = {}) {
     const field = marked ?? (guessed && how.submit && !asksForCode([guessed]) ? undefined : guessed);
     return field ? [field] : null;
   };
-  /** Does this really ask for a code, by its own label or else by what the page says around it? */
-  const asksForCode = (at) =>
-    (at.length > 1 && at.slice(1).every((el) => el.maxLength === 1)) ||
-    codeLike(at[0]) ||
-    /authenticator|verification code|security code|two.?(factor|step)|2.?step|2fa|one.?time (code|pass)|\d.?digit code|enter (the|your) code|\bcode (we|that|sent)\b/i.test(vicinity(at[0]));
+  /** Does this really ask for a code, by its own label or else by what stands right before it? */
+  const asksForCode = (at) => {
+    const [first] = at;
+    if (at.length === 1 && codeLike(first)) return true;
+    const [close = "", ...further] = [...(at.length > 1 ? [called(first)] : []), ...before(first)];
+    if (at.some(notCode) || (close.length <= 60 && !/\b(never|don.t)\b/i.test(close) && isNot(close))) return false;
+    // "Enter your phone number. We will text you a code": what is wanted now, and a code that is still to be sent is not it.
+    const sentences = (text) => text.split(/(?<=[.!?:])\s+/);
+    const wanted = sentences(close).find((t) => /\b(enter|type|provide|add)\b/i.test(t));
+    if (wanted && isNot(wanted)) return false;
+    const words = [naming(first), close, ...further].map((t) => sentences(t).filter((u) => !/(\bwill|\u2019ll|'ll|\bcan) (send|text|call)\b/i.test(u)).join(" "));
+    if (at.length === 1 && /^[\d\s•x_-]{4,9}$/i.test(naming(first)) && words.some((t) => CODE_WORDS.test(t) || /two.?(factor|step)/i.test(t))) return true;
+    if (words.some((t) => A_CODE.test(t) && !(isNot(t) && t.length <= 60))) return true;
+    // Boxes for one digit each are rarely for anything else, so there less is enough. The words may also follow.
+    if (at.length > 1 && !words.join("").trim()) return !isNot((first.form ?? up(first))?.innerText ?? "");
+    return at.length > 1 && (at.some((el) => CODE.test(hint(el))) || words.some((t) => CODE_WORDS.test(t)) || !/\b(your|enter)\b/i.test(words.at(-1)) && A_CODE.test((up(up(first) ?? first) ?? first).innerText ?? ""));
+  };
 
   // -- having the site text a code
 
   const MASK = String.raw`(?:[*•·●∗⁕◦#_xX…-]{2,}|\.{3}|…)[^\da-z]{0,4}\d{2,4}\b|\b(?:ending|ends)\s(?:in|with)\s\W*\d{2,4}\b`;
   const MASKED = new RegExp(MASK, "i");
   const TEXT = new RegExp(String.raw`^(text|sms)( message)?$|\b(text|sms)\b.*(\b(me|messages?|codes?|send|get|phone|mobile|number|verif\w+)\b|${MASK})|\b(send|get|receive|use|using|via|by)\b.*\b(text|sms)\b`, "i");
-  const WAYS = /\b(other|another|different|more|alternat\w+)\b.*\b(ways?|options?|methods?)\b/i;
+  // The whole of it, so that "Donate another way" is not one.
+  const WAYS = /^\W*(or,? )?((try|use|choose|select|see|show|view|pick|get|verify|confirm|sign in|log in|i want to|need|have)( (it|me|in|a|an|the|with|using|via|by|to|use|try|code|codes|all|your|my|identity))* )?(other|another|different|more|alternat\w+)( (instant|quick|easy|secure|verification|authentication|sign.?in|log.?in|security|two.?step|2fa|available))* (ways?|options?|methods?)( to (get|receive) (a|the|your|my) code| to (sign|log) in| to verify( (it.?s|your|my)? ?(you|identity|me))?| for (signing|logging) in)?\W*$/i;
   const SEND = /^(send|continue|next|get|request|agree|text)\b/i;
   const CONFIRM = /^(submit|verify|confirm|ok|go|proceed)\b/i;
   const NEVER = /\bsize\b|resend|again|didn.?t|not receive|\b(terms|policy|privacy|learn|help|cancel|back|whatsapp|telegram|messenger|unsubscribe|opt.?out|stop|remove|delete|add|change|edit|update|trust)\b|e-?mail|\bcall\b|voice/i;
   // A button that may belong to something else on the page.
   const NOT_FOR_THIS = /\b(pay|buy|order|purchase|subscribe|premium|upgrade|delete|slide|feedback|app|shopping|quote|google|apple|facebook|microsoft|payment|transfer|bet|skip|protection|sign.?up|shipping|delivery)\b|[$€£]/i;
-  const CONSENT = /\b(consent|agree|accept|rates|marketing|promotion\w*|offers|subscri\w*|enrol\w*|charge\w*|fees?|per month|a month|costs?|billed|billing|prices?|priced|euros?|dollars?|usd|eur|trust|remember|deducted|balance|premium)\b|\bby (requesting|continuing|clicking|selecting|tapping|choosing)\b|[$€£]\s?\d|\d\s?[$€£]/i;
+  const CONSENT = /\b(consent|agree|accept|rates|marketing|promotion\w*|offers|subscri\w*|enrol\w*|charge\w*|fees?|per month|a month|costs?|billed|billing|prices?|priced|euros?|dollars?|usd|eur|trust|remember|deducted|balance|premium|authori[sz]e|permission|debit|recurring|renews?|trial|signs? (you|me) up)\b|\bby (requesting|continuing|clicking|selecting|tapping|choosing)\b|\p{Sc}|\d[.,]\d\d\b/iu;
   const ABOUT = /verif|\bcodes?\b|passcode|identity|it.?s (really )?you|two.?(step|factor)|2.?step|\b2fa\b|authenticat|security check|one.?time/i;
   const OTHER_BUSINESS = /coupon|promo|discount|voucher|gift|receipt|invoice|\border\b|checkout|shipping|delivery|newsletter|invit|% off|survey|ticket|set.?up|settings|preferences|manage|pricing|\bfaq\b|text size/i;
   const OTHER_WAY = /e-?mail|@|\bcall\b|voice|authenticator app/i;
@@ -316,20 +361,24 @@ export function onPage(origin, step, what = {}, how = {}) {
   /** The text that stands directly in a block, with the inline parts in it but not the blocks inside it. */
   const inline = (el) => /^(inline|contents)/.test(getComputedStyle(el).display);
   const seen = (el) => shown(el) || getComputedStyle(el).display === "contents";
+  /** Words a style sheet writes before or after it: on the page they read like any other. */
+  const written = (el, at) => { const text = /^"(.+)"$/.exec(getComputedStyle(el, at).content)?.[1] ?? ""; return /[\p{L}\d]/u.test(text) ? ` ${text} ` : ""; };
   const own = (el) => {
     const parts = [];
     const walk = (node) => {
-      for (const n of node.childNodes) {
+      if (node instanceof HTMLElement) parts.push(written(node, "::before"));
+      // Words put into a component from outside stand where its slot is.
+      for (const n of node instanceof HTMLSlotElement && node.assignedNodes().length ? node.assignedNodes({ flatten: true }) : node.childNodes) {
         if (n.nodeType === 3) parts.push(n.data);
         else if (n instanceof HTMLImageElement && shown(n)) parts.push(` ${n.alt} `);
         else if (n instanceof HTMLElement && !n.matches("script, style, select, textarea, button, [role=button]") && !(n instanceof HTMLLabelElement && n.control && isRadio(n.control)) && inline(n) && seen(n)) walk(inside(n) ?? n);
         else parts.push(" ");
       }
+      if (node instanceof HTMLElement) parts.push(written(node, "::after"));
     };
     walk(el instanceof HTMLElement ? (inside(el) ?? el) : el);
-    // Words a style sheet writes before or after it: on the page they read like any other.
-    const written = (at) => /^"(.*[a-z].*)"$/i.exec(getComputedStyle(el, at).content)?.[1] ?? "";
-    return tidy(`${written("::before")} ${parts.join("")} ${written("::after")}`);
+    if (el instanceof HTMLElement && inside(el)) parts.unshift(written(el, "::before")), parts.push(written(el, "::after"));
+    return tidy(parts.join(""));
   };
   const blocks = (root) => [root, ...(root instanceof HTMLElement && inside(root) ? below(inside(root)) : []), ...below(root)]
     .filter((e) => e instanceof HTMLElement && !e.matches("script, style, select, textarea, noscript") && !inline(e) && shown(e))
@@ -352,7 +401,8 @@ export function onPage(origin, step, what = {}, how = {}) {
   /** The ways on this page to have a text sent: round buttons, else buttons that say so, else one that sends a code beside words that say it goes out as a text. */
   const opens = (el) => el.matches("summary, [role=tab], [aria-expanded=false]");
   const textOptions = (all) => {
-    const choices = all.filter(({ el }) => !opens(el));
+    const plain = all.filter(({ el }) => !opens(el));
+    const choices = plain.some(({ text }) => TEXT.test(text)) ? plain : all;
     const says = choices.filter(({ text }) => TEXT.test(text));
     const radios = says.filter(({ el }) => isRadio(el));
     if (radios.length) return radios;
@@ -377,28 +427,37 @@ export function onPage(origin, step, what = {}, how = {}) {
     return Boolean(near) && !near.off && !everything.some((el) => isButton(el) && /^save\b/i.test(says(el)));
   };
   /** What the owner is shown before `el` is pressed: its name and what the page says around it, the parts that matter first. */
-  const offerOf = (el, text, go = "") => {
+  const offerOf = (el, text, button = null) => {
     const root = topic(el)?.root ?? document.body;
-    const mine = [el, ...(el.labels ?? [])];
+    const full = (e) => { const all = e instanceof HTMLInputElement ? says(e) : own(e); return all.length > says(e).length ? all : says(e); };
+    const go = button ? tidy(full(button)) : "";
+    const drawn = isRadio(el) ? "" : tidy(full(el));
+    const mine = [el, ...(el.labels ?? []), ...(button ? [button] : [])];
     const others = everything.filter((e) => e.matches(PRESSABLE) && !holds(e, el) && !mine.some((m) => holds(m, e)));
     const refs = (e) => `${e.getAttribute("aria-labelledby") ?? ""} ${e.getAttribute("aria-describedby") ?? ""}`.split(/\s+/).filter(Boolean);
     const named = new Set(others.flatMap(refs));
-    for (const id of refs(el)) named.delete(id);
-    const theirs = (e) => others.some((o) => holds(o, e) || [...(o.labels ?? [])].some((l) => holds(l, e))) || named.has(e.id);
+    for (const id of mine.flatMap(refs)) named.delete(id);
+    const taken = new Set(others.flatMap((o) => [o, ...(o.labels ?? [])]));
+    const theirs = (e) => {
+      for (let at = e; at; at = up(at)) if (taken.has(at)) return true;
+      return named.has(e.id);
+    };
     const rest = (e, t) => !mine.some((m) => holds(m, e)) && !e.closest("nav");
-    const kept = (e, t) => (CONSENT.test(t) ? !e.closest("button, a") : !theirs(e) && (!OTHER_WAY.test(t) || (/\b(text|sms)\b/i.test(t) && MASKED.test(t))));
-    // Terms count wherever on the page they stand; the rest from the part this belongs to.
+    // A page with little on it is shown whole. On a longer one terms count wherever they stand, the rest from the part this belongs to.
+    const short = (document.body?.innerText ?? "").length <= 1500;
+    const ticked = (e) => [...(e.control ? [e.control] : e.querySelectorAll("input[type=checkbox], [role=checkbox]"))].some(picked);
+    const kept = (e, t) => (CONSENT.test(t) || ticked(e) ? !e.closest("button") : !theirs(e) && (!OTHER_WAY.test(t) || (/\b(text|sms)\b/i.test(t) && MASKED.test(t))));
     const inRoot = blocks(root).filter(({ el: e, text: t }) => rest(e, t) && kept(e, t));
-    const outside = root === document.body ? [] : blocks(document.body).filter(({ el: e, text: t }) => !holds(root, e) && rest(e, t) && !theirs(e) && (CONSENT.test(t) || (MASKED.test(t) && /\b(phone|text|sms|mobile|number)\b/i.test(t))));
+    const outside = root === document.body ? [] : blocks(document.body).filter(({ el: e, text: t }) => !holds(root, e) && rest(e, t) && kept(e, t) && (short || CONSENT.test(t) || ticked(e) || (MASKED.test(t) && /\b(phone|text|sms|mobile|number)\b/i.test(t))));
     const around = [...inRoot, ...outside].map(({ text: t }) => t);
-    const rank = (t) => (MASKED.test(t) ? 0 : /[$€£]|\bcosts?\b|month/i.test(t) ? 1 : CONSENT.test(t) ? 2 : 3);
+    const rank = (t) => (MASKED.test(t) ? 0 : /\p{Sc}|\d[.,]\d\d\b|\bcosts?\b|month/iu.test(t) ? 1 : CONSENT.test(t) ? 2 : 3);
     const name = go ? `${text} → ${go}` : text;
-    const said = [...(name.length > 80 ? [name] : []), tidy(label(el)), described(el), tidy(el.title), ...[0, 1, 2, 3].flatMap((r) => around.filter((t) => rank(t) === r))].filter((t) => t && t !== text);
+    const said = [...(name.length > 80 ? [name] : []), tidy(label(el)), drawn, described(el), tidy(el.title), ...(button ? [described(button), tidy(button.title)] : []), ...[0, 1, 2, 3].flatMap((r) => around.filter((t) => rank(t) === r))].filter((t) => t && t !== text);
     const once = said.filter((t, i) => !said.some((o, k) => o.includes(t) && (o.length > t.length || k < i)));
     const whole = once.join(" · ") || "(nothing beside it)";
-    let full = 7;
-    for (const c of whole) full = (full * 31 + c.codePointAt(0)) % 4294967291;
-    return { button: name.length > 80 ? `${name.slice(0, 79)}…` : name, says: whole.length > 500 ? `${whole.slice(0, 480)}… (cut short)` : whole, full };
+    let sum = 7;
+    for (const c of whole) sum = (sum * 31 + c.codePointAt(0)) % 4294967291;
+    return { button: name.length > 80 ? `${name.slice(0, 79)}…` : name, says: whole.length > 500 ? `${whole.slice(0, 480)}… (cut short)` : whole, full: sum };
   };
 
   if (step === "text") {
@@ -430,7 +489,7 @@ export function onPage(origin, step, what = {}, how = {}) {
     };
     const same = (offer) => Boolean(what.agreed) && offer.says === what.agreed.says && offer.full === what.agreed.full;
     const agreed = (offer) => same(offer) && offer.button === what.agreed.button;
-    const options = textOptions(choices);
+    const options = textOptions(choices.filter(({ el, text }) => !(opens(el) && pressed.has(text))));
     // In every frame of the site: those that are about something else are left alone.
     if (!what.opening && !what.sent && !what.pressed.length && !offersText()) return state;
 
@@ -447,22 +506,28 @@ export function onPage(origin, step, what = {}, how = {}) {
     if (!options.length) {
       // Choosing it was enough on some pages: they are at the code already.
       if (what.agreed && state.code && what.pressed.some((p) => p.startsWith("choose "))) return { ...state, did: "chosen", sends: true };
+      // They said yes to one that only unfolded something, a tab say: what sends it is an offer of its own.
+      const then = what.agreed && what.pressed.length ? choices.find(({ el, text }) => isButton(el) && !opens(el) && SEND.test(text) && !NOT_FOR_THIS.test(text) && !pressed.has(text)) : null;
+      if (then) {
+        const offer = offerOf(then.el, then.text);
+        return agreed(offer) ? { ...press(then.el, then.text), sends: true } : { ...state, offer };
+      }
       const ways = what.opening && what.pressed.length < 2
-        ? choices.find(({ el, text }) => (WAYS.test(text) || (opens(el) && TEXT.test(text))) && text.length <= 80 && !NOT_FOR_THIS.test(text) && !CONSENT.test(text) && !/\d/.test(text) && !pressed.has(text))
+        ? choices.find(({ text }) => WAYS.test(text) && !pressed.has(text))
         : null;
       return ways ? press(ways.el, ways.text) : state;
     }
     const [{ el, text }] = options;
     if (!isRadio(el)) {
       const offer = offerOf(el, text);
-      return agreed(offer) ? { ...press(el, text), sends: true } : { ...state, offer };
+      return agreed(offer) ? { ...press(el, text), sends: !opens(el) } : { ...state, offer };
     }
     // The button that sends it on: of its own form, else the closest one around it. The owner is shown its name too.
     const sendsOn = (e) => { const t = says(e); return isButton(e) && !isRadio(e) && !opens(e) && t && !NEVER.test(t) && !NOT_FOR_THIS.test(t) && (SEND.test(t) || CONFIRM.test(t) || (el.form && e.type === "submit" && e.form === el.form)); };
     let button = el.form ? [...el.form.elements].find(sendsOn) : null;
     for (let root = up(el); root && !button; root = up(root)) button = below(root).find(sendsOn);
     const go = button ? says(button) : "";
-    const offer = offerOf(el, text, go);
+    const offer = offerOf(el, text, button);
     // Once the option is chosen the button may change its name, as eBay's does: to a plain one, that is no news.
     const PLAIN = /^(continue|next|submit|confirm|ok|go|(send|get|request|text|verify)( (me|it|now|a|the|my|code|text|sms|message|verification|security))*)$/i;
     if (!agreed(offer) && !(same(offer) && what.agreed.button.startsWith(`${text} → `.slice(0, 79)) && PLAIN.test(go))) return { ...state, offer };
@@ -507,6 +572,7 @@ export function onPage(origin, step, what = {}, how = {}) {
       name: Boolean(name?.sure) && !signUp,
       signIn: !signUp && (Boolean(password) || Boolean(name?.sure)),
       code: Boolean(code && asksForCode(code)),
+      sure: Boolean(code && (code.length > 1 || codeLike(code[0]))),
       texts: !code && !password && offersText(),
       broken: broken(),
       text: document.body?.innerText.trim().length ?? 0,
