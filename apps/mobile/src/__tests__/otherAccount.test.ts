@@ -20,16 +20,14 @@ describe("using another account for a request", () => {
     expect(rememberedOthers("b", asked)).toEqual(["work"]);
   });
 
-  it("is offered only where the computer could do it", () => {
-    delete answers["vault.list"];
-    expect(offered("b", asked)).toBe(true);
-    expect(offered("b", { ...asked, follows: true })).toBe(false);
-    expect(offered("b", { ...asked, asked_by: "person" })).toBe(false);
+  it("is offered whatever this phone remembers of the computer, but not where it could never work", () => {
+    // As on 2026-12-22: the computer was updated while the app stayed open.
     answers["status.get"] = [{ args: {}, answer: { ops: ["vault.list"] } }];
-    expect(offered("b", asked)).toBe(false);
-    answers["status.get"] = [{ args: {}, answer: { ops: ["requests.switch_account"] } }];
     answers["vault.list"] = [{ args: {}, answer: { accounts: [list[0]], total: 1 } }];
-    expect(offered("b", asked)).toBe(false);
+    expect(offered(asked)).toBe(true);
+    expect(offered({ ...asked, kind: undefined, asked_by: undefined })).toBe(true);
+    expect(offered({ ...asked, follows: true })).toBe(false);
+    expect(offered({ ...asked, asked_by: "person" })).toBe(false);
   });
 
   it("follows only to the request for the account that was picked", () => {

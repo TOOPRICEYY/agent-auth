@@ -168,6 +168,7 @@ function ApprovalScreen({ id }: { id: string }) {
       <Text style={[rs.body, rs.left, { color: theme.text }]}>
         as <Text style={rs.bold}>{request.account}</Text>
       </Text>
+      <OtherAccount other={other} pairing={state.pairing} asked={request} disabled={busy} />
       <FromComputer pairing={state.pairing} agent={request.agent} />
 
       <Card>
@@ -238,7 +239,6 @@ function ApprovalScreen({ id }: { id: string }) {
               onPress={() => void answer({ verdict: "approve", scope: "timed", ttlS: c.ttlS })}
             />
           ))}
-      <OtherAccount other={other} pairing={state.pairing} asked={request} disabled={busy} />
       <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer({ verdict: "deny" })} />
     </ScrollView>
   );

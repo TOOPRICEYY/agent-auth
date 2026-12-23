@@ -39,7 +39,7 @@ export function useOtherAccount(settle: () => void) {
   const show = (pairing: Pairing, asked: Asked) =>
     attempt(async () => {
       const known = rememberedOthers(pairing.brokerId, asked);
-      if (known) return setOthers(known);
+      if (known?.length) return setOthers(known);
       const read = await new AdminClient(pairing).read<{ others: { label: string }[] }>("requests.accounts", { request_id: asked.id });
       setOthers(read.others.map((o) => o.label));
     });
@@ -60,7 +60,7 @@ type Other = ReturnType<typeof useOtherAccount>;
 
 export function OtherAccount({ other, pairing, asked, disabled }: { other: Other; pairing: Pairing; asked: Asked; disabled: boolean }) {
   const theme = useTheme();
-  if (!offered(pairing.brokerId, asked)) return null;
+  if (!offered(asked)) return null;
   return (
     <View style={{ gap: 8 }}>
       {other.others === null ? (

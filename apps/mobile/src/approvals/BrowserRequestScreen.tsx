@@ -231,6 +231,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       <Text style={[rs.body, rs.left, { color: theme.text }]}>
         as <Text style={rs.bold}>{request.account}</Text>
       </Text>
+      <OtherAccount other={other} pairing={state.pairing} asked={request} disabled={busy} />
       <FromComputer pairing={state.pairing} />
 
       <Card tone="accent">
@@ -356,7 +357,6 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           </Text>
         </>
       ) : null}
-      <OtherAccount other={other} pairing={state.pairing} asked={request} disabled={busy} />
       <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer("deny")} />
       {agent ? (
         <ActionButton
