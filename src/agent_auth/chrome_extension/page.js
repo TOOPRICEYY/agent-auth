@@ -95,7 +95,17 @@ export function onPage(origin, step, what = {}, how = {}) {
   const worth = (el) => {
     const text = says(el);
     if (NOT_THIS.test(text)) return 0;
+    // Anyone may write a button into a comment that sends a form elsewhere.
+    if (el.hasAttribute("formaction") && leaves(null, el)) return 0;
     return (SIGN_IN.test(text) ? 4 : ONWARD.test(text) ? 3 : 0) + (el.type === "submit" || el.type === "image" ? 1 : 0);
+  };
+  /** Does what is in the form go to another address when this button (or the form by itself) sends it? */
+  const leaves = (form, button) => {
+    const by = /^(submit|image)$/.test(button?.type) ? button.getAttribute("formaction") : null;
+    const to = by || form?.getAttribute("action");
+    if (!to || !URL.canParse(to, document.baseURI)) return false;
+    const { protocol, origin: at } = new URL(to, document.baseURI);
+    return /^https?:$/.test(protocol) && at !== origin;
   };
   const best = (buttons, least = 1) => buttons.reduce((a, b) => (worth(b) >= least && worth(b) > (a ? worth(a) : 0) ? b : a), null);
   const isLink = (el) => el.matches("a, [role=link]") && shown(el) && SIGN_IN.test(says(el)) && !NOT_THIS.test(says(el));
@@ -138,7 +148,7 @@ export function onPage(origin, step, what = {}, how = {}) {
   const passwords = inputs.filter(isPassword).map((el) => {
     const place = around(el);
     const many = within(place.root).filter(isPassword).length > 1;
-    const points = (/current-password/.test(el.autocomplete) ? 4 : 0) - (/new-password/.test(el.autocomplete) ? 1 : 0) - (many ? 3 : 0) + (place.button && SIGN_IN.test(says(place.button)) ? 2 : 0);
+    const points = (/current-password/.test(el.autocomplete) ? 4 : 0) - (/new-password/.test(el.autocomplete) ? 1 : 0) - (many ? 3 : 0) - (leaves(el.form, place.button) ? 10 : 0) + (place.button && SIGN_IN.test(says(place.button)) ? 2 : 0);
     return { el, place, points, many };
   });
   const chosen = passwords.reduce((a, b) => (a && a.points >= b.points ? a : b), null);
@@ -272,7 +282,9 @@ export function onPage(origin, step, what = {}, how = {}) {
   };
   /** Where a one-time code goes: one field, or a row of one-digit boxes. */
   const codeAt = (length) => {
-    const namely = (el) => (el.maxLength === 1 && !oneTime(el)) || (!codeLike(el) && (ID.test(hint(el)) || OTHER.test(hint(el)) || (/\p{L}{2}/u.test(naming(el)) && !CODE_WORDS.test(naming(el))))) || notCode(el);
+    // In a form that sends it elsewhere, beside one that does not: a stranger's, most likely.
+    const strays = (el) => leaves(el.form, around(el).button) && inputs.some((o) => o !== el && numeric(o) && !leaves(o.form, around(o).button));
+    const namely = (el) => strays(el) || (el.maxLength === 1 && !oneTime(el)) || (!codeLike(el) && (ID.test(hint(el)) || OTHER.test(hint(el)) || (/\p{L}{2}/u.test(naming(el)) && !CODE_WORDS.test(naming(el))))) || notCode(el);
     const row = digitBoxes(length);
     if (row) return row;
     // A field that says it wants a one-time code. Failing that, and only on a
@@ -281,7 +293,7 @@ export function onPage(origin, step, what = {}, how = {}) {
     // name or e-mail address: a code typed there would be shown in the clear
     // and sent to the site as something else.
     const marked =
-      inputs.find(oneTime) ??
+      inputs.find((el) => oneTime(el) && !strays(el)) ??
       inputs.find((el) => (numeric(el) || (el.type === "password" && el !== password)) && !namely(el) && codeLike(el)) ??
       inputs.find((el) => numeric(el) && !namely(el) && /token|code/.test(hint(el)));
     const loose = inputs.filter((el) => numeric(el) && !namely(el) && el.maxLength !== 1);
