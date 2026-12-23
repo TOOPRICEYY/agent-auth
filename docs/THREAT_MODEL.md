@@ -444,6 +444,12 @@ the extension changes:
   not acceptable, and for any agent with DevTools-based tools, set
   `agent_fill = false` and use the hand-over
   ([details](CHROME_EXTENSION.md#agents-with-devtools)).
+  It can also come later than that: a page may keep what was typed in its own
+  memory and show it again. For 6 seconds after sending, the extension empties a
+  box that shows the password; this is for the button that reveals it, and it is
+  no protection from an agent that waits. After that, without the guard, any
+  agent that can read the page can read what it shows, Claude's own Chrome
+  extension included.
 - **Linked addresses: a wider place for one login, by your word only.** A
   link lets a login stored for one address be used on one other address under
   the same registered name. It is made only by an approval signed by the

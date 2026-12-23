@@ -1536,7 +1536,7 @@ async def _browser_fill(body: FillIn):
             code_origins=code_origins,
             follows=bool(wish and wish.follows),
             codes=codes,
-            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and not (wish.asks and wish.sent_out) and (not wish.ask or wish.offer or wish.ask["kind"] == "code") and all(rules.allows(Method.OTP) for rules in both)),
+            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and not wish.on_its_way and (not wish.ask or wish.offer or wish.ask["kind"] == "code") and all(rules.allows(Method.OTP) for rules in both)),
             text_offer=TextOffer(**wish.offer) if wish and wish.offer and not wish.texted else None,
             texted=bool(wish and wish.texted),
             again=bool(wish and wish.repeats),

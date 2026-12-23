@@ -74,6 +74,7 @@ class Wish:
     switched_to: str = ""  # the account the owner chose instead, on the phone
     follows: bool = False  # this is its second question: the code, after the password was approved
     step: bool = False  # the agent says that the page asks for something, whatever it is: the extension reads what
+    on_its_way: bool = False  # the owner chose, on the phone, a way that has the site send a code
     to_text: bool = False  # the owner chose a texted code; the extension is choosing that on the page
     offer: dict | None = None  # the site's button for that and the words beside it, which the owner sees before it is pressed
     offers: int = 0  # how many of those the owner was shown in this request
@@ -450,6 +451,7 @@ class AgentFills:
         wish.offer, wish.offers = offer if plain_step else offer or wish.offer, wish.offers + (offer is not None)
         wish.ask, wish.asks, wish.answered = ask, wish.asks + (ask is not None), False
         wish.sent_out = wish.sent_out or sent_out
+        wish.on_its_way = wish.on_its_way or sent_out
         wish.moved = asyncio.Event()
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
