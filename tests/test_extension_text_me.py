@@ -11,9 +11,10 @@ import pytest
 pytest.importorskip("agent_auth_relay.app")
 
 from fakesite import PASSWORD, USERNAME  # noqa: E402
-from realsites import CONSENT, TEXTED, RealSite  # noqa: E402
+from realsites import CONSENT, STOP, TEXTED, RealSite  # noqa: E402
 from test_extension_e2e import _SKIP, Rig, until  # noqa: E402
 
+from agent_auth.approvals.models import Verdict  # noqa: E402
 from agent_auth.vault.base import PasswordLogin, Secret  # noqa: E402
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -58,9 +59,10 @@ def up_to_the_code(rig, page):
 
 
 @pytest.mark.parametrize("page, how, button, says", [
-    ("/text/ebay", "", "Text me", ["(•••) •••-••12", CONSENT]),
-    ("/text/menu", "", "Text me at (•••) •••-••12", []),
-    ("/text/radios", "sms", "Send code", ["•••• 12"]),
+    ("/text/ebay", "", "Text", ["(•••) •••-••12", CONSENT]),
+    ("/text/ebay-2", "", "Text", ["6xx-xxx-xx63", CONSENT]),
+    ("/text/card", "", "Text", ["6xx-xxx-xx63", CONSENT]),
+    ("/text/radios", "sms", "Send a text message to •••• 12", []),
 ])
 def test_the_site_texts_the_code_after_the_owner_saw_its_words_for_that(rig, page, how, button, says):
     answer, second = up_to_the_code(rig, page)
@@ -84,7 +86,7 @@ def test_a_page_that_first_asks_how_to_send_a_code_is_put_to_the_owner_with_its_
     answer = rig.agent_asks(account="no-seed", fill="login")
     second = rig.phone_answers_code(rig.phone_answers(), answer, text_instead=True)
     offer = second.request.text_offer
-    assert offer.button == "Continue" and "••12" in offer.says and "marketing messages" in offer.says and "cut short" in offer.says and "Email" not in offer.says, offer
+    assert offer.button == "Text me at (•••) •••-••12" and "marketing messages" in offer.says and "cut short" in offer.says and "Email" not in offer.says, offer
     assert second.request.methods == ["otp"] and second.request.follows
     third = rig.phone_answers_code(second, answer, before=lambda: None, otp=TEXTED)
     assert third.request.texted
@@ -94,11 +96,86 @@ def test_a_page_that_first_asks_how_to_send_a_code_is_put_to_the_owner_with_its_
     assert rig.codes.texts == ["sms"]
 
 
-@pytest.mark.parametrize("page", ["/text/two", "/text/none"])
-def test_where_that_is_not_plain_the_agent_is_asked_to_do_it_and_may_ask_again_at_once(rig, page):
+def test_a_second_thing_to_press_is_a_question_of_its_own(rig):
+    answer, second = up_to_the_code(rig, "/text/menu")
+    third = rig.phone_answers_code(second, answer, text_instead=True)
+    assert third.request.text_offer.button == "Text me at (•••) •••-••12"
+    nothing_yet = lambda: rig.codes.texts == [] or pytest.fail("texted before the owner said so")  # noqa: E731
+    fourth = rig.phone_answers_code(third, answer, before=nothing_yet, text_instead=True)
+    assert fourth.request.text_offer.button == "Continue" and "Message rates may apply." in fourth.request.text_offer.says
+    fifth = rig.phone_answers_code(fourth, answer, otp=TEXTED)
+    assert fifth.request.texted
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled" and len(rig.codes.texts) == 1, answer
+
+
+def test_a_mistyped_code_is_asked_for_again_and_not_for_ever(rig):
+    rig.site.code_page = "/text/boxes-kept"
+    for wrong, status in ((1, "filled"), (3, "not_accepted")):
+        rig.context.clear_cookies()
+        rig.site.posts.clear()
+        (rig.home / "prompts.json").unlink(missing_ok=True)
+        rig.page.goto(f"{rig.site.origin}/far")
+        answer = rig.agent_asks(account="no-seed", fill="login")
+        last = rig.phone_answers()
+        for i in range(wrong):
+            last = rig.phone_answers_code(last, answer, otp="000000")
+            assert last.request.again is (True if i else None)
+        if status == "filled":
+            last = rig.phone_answers_code(last, answer, otp=TEXTED)
+            assert last.request.again and last.request.follows
+        until(lambda: answer, 40, "the agent's answer")
+        assert answer["status"] == status and len(rig.site.attempts()) == 1, answer  # the password went once
+        assert "do not send the login again" in answer["detail"].lower() if wrong == 3 else True
+
+
+@pytest.mark.parametrize("page", ["/text/eager", "/text/eager-2"])
+def test_nothing_is_pressed_before_the_phone_was_asked(rig, page):
+    """A round button that has the text sent as soon as it is chosen."""
+    rig.page.goto(f"{rig.codes.origin}{page}")
+    answer = rig.agent_asks(origin=rig.codes.origin, account="no-seed", fill="phone_code")
+    seen = rig.phone_answers(before=lambda: rig.codes.texts == [] or pytest.fail("texted before the owner said so"), text_instead=True)
+    assert "$4.99" in seen.request.text_offer.says
+    rig.phone_answers_code(seen, answer, otp=TEXTED)
+    until(lambda: answer, 40, "the agent's answer")
+    assert len(rig.codes.texts) == 1, answer
+
+
+@pytest.mark.parametrize("asked", ["login", "phone_code"])
+def test_plain_buttons_under_a_question_about_the_code_are_put_to_the_owner(rig, asked):
+    """MyChart. Whether the page comes after the password or the agent asks for the code by itself."""
+    if asked == "login":
+        rig.site.code_page = "/text/mychart"
+        rig.page.goto(f"{rig.site.origin}/far")
+        answer = rig.agent_asks(account="no-seed", fill="login")
+        second = rig.phone_answers_code(rig.phone_answers(), answer, text_instead=True)
+    else:
+        rig.page.goto(f"{rig.codes.origin}/text/mychart")
+        answer = rig.agent_asks(origin=rig.codes.origin, account="no-seed", fill="phone_code")
+        second = rig.phone_answers(text_instead=True)
+    offer = second.request.text_offer
+    assert offer.button == "Text to my phone" and STOP in offer.says and "email" not in offer.says, offer
+    third = rig.phone_answers_code(second, answer, otp=TEXTED)
+    assert third.request.texted
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled", answer
+    rig.page.get_by_text("Welcome back").wait_for(timeout=8000)
+    assert len(rig.codes.texts) == 1
+
+
+@pytest.mark.parametrize("page", ["/text/sale", "/text/receipt"])
+def test_texts_that_are_not_about_signing_in_are_left_alone(rig, page):
+    rig.page.goto(f"{rig.codes.origin}{page}")
+    answer = rig.agent_asks(origin=rig.codes.origin, account="no-seed", fill="phone_code")
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "nothing_filled" and rig.pending_ids() == [], answer
+
+
+@pytest.mark.parametrize("page, why", [("/text/two", "more than one phone number"), ("/text/none", "no such option was found")])
+def test_where_that_is_not_plain_the_agent_is_asked_to_do_it_and_may_ask_again_at_once(rig, page, why):
     answer, _ = up_to_the_code(rig, page)
     until(lambda: answer, 40, "the agent's answer")
-    assert answer["status"] == "text_me" and "fill=phone_code" in answer["detail"], answer
+    assert answer["status"] == "text_me" and "fill=phone_code" in answer["detail"] and why in answer["detail"], answer
     assert rig.codes.texts == [] and rig.pending_ids() == []
     # The agent has chosen it, and asks for the texted code. No pause as after a Deny.
     rig.codes.texts.append("by the agent")
@@ -109,10 +186,20 @@ def test_where_that_is_not_plain_the_agent_is_asked_to_do_it_and_may_ask_again_a
     assert answer["status"] == "filled", answer
 
 
+def test_a_page_that_changes_while_the_owner_decides_is_asked_about_again(rig):
+    answer, second = up_to_the_code(rig, "/text/swap")
+    swap = lambda: rig.page.evaluate("document.querySelector('#it').textContent = 'Text me weekly offers for $9 a month'")  # noqa: E731
+    third = rig.phone_answers_code(second, answer, before=swap, text_instead=True)
+    assert third.request.text_offer.button == "Text me at •••-12"
+    fourth = rig.phone_answers_code(third, answer, before=lambda: rig.codes.texts == [] or pytest.fail("pressed what was not shown"), text_instead=True)
+    assert fourth.request.text_offer.button == "Text me weekly offers for $9 a month"
+    rig.phone_answers_code(fourth, answer, otp=TEXTED)
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled" and len(rig.codes.texts) == 1, answer
+
+
 # Last: a no makes agent-auth hold off that login for a minute.
 def test_a_no_after_the_sites_words_has_nothing_texted(rig):
-    from agent_auth.approvals.models import Verdict
-
     answer, second = up_to_the_code(rig, "/text/ebay")
     rig.phone_answers_code(second, answer, verdict=Verdict.DENY)
     until(lambda: answer, 20, "the agent's answer")

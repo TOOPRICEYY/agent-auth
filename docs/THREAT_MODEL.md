@@ -401,12 +401,18 @@ the extension changes:
   that rents out names below its own and is missing from the Public Suffix
   List, a tenant's address could be offered for linking; the phone shows it
   in full. `links.json` is the broker's; writing it makes a link.
-- **"Text me instead" presses buttons on the site, and nothing else.** Up to
-  three: other ways, the text option, and the site's own confirmation. Only on
-  the address the request named, only after a signed answer, and the one that
-  has the text sent only after a second one, made over the site's own words.
-  Those words come from the page, so a page can lie in them; what it can gain
-  is a text to a number it already has.
+- **Having a code texted presses buttons on the site, but none the owner was
+  not shown.** Before they answer, nothing is pressed. "Text me instead" lets
+  the extension open the page's "other ways" to find the option, only on the
+  address the request named. The option itself is pressed only after a second
+  answer, made over the site's own words, and only while button and words
+  still read the same. If the page changed meanwhile, or wants one more thing
+  pressed, that is shown as a new offer, at most three in a request. Choosing
+  a round button and then the button that sends it on counts as one press.
+  Those words come from the page, or from an agent that can write into the
+  page, so they can lie; long ones are cut and say so.
+- **A code that was not taken is asked for again**, at most twice in a request.
+  The password is never sent again.
 - **Texted codes are only as private as your messages.** agent-auth takes them
   from your phone, sealed to the extension, and never reads Messages. An
   agent with access to Messages or mail on the computer can read them there,

@@ -379,12 +379,16 @@ class FillRequest(BaseModel):
     )
     texted: bool | None = Field(default=None, description="true: the site has just been told to text the code this asks for.")
 
+    again: bool | None = Field(
+        default=None, description="true: the page still asks after it was given a code. That one was mistyped or too old, or it wants a second one."
+    )
+
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
 
 
-_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "codes"})
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "again", "codes"})
 
 
 class SignedFillRequest(BaseModel):

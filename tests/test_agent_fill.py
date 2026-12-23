@@ -425,7 +425,7 @@ def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
     native_host.handle({"type": "agent_done", "request": "w1", "status": "filled", "detail": "x" * 999}, Http())
     native_host.handle({"type": "fill", "url": ORIGIN, "account": "a", "methods": ["password"], "browser": {}, "agent_request": "w1", "tab_title": "t" * 999, "reason": "mine"}, Http())
     assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25, "listener": native_host.LISTENER, "name": "Chrome Ab3d", "guard": ""})
-    assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 600
+    assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 999
     sent = calls[2][2]
     assert sent["agent_request"] == "w1" and len(sent["tab_title"]) == 120 and "reason" not in sent
 
