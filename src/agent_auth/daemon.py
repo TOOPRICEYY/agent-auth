@@ -1825,8 +1825,6 @@ async def _hand_over_after_look(
     from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
     from agent_auth.approvals.models import AgentInfo
 
-    if why := _over_the_pages_limit(wish):
-        return ended("unavailable", why)
     try:
         pending, decision, grant = await broker.handovers.approve(
             origin=origin,
@@ -1838,6 +1836,7 @@ async def _hand_over_after_look(
             asked_on=wish.asked_on,
             reason=wish.reason,
             tab_title=body.tab_title,
+            also_from=_page_budget(wish),
         )
     except FillDenied as e:
         return ended("denied", str(e))
@@ -1987,8 +1986,6 @@ async def _browser_passkey(body: PasskeyAskIn):
     if account is None or rp_id not in account.passkey_rp_ids:
         return ended("refused", f"no agent passkey for {rp_id} is stored for {origin} [{wish.account}]")
 
-    if why := _over_the_pages_limit(wish):
-        return ended("unavailable", why)
     came = (
         "Asked from the agent-auth page in your own Chrome, by an agent or by someone there."
         if wish.asked_on
@@ -2007,6 +2004,7 @@ async def _browser_passkey(body: PasskeyAskIn):
             reason=f"{came}{tab} The agent says: {wish.reason}"[:280],
             max_ttl_s=0,
             keys=keys,
+            also_from=_page_budget(wish),
         )
     except ApprovalDenied as e:
         return ended("denied", str(e))
@@ -2068,12 +2066,9 @@ def _page_ways(origin: str) -> list[dict]:
     return sorted(out, key=lambda a: a["label"] != default)
 
 
-def _over_the_pages_limit(wish) -> str | None:
-    """Count a request from the page just before it rings the phone. Says why if there have been too many."""
-    if not wish.asked_on:
-        return None
-    why = _broker().page_budget.spend(wish.origin)
-    return f"From this page, {why}. Do not retry; tell the user." if why else None
+def _page_budget(wish):
+    """The page's own limit, for a request that came from it. Spent only when the phone is about to ring."""
+    return _broker().page_budget if wish.asked_on else None
 
 
 class PageSitesIn(BaseModel):

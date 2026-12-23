@@ -99,3 +99,13 @@ class PromptBudget:
             sent, quiet = self._read()
             latest = int(self._clock()) + self._quiet_s()
             write_private(self._path, json.dumps({"sent": sent, "quiet": {o: min(u, latest) for o, u in quiet.items()}}))
+
+
+def spend_from(budgets: list[PromptBudget], origin: str) -> str | None:
+    """Take one prompt from each, or from none. Returns the refusal of the first that has none left."""
+    for i, budget in enumerate(budgets):
+        if why := budget.spend(origin):
+            for spent in budgets[:i]:
+                spent.refund()
+            return why
+    return None

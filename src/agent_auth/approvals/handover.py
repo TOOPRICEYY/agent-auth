@@ -61,7 +61,7 @@ from agent_auth.approvals.models import (
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
-from agent_auth.policy.budget import ANSWER_WITHIN_S
+from agent_auth.policy.budget import ANSWER_WITHIN_S, PromptBudget, spend_from
 
 # What the broker may use to sign in on the way to a hand-over. A code relayed
 # from the phone is left out: it would be a second question on the same screen.
@@ -288,7 +288,10 @@ class Handovers:
         asked_on: str = "",
         reason: str = "",
         tab_title: str = "",
+        also_from: PromptBudget | None = None,
     ) -> tuple[Pending, SessionDecision, Grant]:
+        """`also_from`: a limit of the asker's own, spent and given back along with the shared one."""
+        budgets = [b for b in (also_from, self._budget) if b is not None]
         channels = self._channels
         if not channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -303,7 +306,7 @@ class Handovers:
             raise FillDenied(f"denied a moment ago; ask again in {until - now}s")
         if self._busy:
             raise FillUnavailable("another sign-in is waiting for the phone; answer or deny that one first")
-        if self._budget is not None and (why := self._budget.spend(origin)):
+        if why := spend_from(budgets, origin):
             self._audit.append("handover.over_budget", origin=origin)
             raise FillUnavailable(f"{why}. Do not retry; tell the user.")
         self._busy = True
@@ -322,8 +325,9 @@ class Handovers:
             try:
                 await asyncio.gather(*(c.deliver(pending.signed) for c in channels))
             except ChannelUnavailable as e:
-                if self._budget is not None and not e.may_have_rung:
-                    self._budget.refund()  # nothing rang
+                if not e.may_have_rung:
+                    for budget in budgets:
+                        budget.refund()  # nothing rang
                 raise
             waits = [
                 asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedSessionDecision, admit=partial(self._counts, request)))

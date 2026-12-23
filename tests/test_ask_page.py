@@ -12,10 +12,11 @@ import agent_auth
 from agent_auth import PORT
 from agent_auth.approvals import ask_page, handover
 from agent_auth.approvals.agent_fill import AgentFills
+from agent_auth.approvals.channels.base import ChannelUnavailable
 from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Verdict
 from agent_auth.approvals.service import ApprovalService
-from agent_auth.policy.budget import PromptBudget
+from agent_auth.policy.budget import PromptBudget, spend_from
 from agent_auth.policy.engine import PolicyEngine
 from conftest import both_roles, phone_decide_session
 from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, _policy, extension, vault  # noqa: F401
@@ -158,6 +159,32 @@ async def test_three_in_ten_minutes_and_then_no_more(rig):
     rig.now += 601
     await rig.ask_and_collect()
     assert len(rig.sessions.delivered) == ask_page.MAX_SHORT + 1
+
+
+@pytest.mark.parametrize("how, rang, left", [("session", False, 3), ("passkey", False, 3), ("session", True, 0), ("passkey", True, 0)])
+async def test_a_request_that_never_reached_the_phone_is_not_counted(rig, how, rang, left):
+    rig.vault.save_passkey(ORIGIN, "work", make_passkey()[0])
+    channel = rig.sessions if how == "session" else rig.logins
+    delivers = channel.deliver
+
+    async def relay_is_down(signed):
+        raise ChannelUnavailable("the relay is down", may_have_rung=rang)
+
+    channel.deliver = relay_is_down
+    for _ in range(ask_page.MAX_SHORT):
+        assert (await rig.ask_and_collect(how=how))["status"] == "unavailable"
+    channel.deliver = delivers
+    assert (rig.broker.page_budget.refusal(ORIGIN) is None) == bool(left)
+    if left:
+        await rig.ask_and_collect(how=how)
+        assert len(channel.delivered) == 1
+
+
+def test_a_prompt_comes_from_both_limits_or_neither(tmp_path):
+    page, shared = PromptBudget(tmp_path / "page", max_short=2), PromptBudget(tmp_path / "shared", max_short=1)
+    assert spend_from([page, shared], ORIGIN) is None
+    assert "1 times" in spend_from([page, shared], ORIGIN)
+    assert page.refusal(ORIGIN) is None, "the refused one was given back"
 
 
 async def test_after_a_deny_the_site_is_quiet_for_ten_minutes(rig):
