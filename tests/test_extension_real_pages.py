@@ -126,6 +126,28 @@ def test_a_whole_sign_in_with_its_code_on_one_approval(rig):
         assert rig.site.attempts() == sent  # each once
 
 
+@pytest.mark.parametrize("kind", ["ebay", "heading", "status"])
+def test_an_error_page_after_the_password_is_not_reported_as_filled(rig, kind):
+    answer = ask(rig, f"/after/{kind}")
+    assert answer["status"] == "not_accepted" and "error page" in answer["detail"], answer
+    assert "go back" not in answer["detail"] and "Error Page" not in answer["detail"]  # nothing the page itself says
+    assert rig.site.attempts() == [f"/after/{kind}"]  # sent once
+
+
+@pytest.mark.parametrize("kind", ["fine", "frame"])
+def test_a_page_that_only_mentions_errors_is_not_taken_for_one(rig, kind):
+    answer = ask(rig, f"/after/{kind}")
+    assert answer["status"] == "filled" and "does not show that it is signed in" in answer["detail"], answer
+
+
+def test_a_hand_over_that_ends_on_an_error_page_does_not_say_signed_in(rig):
+    rig.page.goto(f"{rig.site.origin}/after/ebay")
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}/after/ebay")
+    rig.phone_answers_session()
+    until(lambda: answer, 120, "the agent's answer")
+    assert answer["status"] == "failed" and "error page" in answer["detail"], answer
+
+
 def test_a_wrong_password_is_reported_sent_once_and_not_left_on_the_page(rig):
     from agent_auth.vault.base import PasswordLogin, Secret
 

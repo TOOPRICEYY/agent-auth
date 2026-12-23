@@ -172,8 +172,8 @@ What happens when it asks:
    take is wiped from the field after six seconds, and at once if the page
    stopped it being sent. Each value goes into a page once.
 5. The agent is told how it ended, in words, and what the page did next: it
-   moved on, it asks for a code, or it still asks (`not_accepted`). Never a
-   value.
+   moved on, it asks for a code, or it still asks or shows an error page
+   (`not_accepted`). Never a value, nor the page's title or words.
 
 ### More than one Chrome
 

@@ -591,7 +591,11 @@ async function howItWent(tabId, origin, sentPassword) {
       return ["filled", "The page now asks for a code: for an authenticator code, ask again with fill=code; for one sent to the user, fill=phone_code.", origin];
     }
     if (sentPassword && calm >= 3 && last.some((d) => d.texts)) return ["filled", WAYS_SAID, origin, true];
-    if (calm >= 3) return ["filled", "The page no longer asks for it."];
+    // Not the page's own words or title: a page that kept the password could pass it to the agent that way.
+    if (calm >= 3 && last.some((d) => d.broken)) {
+      return ["not_accepted", "But the site then showed an error page, so it is most likely not signed in. The login itself may be right. Do not send it again by yourself: look at the page, tell the user, and ask whether to try once more."];
+    }
+    if (calm >= 3) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page."];
   }
   if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
     return ["not_accepted", "The page still asks for it, so the site most likely turned it down, or wants something else first (a captcha, a box to tick). Do not send it again: repeated wrong logins lock accounts. Look at the page and tell the user."];
@@ -909,7 +913,9 @@ async function agentSession(wish) {
     // Did the site take it? A page that asks to sign in, be it for the name only, did not. One that draws itself
     // with JavaScript shows nothing at first, so "it does not ask" has to hold for a second, on a page with something on it.
     let calm = 0;
+    let broken = false;
     const stillAsking = !(await watch(tabId, site.origin, RESULT_MS, (documents) => {
+      broken = documents.some((d) => d.broken);
       calm = documents.some((d) => d.text > 0) && !documents.some((d) => d.signIn || d.code) ? calm + 1 : 0;
       return calm >= 5;
     }));
@@ -917,6 +923,10 @@ async function agentSession(wish) {
       const said = "The site did not accept the handed-over session: the page still asks to sign in. Some sites tie a session to the browser that made it. Use fill_in_my_browser instead.";
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("not_accepted", said);
+    } else if (broken) {
+      const said = "The session was set, but the site then showed an error page, so whether it is signed in is not known. Look at the page and tell the user before asking again.";
+      Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
+      await done("failed", said);
     } else {
       Object.assign(mine, { status: "done", detail: "The agent asked, you approved, and this browser was signed in. No password was put into the page." });
       await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page.");

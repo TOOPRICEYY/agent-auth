@@ -162,8 +162,10 @@ async def fill_in_my_browser(
 
     If the answer is waiting, the user has not answered yet: call this again
     at once with the same arguments.
-    The answer says what the page did next. not_accepted means it still asks:
-    do not send a login twice, look at the page and tell the user.
+    The answer says what the page did next. not_accepted means it still asks,
+    or the site showed an error page: do not send a login twice, look at the
+    page and tell the user. filled means it was sent and the page moved on;
+    look at the page to see whether it is signed in.
     If the answer is denied, off, refused or not_allowed, do not retry: tell
     the user.
     """
