@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { type Typed, isCodeBox, isMatchNumber, own, pageLine, pageText } from "@/fill/ask";
+import { type Typed, asksPrivate, isCodeBox, isMatchNumber, own, pageLine, pageText, soundsLikeChange } from "@/fill/ask";
 import type { ChosenFields, PageAsk } from "@/protocol/types";
 import { Card, ForeignCode, rs, useCodeEntry } from "@/ui/request";
 import { useReveal } from "@/ui/RequestFrame";
@@ -57,7 +57,8 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
   const warning =
     inputs.length > 0 && !works ? (
       <Text style={plain}>
-        <Text style={rs.bold}>Never type your iPhone passcode, a card PIN, or a password or code of another site here.</Text> agent-auth
+        {asksPrivate(ask) ? <Text style={[rs.bold, { color: theme.deny }]}>This page asks for something private. Deny unless you are sure why. </Text> : null}
+        <Text style={rs.bold}>Never type your iPhone passcode, a card PIN, your Social Security number, or a password or code of another site here.</Text> agent-auth
         never asks for them.
       </Text>
     ) : null;
@@ -162,6 +163,9 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
                 </View>
                 <View style={styles.grow}>
                   <Text style={[plain, rs.bold]}>“{label}”</Text>
+                  {soundsLikeChange(choice) ? (
+                    <Text style={[rs.small, rs.bold, { color: theme.deny }]}>This sounds like a change to your account, not a way to sign in.</Text>
+                  ) : null}
                   {small ? <PageWords small>{small}</PageWords> : null}
                 </View>
               </Pressable>

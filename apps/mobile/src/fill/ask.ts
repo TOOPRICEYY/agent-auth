@@ -95,6 +95,16 @@ export const isMatchNumber = (show: string): boolean => /^(?=.*\d)(?!(?:\d*[A-Z]
 /** The box is for a code: a whole message may be pasted into it, and iPhone may offer the code. */
 export const isCodeBox = (ask: PageAsk): boolean => ask.kind === "code" && ask.inputs?.length === 1 && ask.inputs[0].keyboard === "number" && (ask.inputs[0].max_length ?? 10) <= 10;
 
+// Only ever adds a warning. English words, and a page can avoid them, so the screen never says that anything is safe.
+const CHANGES = /\b(turn(ing)? off|disabl\w*|deactivat\w*|remov\w*|delet\w*|reset\w*|stop asking|don['\u2019]?t ask|trust(ed)? (this|device)|remember this)\b/i;
+const PRIVATE = /\bpass ?code\b|\b(card|atm|debit|bank)\b.{0,12}\bpin\b|\bsocial security\b|\bssn\b|\bcvv2?\b|\bcvc\b|\bcard number\b|\b(recovery|seed) phrase\b/i;
+
+/** The way reads like a change to the account rather than a way to sign in. */
+export const soundsLikeChange = (choice: { label: string; says?: string }): boolean => CHANGES.test(pageLine(choice.label));
+
+/** The page names something in its boxes that a sign-in seldom needs and thieves often want. */
+export const asksPrivate = (ask: PageAsk): boolean => (ask.inputs ?? []).some((i) => PRIVATE.test(pageLine(i.label)));
+
 export type Typed = Record<string, string>;
 
 /** Read by a name that came from outside, which could be one every object has ("constructor"). */

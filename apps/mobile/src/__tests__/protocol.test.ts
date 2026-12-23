@@ -23,7 +23,7 @@ import {
   parseBrowserCard,
   isBrowserCard,
 } from "../fill/fill";
-import { allTyped, answersOf, carriesOn, isMatchNumber, pageLine, pageText } from "../fill/ask";
+import { allTyped, answersOf, asksPrivate, carriesOn, isMatchNumber, pageLine, pageText, soundsLikeChange } from "../fill/ask";
 import { codeFrom, codeOfAnother, extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
@@ -725,6 +725,14 @@ describe("what a page asks at a step of a sign-in", () => {
   it("takes only digits with a letter or two for a number to match", () => {
     for (const n of ["57", "4 21", "A7", "123-456"]) expect(isMatchNumber(n)).toBe(true);
     for (const n of ["", "APPROVE1", "SAFE 100", "APPROVED", "agent-auth: safe", "7 days left"]) expect(isMatchNumber(n)).toBe(false);
+  });
+
+  it("points out a way that changes the account and a box for what a sign-in seldom needs", () => {
+    for (const label of ["Turn off two-step verification", "Remove this number", "Trust this device", "Don\u2019t ask again"]) expect(soundsLikeChange({ label })).toBe(true);
+    for (const label of ["Text ***-4821", "Use a backup code", "Try another way"]) expect(soundsLikeChange({ label })).toBe(false);
+    const box = (label: string): PageAsk => ({ kind: "code", inputs: [{ id: "a", label, keyboard: "number", secret: true, max_length: 6 }] });
+    for (const label of ["iPhone passcode", "Your card's PIN", "Last 4 of your Social Security number"]) expect(asksPrivate(box(label))).toBe(true);
+    for (const label of ["Security code", "PIN from the text", "One-time password"]) expect(asksPrivate(box(label))).toBe(false);
   });
 
   it("counts characters as the computer does, and survives odd names", () => {

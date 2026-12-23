@@ -344,7 +344,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       ) : (
         <>
           <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
-            Approving links them for good: pages on {site} can then ask for {scope === "all" ? "the password and codes" : "codes"} of this
+            Approving links them until you unlink them in this computer&apos;s Sites: pages on {site} can then ask for {scope === "all" ? "the password and codes" : "codes"} of this
             login, and this phone still asks you each time.
           </Text>
           {scopes.length > 1 ? (
@@ -353,7 +353,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
               <Chip label="Codes and password" selected={scope === "all"} disabled={busy} onPress={() => setLinkAs("all")} />
             </View>
           ) : null}
-          <Text style={[rs.small, { color: theme.warnText }]}>You can unlink them later in this computer&apos;s Sites. Only the phone or Mac paired with it first can link.</Text>
+          <Text style={[rs.small, { color: theme.warnText }]}>Only the phone or Mac paired with it first can link.</Text>
         </>
       )}
     </Card>
