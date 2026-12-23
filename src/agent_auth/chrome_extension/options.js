@@ -38,6 +38,10 @@ reset.addEventListener("click", async () => {
   draw(await createKeys());
 });
 
+chrome.extension.isAllowedIncognitoAccess().then((yes) => {
+  document.getElementById("incognito").textContent = yes ? "Allowed for agent-auth." : "Not allowed yet: such sites cannot be signed in to by phone alone.";
+});
+
 // -- where the agent may ask ------------------------------------------------------
 //
 // The switch is Chrome's own site access. Granting it is what lets the

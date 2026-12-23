@@ -87,6 +87,8 @@ def until(check, timeout=20.0, what="condition"):
 class Rig:
     """Everything running, with the handles a test needs."""
 
+    chrome_args: list[str] = []
+
     def __init__(self, tmp: Path, site=None):
         import uvicorn
         from playwright.sync_api import sync_playwright
@@ -195,7 +197,7 @@ class Rig:
             str(profile),
             executable_path=CHROMIUM,
             headless=False,  # extensions need the full browser; --headless=new gives it without a display
-            args=["--headless=new", f"--disable-extensions-except={ext}", f"--load-extension={ext}", "--no-sandbox"],
+            args=["--headless=new", f"--disable-extensions-except={ext}", f"--load-extension={ext}", "--no-sandbox", *self.chrome_args],
             env=env,
         )
         if not self.context.service_workers:

@@ -581,6 +581,16 @@ export function onPage(origin, step, what = {}, how = {}) {
   return { filled, submitted: true };
 }
 
+/** What a site keeps in this browser beside its cookies, to bring it to another window. */
+export function readStorage(origin) {
+  if (location.origin !== origin) return [];
+  try {
+    return Object.entries(localStorage);
+  } catch {
+    return []; // switched off
+  }
+}
+
 /** Put a handed-over session's stored values in place, for sites that keep the session there and not in a cookie. */
 export function putStorage(origin, items) {
   if (location.origin !== origin) return 0;

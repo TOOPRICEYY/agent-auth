@@ -366,6 +366,26 @@ the extension changes:
   against the approved host again in the extension before they are set.
   What this trusts beyond a fill: the broker sees the session, as it does for
   every login in its own browser.
+  A code the site wants after the password is typed into that same browser,
+  after the phone was asked for it, at most three in one sign-in. The request
+  says it is still open in `on-the-phone.json`, so that one left by a crash is
+  taken off the phone at the next start.
+- **The private window: a password in your Chrome that the agent's extension cannot read.**
+  For sites that turn the broker's browser away, and only if you turned on
+  "Allow in Incognito" for this extension
+  ([how it works](CHROME_EXTENSION.md#sites-that-turn-agent-auths-own-browser-away)).
+  The wall between the agent and the password is then Chrome's: an extension
+  not allowed in Incognito does not see those tabs, their requests, their
+  cookies or their pictures. It holds only while that switch is off for the
+  agent's extension, which this one has no way to check. It does not hold
+  against a DevTools connection, a program running as you, or, for what is on the
+  screen, an agent with screen control. An extension that is not allowed there
+  can still open an Incognito window, which shares the session; so this
+  one gives up as soon as another appears, and removes the cookies either way.
+  What reaches the ordinary tab is a session, readable to the agent as after any
+  sign-in: this protects the password and the code, not the session. The phone is
+  asked for it separately, and told where the password goes. `agent_fill = false`
+  rules it out.
 - **Passkeys in your Chrome (`fill="passkey"`): a signature, never the key.**
   The broker signs the page's challenge after the phone approves an ordinary
   passkey request marked as the agent's. Each is its own approval, never
@@ -433,7 +453,7 @@ the extension changes:
 - **The sign-in page: an agent with only a browser can ask too.** agent-auth
   serves a page on 127.0.0.1 whose buttons the extension draws
   ([how it works](CHROME_EXTENSION.md#asking-from-a-page-for-an-agent-with-only-a-browser)).
-  A press asks for a session hand-over or a passkey, never a fill, for a site
+  A press asks for a session hand-over or a passkey, never a fill of a tab the agent can see, for a site
   that is open in a tab of that Chrome and allowed in the extension. What this
   adds, and what holds it:
   - *Anything that can click in that Chrome can make the phone ring.* That

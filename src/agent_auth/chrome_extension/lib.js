@@ -373,3 +373,13 @@ export function cookieToSet(cookie, origin) {
   if (typeof cookie.expires === "number" && cookie.expires > 0) out.expirationDate = cookie.expires;
   return out;
 }
+
+/** A cookie of the private window's, as chrome.cookies.getAll gives it, for the ordinary ones: the same, elsewhere. */
+export function cookieToCopy(cookie) {
+  const { name, value, path, secure, httpOnly, sameSite } = cookie;
+  const host = cookie.domain.replace(/^\./, "");
+  const out = { url: `http${secure ? "s" : ""}://${host}${path}`, name, value, path, secure, httpOnly, sameSite };
+  if (!cookie.hostOnly) out.domain = host;
+  if (!cookie.session && cookie.expirationDate) out.expirationDate = cookie.expirationDate;
+  return out;
+}

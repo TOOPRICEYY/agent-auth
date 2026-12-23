@@ -78,6 +78,7 @@ class Wish:
     offers: int = 0  # how many of those the owner was shown in this request
     again: int = 0  # how often the page asked once more after it was given a code
     texted: bool = False  # it has: this question is for the texted code
+    privately: bool = False  # it goes on in a window of the extension's own, which the agent cannot look into
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
     asked_on: str = ""  # "page": asked with a button on agent-auth's own page (ask_page.py), not through a tool
@@ -425,6 +426,20 @@ class AgentFills:
         wish.offer, wish.offers = offer or wish.offer, wish.offers + (offer is not None)
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
+        return wish
+
+    def in_private(self, wish_id: str, methods: list[str]) -> Wish:
+        """A hand-over that agent-auth's own browser cannot do goes on as a fill in the extension's private window, once.
+
+        The owner is asked for it by itself, whatever they answered before: now the password enters their Chrome.
+        """
+        wish = self._wish
+        if wish is None or wish.id != wish_id or not wish.claimed or wish.outcome.done() or wish.kind != "session" or wish.guard:
+            raise AgentFillRefused("no such request from the agent is waiting")
+        wish.kind, wish.methods, wish.privately = "fill", methods, True
+        wish.claimed = wish.follows = False
+        wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
+        self._audit.append("agent_fill.privately", wish=wish.id, origin=wish.origin, methods=methods)
         return wish
 
     def goes_on(self, wish: Wish) -> None:

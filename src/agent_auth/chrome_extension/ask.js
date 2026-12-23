@@ -30,7 +30,7 @@ if (window.top === window) {
       el("p", {
         className: "muted",
         textContent:
-          "Sign this Chrome in to a site that is open in another tab. The owner approves each request on their phone. No password is put into any page.",
+          "Sign this Chrome in to a site that is open in another tab. The owner approves each request on their phone. No password is put into any open tab.",
       }),
       said,
       main,
@@ -130,7 +130,8 @@ if (window.top === window) {
       main.replaceChildren(lookAgain());
     } else if (message.type === "asked" && waiting) {
       waiting.account = message.account;
-      say(`Waiting for the owner to approve ${waiting.origin} as “${waiting.account}” on their phone. Keep this page open: closing it takes the request back.`);
+      const where = message.privately ? " This site turns agent-auth's own browser away, so the sign-in happens in a private window that agent-auth opened. It closes by itself; leave it alone." : "";
+      say(`Waiting for the owner to approve ${waiting.origin} as “${waiting.account}” on their phone.${where} Keep this page open: closing it takes the request back.`);
       main.replaceChildren(
         ...(message.code
           ? [el("p", { className: "muted", textContent: "The phone should show these digits:" }), el("p", { className: "code", textContent: message.code })]

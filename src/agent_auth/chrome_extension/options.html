@@ -46,6 +46,21 @@
     </form>
     <p id="grant-note" class="warn"></p>
     <ul id="granted"></ul>
+    <h1>Sites that turn agent-auth away</h1>
+    <p id="incognito"></p>
+    <p>
+      Some sites refuse agent-auth's own browser. For those it can sign in in an Incognito window of this Chrome, which
+      it closes again, so that the password never enters a tab your agent can read. To allow that, open
+      <code>chrome://extensions</code>, choose <b>Details</b> under agent-auth, and turn on <b>Allow in Incognito</b>.
+    </p>
+    <p class="warn">
+      Leave that switch off for the extension your agent uses, such as Claude. With it on, the agent could read the
+      password in that window. agent-auth cannot check it for you.
+    </p>
+    <p class="muted">
+      A picture of the whole screen still shows the window, so an agent that controls this computer's screen can see it.
+      Keep other Incognito windows closed: they would share its sign-in, so it is not used beside one.
+    </p>
     <h1>Start over</h1>
     <p>
       If you think the code was seen, or you want to unlink every phone, make a new key. Phones that scanned the old
