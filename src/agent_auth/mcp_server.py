@@ -114,6 +114,10 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
 
     If the answer is not_accepted or failed (some sites tie a session to the
     browser that made it), use fill_in_my_browser with fill="login" instead.
+    second_step_needed means it is NOT signed in yet: the site wants a code or
+    another check. Leave the choice of how a code is sent to the user.
+    unconfirmed means the page no longer asks, but does not show that it is
+    signed in either: look at it.
     If the answer is denied, off or refused, do not retry: tell the user.
     """
     body = {"url": url, "account": account, "reason": reason, "browser": browser or MY_BROWSER}

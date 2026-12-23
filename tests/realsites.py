@@ -26,7 +26,7 @@ from fakesite import PASSKEY, PASSWORD, SEED, USERNAME
 # What the scripted pages share: talking to the server, and drawing "signed in".
 COMMON = """<style>.row{margin:8px} .box{width:2em}</style><script>
 const api = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
-const home = (el) => { (el || document.getElementById("app")).innerHTML = "<h1>Welcome back</h1><p>Your invoices</p>"; };
+const home = (el) => { (el || document.getElementById("app")).innerHTML = "<h1>Welcome back</h1><p>Your invoices</p><nav><a href='#a'>Overview</a> <a href='#b'>Orders</a> <a href='#c'>Messages</a> <a href='#d'>Payments</a> <a href='#e'>Reports</a></nav><a href='/logout'>Sign out</a>"; };
 </script>"""
 
 SIX_BOXES = """<h2>Two-step verification</h2><p>Enter the 6-digit code from your authenticator app.</p><div id="code">""" + "".join(
@@ -237,7 +237,7 @@ CODE_FORM = """<h1>Verify it's you</h1><p>Open your authenticator app and enter 
 TRUSTING = CODE_FORM.replace("<button>", '<label><input type="checkbox" name="trust" value="yes" checked> Trust this device for 30 days</label>'
                              '<label><input type="checkbox" name="terms" value="yes" checked> I agree to the terms</label><button>')
 # Signed in, with a box where whatever is typed is published: a code must never end up there.
-HOME = """<h1>Welcome back</h1><p>Your invoices</p><form method="post" action="/message"><input name="body" placeholder="Write a message"><button>Post</button></form>"""
+HOME = """<h1>Welcome back</h1><p>Your invoices</p><nav><a href='#a'>Overview</a> <a href='#b'>Orders</a> <a href='#c'>Messages</a> <a href='#d'>Payments</a> <a href='#e'>Reports</a></nav><a href='/logout'>Sign out</a><form method="post" action="/message"><input name="body" placeholder="Write a message"><button>Post</button></form>"""
 
 # What a site shows after it was sent a password, with no box on it. "ebay": the title and words seen on 2026-12-22.
 AFTER = {

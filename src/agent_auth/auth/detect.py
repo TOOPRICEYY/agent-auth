@@ -14,6 +14,8 @@ sites are tested.
 from __future__ import annotations
 
 import re
+from functools import cache
+from importlib.resources import files
 from typing import Any
 
 from agent_auth.auth import settle
@@ -111,6 +113,13 @@ _OFFERS = """() => [...document.querySelectorAll("a, button, [role=button], [rol
   .map((el) => (el.innerText || "").trim()).filter((t) => t.length > 3)"""
 
 
+@cache
+def _standing() -> str:
+    """The extension's own check for a second step, so that both browsers judge a page alike."""
+    source = files("agent_auth").joinpath("chrome_extension/standing.js").read_text(encoding="utf-8")
+    return "(" + source[source.index("export function standing"):].removeprefix("export ").strip() + ")"
+
+
 async def _visible(page: Any, selector: str) -> bool:
     try:
         return await page.locator(selector).count() > 0
@@ -118,7 +127,8 @@ async def _visible(page: Any, selector: str) -> bool:
         return False
 
 
-async def detect(page: Any) -> Challenge:
+async def detect(page: Any, entered: bool = False) -> Challenge:
+    """`entered`: this login has just put something in, so a question about a second step is about it."""
     try:
         if await page.evaluate(CAPTCHA_ASKS):
             return Challenge.CAPTCHA
@@ -149,6 +159,13 @@ async def detect(page: Any) -> Challenge:
         if _AUTH_APP.search(text):
             return Challenge.TOTP
         return Challenge.UNKNOWN  # a code box, but we cannot tell which kind
+    try:
+        at = await page.evaluate(_standing())
+        # Otherwise, where one can sign out, it is somebody's security settings or a mail about a code.
+        if at["second"] and (entered or not at["leaves"]):
+            return Challenge.SECOND_STEP
+    except Exception:  # mid-navigation
+        pass
     if _PUSH.search(text):
         return Challenge.PUSH_2FA
     if await _visible(page, USERNAME):
@@ -182,7 +199,7 @@ async def _snapshot(page: Any) -> tuple | None:
         return None
 
 
-async def detect_settled(page: Any) -> Challenge:
+async def detect_settled(page: Any, entered: bool = False) -> Challenge:
     """`detect`, but "no challenge" has to be earned.
 
     Every other answer rests on something seen on the page. NONE rests on
@@ -203,7 +220,7 @@ async def detect_settled(page: Any) -> Challenge:
     waited = 0
     while True:
         settle.check_open(page)
-        challenge = await detect(page)
+        challenge = await detect(page, entered)
         if challenge not in (Challenge.NONE, Challenge.UNKNOWN):
             return challenge
         shot = await _snapshot(page)
