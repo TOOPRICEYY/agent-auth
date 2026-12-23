@@ -1086,9 +1086,9 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
     await shutIt();
     return ended(status, clean ? said : `${said} What the private window held could not all be removed: the user should close every Incognito window of this Chrome.`, good);
   };
-  const failed = (said) => say("failed", own.lost ? `${own.lost}. The tab is not signed in.` : `In the private window ${said}. Nothing is signed in.`);
+  const failed = (said) => say("failed", own.lost ? `${own.lost}. Nothing was brought to the tab.` : `In the private window ${said}. Nothing is signed in.`);
   // At once, so that nothing stays on the phone for a window that is on its way out.
-  own.onLost = () => done("failed", `${own.lost}. The tab is not signed in.`);
+  own.onLost = () => done("failed", `${own.lost}. Nothing was brought to the tab.`);
   inPrivate = { tabId: tab.id, stop: (why) => own.giveUp(why) };
   try {
     await settled(own.tabId);

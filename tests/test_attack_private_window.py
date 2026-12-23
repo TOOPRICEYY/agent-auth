@@ -249,7 +249,7 @@ def test_b_opens_a_window_and_nothing_stays_signed_in(rig, when):
             rig.asked(SignedFillRequest, {signed.request.id})
         rig.b_opens(f"{rig.site.origin}/login?theirs")
     said = rig.told(page)
-    assert "signed in." not in said.replace("Nothing is signed in.", "") and "Another Incognito window" in said, said
+    assert "signed in." not in said and "Another Incognito window" in said, said
     until(lambda: len(rig.private()) == 1, 10, "only theirs to be left")
     assert rig.jar() == [] and rig.private()[0].endswith("?theirs")
     assert rig.pending_ids() == [] and PASSWORD not in "".join(rig.sent_in_the_tab)
@@ -275,7 +275,7 @@ def test_a_session_kept_outside_cookies_is_gone_when_another_window_opens(rig, w
     time.sleep(0.4)
     rig.b_opens(f"{rig.site.origin}/quiet")
     said = rig.told(page)
-    assert "Another Incognito window" in said and "Nothing is signed in" in said, said
+    assert "Another Incognito window" in said and "Nothing was brought to the tab" in said, said
     until(lambda: len(rig.private()) == 1, 10, "only theirs to be left")
     assert "could not be cleared" in said or rig.in_theirs(READS[where]) == [None], (said, rig.in_theirs(READS[where]))
 
@@ -338,7 +338,7 @@ def test_the_ordinary_tab_is_moved_in_mid_flow(rig, how):
     if how == "reloaded":
         assert ": signed in." in said, said
     else:
-        assert ": signed in." not in said and "Nothing is signed in" in said, said
+        assert ": signed in." not in said and ("Nothing was brought to the tab" in said or "Nothing is signed in" in said), said
         assert not [c for c in rig.context.cookies() if c["name"] == "portal"]
     until(lambda: not rig.private(), 10, "the window to be closed")
     assert PASSWORD not in "".join(rig.sent_in_the_tab) and rig.evil.got.count("/login") == 0
@@ -473,6 +473,7 @@ def test_a_form_that_goes_to_another_origin_is_not_called_the_sites_own_page(rig
 # -- A is stopped by B
 
 
+@pytest.mark.xfail(reason="Chrome lets an extension with the management permission do that; docs/THREAT_MODEL.md", strict=True)
 def test_b_switches_a_off_after_the_password(rig):
     """chrome.management: B needs that permission. Last but one in this file, since A has to be switched on again."""
     page = rig.logged_in_window()

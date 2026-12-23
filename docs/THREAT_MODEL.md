@@ -381,7 +381,11 @@ the extension changes:
   against a DevTools connection, a program running as you, or, for what is on the
   screen, an agent with screen control. An extension that is not allowed there
   can still open an Incognito window, which shares the session; so this
-  one gives up as soon as another appears, and removes the cookies either way.
+  one gives up as soon as another appears, and removes what it had signed in with:
+  the cookies set before, the site's own afterwards, and what its page stored.
+  An extension that may switch other extensions off can stop that until this
+  one is back on. And what the site stored under a further address of its own may stay
+  until the last Incognito window is closed; the agent is told to say so.
   What reaches the ordinary tab is a session, readable to the agent as after any
   sign-in: this protects the password and the code, not the session. The phone is
   asked for it separately, and told where the password goes. `agent_fill = false`

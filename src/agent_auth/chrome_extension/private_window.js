@@ -81,6 +81,7 @@ async function emptyPage() {
           tx.oncomplete = tx.onerror = tx.onabort = () => resolve(db.close());
         };
       });
+      indexedDB.deleteDatabase(name);
     }
     for (const key of await caches.keys()) await caches.delete(key);
     for (const worker of await navigator.serviceWorker.getRegistrations()) await worker.unregister();
@@ -137,7 +138,7 @@ export class PrivateWindow {
     if (this.tabs.has(tab.id)) return;
     // One the sign-in page opened itself belongs to it.
     if (tab.windowId === this.windowId || this.tabs.has(tab.openerTabId)) return void this.tabs.add(tab.id);
-    this.giveUp("Another Incognito window was opened meanwhile. All of them share their sign-ins, so this one was closed");
+    this.giveUp("Another Incognito window was opened meanwhile. All of them share their sign-ins, so this one is closed and what it held removed. To be sure that nothing is left, the user closes every Incognito window");
   };
 
   went = (tabId) => {
@@ -149,7 +150,16 @@ export class PrivateWindow {
     if (this.lost) return;
     this.lost = why;
     this.onLost?.();
-    this.known = this.storeId ? allCookies(this.storeId).then((all) => new Set(all.map(nameOf)), () => null) : null;
+    // The cookies first: whoever has the other window shares them from this moment on.
+    this.known = this.storeId
+      ? allCookies(this.storeId)
+          .then(async (all) => {
+            const known = new Set(all.map(nameOf));
+            await empty(this.storeId, (c) => known.has(nameOf(c)));
+            return known;
+          })
+          .catch(() => null)
+      : null;
     if (this.tabId !== undefined) emptyTab(this.tabId).then(() => chrome.tabs.remove(this.tabId)).catch(() => {});
   }
 
@@ -178,8 +188,11 @@ export class PrivateWindow {
       storeId = await jar();
       if (storeId !== null) {
         // Somebody else's window keeps the jar. What the page sent as it closed may still be answered.
-        await new Promise((r) => setTimeout(r, 2_000));
-        clean = await empty(storeId, known ? which : isOf(this.where));
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 1_000));
+          if ((await jar()) !== storeId) break;
+          clean = await empty(storeId, known ? which : isOf(this.where));
+        }
       }
       clean &&= !(await privateTabs()).some((t) => this.tabs.has(t.id));
       if (clean) await forgetWindow();

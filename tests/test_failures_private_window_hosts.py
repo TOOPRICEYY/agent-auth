@@ -191,12 +191,13 @@ def test_nothing_of_it_is_left_in_another_incognito_window(hosts, grant="all of 
     try:
         said = hosts.told(page)
         hosts.write(said)
+        time.sleep(3)  # it goes on removing for some seconds
         came = []
         hosts.site.hook = lambda method, path, h: (path == "/look" and (came.append(hosts.is_in(h)) or h._send("seen") or True)) or inner(method, path, h)
         hosts.ext_page.evaluate("([w, url]) => chrome.tabs.create({ windowId: w, url })", [theirs, f"{hosts.site.origin}/look"])
         until(lambda: came, 10, "the other window to be at the site")
-        assert "Another Incognito window was opened" in said, said
-        assert came == [False] or "could not be cleared" in said, f"the other Incognito window is signed in; said: {said}"
+        assert "Another Incognito window was opened" in said and "closes every Incognito window" in said, said
+        assert came == [False], f"the other Incognito window is signed in; said: {said}"
     finally:
         hosts.ext_page.evaluate("(id) => chrome.windows.remove(id)", theirs)
 
