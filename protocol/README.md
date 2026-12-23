@@ -32,6 +32,23 @@ it are byte-for-byte what older apps sign and hash. The `webauthn` section of
 `broker-v1.json` holds a sign-in, a registration, the exact authenticator data
 an approver must build for each, and ceremonies every approver must refuse.
 
+`FillRequest.ask` is what a page wants at one step of a sign-in, in its own,
+unverified words: `says`, up to eight `choices` and up to eight `inputs`; `show`
+is a number to match elsewhere, `cut` says that the page has more than is here.
+With `inputs`, an approval carries `answers`, one box per input, sealed like a
+typed code. With `choices`, the phone may instead send `verdict: "deny"`,
+`instead: "pick"` and the `picked` id. With neither, the page waits for something
+done elsewhere: an approval only says "go on" and releases nothing. The broker
+withdraws the request when the page goes on by itself. Every such decision
+carries `screen: 2`, the phone's word that it showed all this; without it the
+broker refuses the approval. `again` with `ask`: the last answer was turned down, or
+the page changed as it was given.
+
+`FillRequest.fields` says that the agent, not agent-auth, pointed out what to use
+on the page: `parts`, each with `what` it is for and the `label` the page gives it
+(unverified), and `differs` where agent-auth would have used others. The approval
+carries `screen: 2` here too.
+
 `ApprovalRequest` and `FillRequest` may carry `codes`: authenticator seeds only
 the named phone can open. It answers with the current code in `otp`. Items in a
 `TransferRequest` that are such seeds carry `code: true` and are sealed under

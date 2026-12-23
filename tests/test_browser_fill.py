@@ -176,6 +176,50 @@ def test_text_me_instead_is_a_signed_no_that_releases_nothing(devices, phone, va
         fill.accept(shown, phone_decide_fill(phone, shown, extension.pin, otp="123456"), devices, ANYONE)
 
 
+ASK = {"kind": "question", "says": "Who are you?", "inputs": [{"id": "i0", "label": "First pet?", "secret": True}, {"id": "i1", "label": "Memorable word"}]}
+WAYS = {"kind": "ways", "choices": [{"id": "c0", "label": "Text •••12"}, {"id": "c1", "label": "E-Mail"}]}
+
+
+def test_what_the_page_asks_is_answered_box_by_box_and_only_by_an_app_that_showed_it(devices, phone, vault, extension):
+    signed = ask(vault, extension, [Method.OTP], asked_by="agent", ask=ASK)
+    both = {"i0": "Rex", "i1": "blue horse"}
+    answer = phone_decide_fill(phone, signed, extension.pin, answers=both)
+    assert "Rex" not in answer.model_dump_json()
+    assert {a.id for a in fill.accept(signed, answer, devices, ANYONE).answers} == {"i0", "i1"}
+    for wrong in ({"answers": {"i0": "Rex"}}, {"answers": {**both, "i9": "x"}}, {"otp": "123456"}, {}):
+        with pytest.raises(FillRejected, match="box"):
+            fill.accept(signed, phone_decide_fill(phone, signed, extension.pin, **wrong), devices, ANYONE)
+    with pytest.raises(FillRejected, match="too old"):
+        fill.accept(signed, phone_decide_fill(phone, signed, extension.pin, answers=both, old_app=True), devices, ANYONE)
+
+
+def test_a_way_the_page_offers_is_picked_with_a_no_that_releases_nothing(devices, phone, vault, extension):
+    signed = ask(vault, extension, [Method.OTP], asked_by="agent", ask=WAYS)
+    answer = phone_decide_fill(phone, signed, extension.pin, pick="c1")
+    assert answer.decision.verdict is Verdict.DENY and not answer.decision.keys
+    with pytest.raises(fill.FillPicked) as chosen:
+        fill.accept(signed, answer, devices, ANYONE)
+    assert chosen.value.picked == "c1"
+    with pytest.raises(FillRejected, match="did not offer"):
+        fill.accept(signed, phone_decide_fill(phone, signed, extension.pin, pick="c7"), devices, ANYONE)
+    with pytest.raises(FillRejected, match="did not choose"):
+        fill.accept(signed, phone_decide_fill(phone, signed, extension.pin), devices, ANYONE)
+
+
+def test_a_page_that_waits_for_something_elsewhere_is_told_to_go_on(devices, phone, vault, extension):
+    signed = ask(vault, extension, [Method.OTP], asked_by="agent", ask={"kind": "wait", "show": "47"})
+    decision = fill.accept(signed, phone_decide_fill(phone, signed, extension.pin), devices, ANYONE)
+    assert decision.otp is None and decision.answers is None
+
+
+def test_what_the_extension_read_is_cut_and_cleaned_or_not_asked():
+    long = fill.page_ask({"kind": "ways", "says": "one\u202e\n\n" + "x" * 4000, "choices": [{"id": "c0", "label": "y" * 200}]})
+    assert long["cut"] and len(long["says"]) == 3000 and long["says"].startswith("one\nx") and len(long["choices"][0]["label"]) == 120
+    for bad in ({"kind": "ways"}, {"kind": "ways", "choices": [{"id": "a", "label": "x"}] * 2}, {"kind": "ways", "choices": [{"id": "a", "label": "\u200b"}]},
+                {"kind": "ways", "choices": [{"id": str(i), "label": "x"} for i in range(9)]}):
+        assert fill.page_ask(bad) is None
+
+
 def test_a_code_typed_on_the_phone_is_sealed_to_the_extension(devices, phone, vault, extension):
     signed = ask(vault, extension, [Method.OTP])
     assert signed.request.wants_otp and signed.request.keys == []

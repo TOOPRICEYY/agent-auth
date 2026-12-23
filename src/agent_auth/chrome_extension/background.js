@@ -29,7 +29,7 @@
 
 import { ensureKeys } from "./keys.js";
 import { AnswerError, b64uEncode, carries, cookieToCopy, cookieToSet, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
-import { armPasskey, disarmPasskey, frameOrigin, onPage, pressPasskeyButton, putStorage, readStorage, settlePasskey, takePasskeyAsk } from "./page.js";
+import { armPasskey, disarmPasskey, frameOrigin, onPage, pressMarked, pressPasskeyButton, putStorage, readStorage, settlePasskey, takePasskeyAsk } from "./page.js";
 import { HOW_TO_ALLOW, PrivateWindow, WINDOW_CLOSED, closeLeftOver, isAllowed } from "./private_window.js";
 import { standing } from "./standing.js";
 
@@ -110,7 +110,23 @@ const PAGE_MS = 5_000;
  * page "loading" for ever), and it gives up on a page that does not answer
  * (one showing an alert box answers nothing until someone closes it).
  */
+// page.js, click(): from our own injected function only; a page cannot send this.
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type !== "press" || sender.id !== chrome.runtime.id || !sender.tab || !sender.documentId) return;
+  chrome.scripting
+    .executeScript({ target: { tabId: sender.tab.id, documentIds: [sender.documentId] }, world: "MAIN", injectImmediately: true, func: pressMarked, args: [String(message.mark)] })
+    .catch(() => {}); // the page has gone on
+});
+
+/** What the agent pointed out in a tab, while its request lasts: goes along with every look at that page. */
+const pointedOut = new Map();
+
 async function inPage(injection) {
+  const fields = injection.func === onPage && pointedOut.get(injection.target.tabId);
+  if (fields) {
+    const [origin, step, what, how] = injection.args;
+    injection = { ...injection, args: [origin, step, what ?? {}, { ...how, fields }] };
+  }
   let timer;
   const late = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error("the page is not answering; it may be showing a message box")), PAGE_MS);
@@ -459,6 +475,7 @@ const STEP_MS = 20_000; // how long an approved value waits for the step of the 
 const TEXT_MS = 30_000; // how long choosing "text me a code" on a page may take in all,
 const TEXT_IDLE_MS = 8_000; // and since the last thing that could be pressed
 const PRESSED_MS = 1_000;
+const HOLD_ASK_MS = 900_000; // the longest a question may wait on the phone
 const RESULT_MS = 12_000; // how long a site gets to take a login before the agent is told it did not,
 const SLOW_MS = 45_000; // and how long while its answer has not even begun to arrive
 
@@ -660,6 +677,7 @@ async function howItWent(tabId, origin, sentPassword) {
       return ["not_accepted", {
         incomplete: "But the page's own check stopped it: something else on the form is missing or wrong (a box to tick, a field to fill). Nothing was sent, and the password was taken out again. Look at the page, complete it, then ask again.",
         asleep: "But the page kept its sign-in button switched off, so nothing was sent, and the password was taken out again. It may want something first, such as a captcha. Look at the page and tell the user.",
+        shown: "But the button that was pressed made the password readable instead of sending it, so it was taken out again at once. Name the button that signs in.",
         address: "But that form would have put the password into the page's address, so it was stopped and taken out again. Tell the user.",
       }[blocked.why]];
     }
@@ -684,7 +702,28 @@ async function howItWent(tabId, origin, sentPassword) {
   return ["filled", "The page had not finished loading when this was written: look at it."];
 }
 
+/** What was wrong with the agent's names, for the agent. */
+const WRONG = {
+  none: "nothing that can be seen on the page goes by that",
+  several: "more than one thing on the page goes by that; use a narrower selector",
+  wrong_kind: "that is not a box for it",
+  other_form: "that belongs to another form than the rest",
+  plainer: "another form on the page says more plainly that it is the sign-in",
+  sign_up: "that is for signing up or for a new password",
+  not_that: "that button does something else than sending this on",
+  elsewhere: "it would send what is filled in to another address",
+};
+
 async function agentFill(wish) {
+  if (!wish.fields) return await agentFillHere(wish);
+  try {
+    return await agentFillHere(wish);
+  } finally {
+    pointedOut.clear();
+  }
+}
+
+async function agentFillHere(wish) {
   const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another fill is waiting for the phone in this browser.");
   if (!(await mayTouch(wish.origin))) return done("not_allowed", NOT_ALLOWED);
@@ -694,6 +733,29 @@ async function agentFill(wish) {
   const { tab, site } = found;
   const tabId = tab.id;
   await awake(tab);
+  if (wish.fields) pointedOut.set(tabId, wish.fields);
+  if (wish.fields && !wish.step) {
+    // Named by the agent: that and nothing else, so what is wrong with it is said before the phone is asked.
+    const good = (d) => (d.pointed?.any && !["password", "code", "username", "button"].some((k) => d.pointed.wrong[k] && d.pointed.wrong[k] !== "none") && !(d.pointed.wrong.button && wish.fields.button) ? d : null);
+    const docs = await watch(tabId, site.origin, DRAW_MS, (all) => (all.some(good) ? all : null));
+    if (!docs) {
+      const seen = (await look(tabId, site.origin)).map((d) => d.pointed?.wrong ?? {});
+      const say = Object.keys(wish.fields).map((k) => [k, seen.map((w) => w[k]).find((w) => w && w !== "none") ?? (seen.every((w) => w[k]) ? "none" : "")]).filter(([, w]) => w);
+      return done("nothing_filled", `The fields you named could not be used. ${say.map(([k, w]) => `${k}: ${WRONG[w]}`).join(". ")}. Look at the page and name them again, by selector or visible name, or leave \`fields\` out. The phone was not asked.`);
+    }
+    if (docs.filter(good).length > 1) return done("nothing_filled", "The fields you named are in more than one part (frame) of the page. Use narrower selectors. The phone was not asked.");
+  }
+  if (wish.step && (wish.fields || !(await look(tabId, site.origin)).some((d) => d.code))) {
+    // Whatever the page asks for now, because the agent says that it asks for something.
+    const found = await watch(tabId, site.origin, DRAW_MS, () => true) && (await readAsk(tabId, site.origin));
+    if (wish.fields && !found?.helped) {
+      return done("nothing_filled", "What you named in `fields` could not be used: each entry of `boxes` and `choices` has to be exactly one thing that can be seen on the page, boxes have to be there to type or choose in, and buttons that pay, buy or delete are refused. Look at the page and name them again. The phone was not asked.");
+    }
+    if (found && (await askInItsWords({ ...wish, tabId }, found, site.origin, done, ""))) return;
+    return done("nothing_filled", found
+      ? "The phone could not be asked about that page."
+      : "There is nothing on that page that can be put to the user: no box to fill in and no clear choice. If there is, name it in `fields` as `boxes` or `choices`. A sign-in form is asked for with fill=login. The phone was not asked.");
+  }
   const wantsPassword = wish.methods.includes("password");
   // Look before ringing the phone. A page may still be drawing itself, so "nothing here" has to last.
   const usable = (documents) =>
@@ -719,6 +781,8 @@ async function agentFill(wish) {
     // The page first asks how to send the code. The owner is shown what it says about a text before one is sent.
     const way = { pressed: [], sent: false, agreed: null };
     const offer = (await haveItTexted(tabId, site.origin, way))?.offer;
+    const found = await readAsk(tabId, site.origin);
+    if (found?.ask.choices.length && (await askInItsWords({ ...wish, tabId, way }, found, site.origin, done, "", offer ? { offer } : {}))) return;
     const step = offer && (await callHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, offer }).catch(() => null));
     if (step?.status !== "ok") {
       return done("text_me", `The page asks how to send the code, and that could not be answered automatically${STUCK_SAID[way.stuck] && !offer ? ` (${STUCK_SAID[way.stuck]})` : ""}. The phone was not asked. Ask the user which way they want, choose that on the page, then ask again with fill=phone_code.`);
@@ -726,6 +790,155 @@ async function agentFill(wish) {
     return askAndFill({ ...wish, methods: step.methods, way: { ...way, agreed: offer } }, tab, site, done);
   }
   await askAndFill(wish, tab, site, done);
+}
+
+const MOST_ANSWERS = 4; // in one sign-in, whatever the page calls each question
+const MOVED_MS = 15_000; // how long a page gets to go on after a choice, an answer or an approval elsewhere
+
+/** What else the page wants at this step, in its own words: { ask, sum, body, likely, documentId }, or null. Of several frames, one that is plainly about signing in. */
+async function readAsk(tabId, origin) {
+  let first = null;
+  try {
+    for (const documentId of await framesOf(tabId, origin)) {
+      const [{ result }] = await inPage({ target: { tabId, documentIds: [documentId] }, func: onPage, args: [origin, "ask"] });
+      if (result?.likely) return { ...result, documentId };
+      if (result) first ??= { ...result, documentId };
+    }
+  } catch {
+    // between two pages, or gone
+  }
+  return first;
+}
+
+/** The same question, by what it asks for and what there is to choose. Not by all its words: a clock runs down, a button to send it again wakes up. */
+function sameQuestion(a, b) {
+  if (!a || !b) return false;
+  const still = (text) => text.replace(/\d+(:\d\d|\W{0,3}(?=(s|sec|seconds?|min|minutes?)\b))/gi, "#");
+  const inputs = (x) => JSON.stringify([x.ask.show, x.ask.inputs.map((i) => i.label)]);
+  const names = (x) => x.ask.choices.map((c) => still(c.label));
+  const [one, two] = [names(a), names(b)];
+  return inputs(a) === inputs(b) && (a.ask.kind === b.ask.kind || one.length > 0) &&
+    (one.every((n) => two.includes(n)) || two.every((n) => one.includes(n))) && Boolean(one.length) >= Boolean(two.length && a.ask.kind !== "wait");
+}
+const sameAsk = (a, b) => a?.documentId === b?.documentId && sameQuestion(a, b);
+
+/** Wait for the page to show something other than `found`, and to have settled on it. False if it did not in time. */
+const EMPTIED_LOOKS = 20; // about 8 s
+const TURNED_DOWN = /\b(wrong|incorrect|invalid|try again|mistake|falsch|ung[üu]ltig|erneut|incorrecte?|invalide|erron[ée]e?|r[ée]essaye[rz]|incorrect[oa]|inv[áa]lid[oa]|int[ée]ntalo|errat[oa]|non valid[oa]|riprova|onjuist|ongeldig|opnieuw|felaktig|fel svar|forkert|nieprawid[łl]ow\w*|b[łl][ęe]dn\w*|nespr[áa]vn\w*)(?![\p{L}])|\b(not|n.t) (match|recogni[sz]ed?|correct|valid|right)|正しくありません|間違|错误|錯誤|틀|неверн/iu;
+
+async function wentOn(tabId, found, ms, stop = () => false, answered = false) {
+  const until = Date.now() + ms;
+  const words = found.seen.words;
+  let gone = 0;
+  let back = 0;
+  while (Date.now() < until && !stop()) {
+    const now = await originOf(tabId);
+    if (!now) return true;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const asks = await readAsk(tabId, now.origin);
+    gone = tab?.status === "complete" && !sameAsk(asks, found) ? gone + 1 : 0;
+    if (gone >= 3) return true;
+    // The same question, and the page says that it was wrong: no need to wait for more. A box that is only empty may
+    // be a slow page at work, so that takes longer: a right answer given twice can lock an account.
+    const told = answered && !gone && asks.seen.words.some((w) => TURNED_DOWN.test(w) && !words.includes(w));
+    back = told || (answered && !gone && tab?.status === "complete" && !asks.holds) ? back + 1 : 0;
+    if (back >= (told ? 3 : EMPTIED_LOOKS)) return false;
+    await pause(400);
+  }
+  return false;
+}
+
+/** Press the choice the owner made, as they saw it. "pressed", "changed" (nothing was sent on: the page is no longer as they saw it), or "stuck". */
+async function pressPick(tabId, origin, found, id) {
+  const { label } = found.ask.choices.find((c) => c.id === id) ?? {};
+  if (!label) return "changed";
+  for (let tried = 0; tried < 12; tried += 1) {
+    if (!(await stillOn(tabId, origin))) return tried > 0 ? "pressed" : "changed";
+    let result;
+    try {
+      [{ result }] = await inPage({ target: { tabId, documentIds: [found.documentId] }, func: onPage, args: [origin, "pick", { sum: found.sum, body: found.body, id, label, tried: Math.min(tried, 4) }] });
+    } catch {
+      return tried > 0 ? "pressed" : "changed"; // choosing it was enough: that page is gone
+    }
+    if (!result || result.changed) return "changed";
+    if (result.did === "pressed") return "pressed";
+    if (result.blocked) return "stuck";
+    await pause(tried ? 400 : 1000); // what comes up with the choice may take a moment
+  }
+  return "stuck";
+}
+
+/** Why an answer was not sent on, for the agent. Fixed words, never the page's. */
+const NOT_SENT = {
+  address: "The form would have put the answer into the page's address, so it was stopped",
+  changed: "The page changed as the answer was typed, so its button was not pressed",
+  incomplete: "The page's own check stopped it: something else is missing or has to be ticked",
+  asleep: "The page kept its button switched off",
+};
+
+/** Type the owner's answers and send them on, if the page then still says what they saw. Answers why not, or "". */
+async function answerPage(tabId, origin, found, answers) {
+  const at = { tabId, documentIds: [found.documentId] };
+  const [{ result }] = await inPage({ target: at, func: onPage, args: [origin, "fill", { answers, sum: found.sum }, { submit: true }] });
+  if (result?.refused === "not_that") throw new Error("the page has a list or a date there, and the user's answer is not one of its entries, so nothing was filled. Ask again with fill=step");
+  if (!result?.filled?.length) throw new Error("the page changed meanwhile, so nothing was filled. Ask again with fill=step");
+  // Boxes for one digit each nearly always send it on by themselves.
+  if (result.auto && (await wentOn(tabId, found, 4000))) return "";
+  await pause(600); // what comes up with the typing may take a moment
+  for (let tried = 0; tried < 10; tried += 1) {
+    await pause(400);
+    let did;
+    try {
+      [{ result: did }] = await inPage({ target: at, func: onPage, args: [origin, "send", { seen: found.seen, button: found.button, to: found.to }] });
+    } catch {
+      return ""; // that page is gone: it has sent it on
+    }
+    if (!did || did.gone || did.sent) return "";
+    if (did.changed) return "changed";
+    if (did.blocked) return did.blocked;
+  }
+  return "asleep";
+}
+
+/**
+ * The page wants something at this step that is neither a password nor a plain
+ * code: put it to the owner. Answers false where it cannot be asked, having
+ * told the agent nothing.
+ */
+async function askInItsWords(wish, found, at, done, before, more = {}) {
+  // Answered already, and the page asks just the same: it turned that down. The phone says so; twice is enough, as sites lock accounts.
+  const again = Boolean(wish.told) && found.ask.inputs.length > 0 && sameQuestion(found, wish.told);
+  if ((again && wish.turnedDown >= 1) || (found.ask.inputs.length > 0 && wish.answers >= MOST_ANSWERS)) {
+    await done("not_accepted", `${before}The page asks the same again, so it most likely turned the user's answers down. Do not ask again by yourself: sites lock accounts after a few wrong answers. Tell the user.`);
+    return true;
+  }
+  if (again) wish = { ...wish, turnedDown: (wish.turnedDown ?? 0) + 1 };
+  const step = await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, ask: found.ask, ...more, ...(again ? { again } : {}) }).catch(() => null);
+  if (step?.status !== "ok") return false;
+  const tab = await chrome.tabs.get(wish.tabId);
+  const way = more.offer ? { ...wish.way, agreed: more.offer } : undefined;
+  await askAndFill({ ...wish, origin: at, methods: step.methods, way, found }, tab, { origin: at, url: `${at}/` }, done, before);
+  return true;
+}
+
+/** After a step of its own the page shows the next one: a code, another question, or nothing more. */
+async function nextOnPage(wish, tabId, done, before, sent) {
+  pointedOut.delete(tabId); // that was for the page before
+  const now = await originOf(tabId);
+  if (now && (await mayTouch(now.origin))) {
+    const at = now.origin;
+    const shows = await watch(tabId, at, DRAW_MS, (d) => (d.length ? d : null)) ?? [];
+    if (shows.some((d) => d.code)) {
+      const step = await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, sent }).catch(() => null);
+      if (step?.status === "ok") {
+        return askAndFill({ ...wish, origin: at, methods: step.methods, way: undefined, found: undefined }, await chrome.tabs.get(tabId), { origin: at, url: `${at}/` }, done, before);
+      }
+    } else if (!shows.some((d) => d.password)) {
+      const found = await readAsk(tabId, at);
+      if (found?.likely && (await askInItsWords({ ...wish, tabId }, found, at, done, before))) return;
+    }
+  }
+  await done("filled", `${before}The page no longer asks for that. That alone does not show that it is signed in: look at the page. If it asks for one more thing, such as new terms to accept, ask with fill=step. Do not send the login again.`);
 }
 
 /**
@@ -742,10 +955,20 @@ async function askAndFill(wish, tab, site, done, before = "") {
   job = mine;
   badge(tabId, ask.code);
   let values = {};
+  let over = false;
   try {
     const shown = wish.privately ? await topDocument(tabId) : null; // the page the phone is about to name
+    if (wish.found) {
+      // The page may go on by itself, as when the owner approves in the site's own app: then there is nothing left to ask.
+      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then((moved) => moved && !over && callHost({ type: "agent_moved", request: wish.id }).catch(() => {}));
+    }
+    // What the page calls the fields that the agent pointed out: the owner sees that, and only that is filled.
+    // Names are for the page they were given for; a code asked for after the login is another one.
+    if (before && !wish.found && !wish.fields?.code) pointedOut.delete(tabId);
+    const pointed = wish.fields && !wish.found && pointedOut.has(tabId) ? (await look(tabId, site.origin)).map((d) => d.pointed).find((x) => x?.any && x.parts.length) : null;
     const answer = await callHost({
       type: "fill",
+      ...(pointed ? { fields: { parts: pointed.parts, differs: pointed.differs } } : {}),
       url: site.url,
       page: pathOf((await chrome.tabs.get(tabId)).url),
       account: wish.account,
@@ -754,6 +977,30 @@ async function askAndFill(wish, tab, site, done, before = "") {
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
     });
+    over = true;
+    if (answer.status === "moved_on" || answer.status === "picked") {
+      const { found } = wish;
+      const label = found.ask.choices.find((c) => c.id === answer.picked)?.label ?? "";
+      if (answer.status === "picked") {
+        const did = await pressPick(tabId, site.origin, found, answer.picked);
+        if (did === "changed") {
+          // Something else shows now, perhaps because of the choice itself: terms, a price, one more box. The owner has not seen that.
+          const now = await readAsk(tabId, site.origin);
+          if (now && (await askInItsWords({ ...wish, tabId }, now, site.origin, done, before, { again: true }))) return;
+        }
+        if (did !== "pressed") {
+          Object.assign(mine, { status: "failed", detail: "What you chose could not be pressed on the page." });
+          return await done("failed", `${before}The user chose how to go on, but ${did === "changed" ? "the page had changed" : "the page did not take it, perhaps because something else has to be filled in or ticked first"}. Nothing was sent on. Look at the page, then ask again with fill=step. Do not send the login again.`);
+        }
+        if (!(await wentOn(tabId, found, MOVED_MS)) && found.ask.kind !== "wait") {
+          Object.assign(mine, { status: "done", detail: "What you chose was pressed, but the page still shows the same." });
+          return await done("not_accepted", `${before}The user chose how to go on, and that was pressed, but the page still shows the same. Look at it before anything else. Do not send the login again.`);
+        }
+      }
+      Object.assign(mine, { status: "done", detail: "The agent asked. The page went on." });
+      // A code that a site sends cannot be worked out on the phone; one from an app can.
+      return await nextOnPage(wish, tabId, done, `${before}${answer.status === "picked" ? "The user chose how to go on, and that was pressed. " : ""}`, answer.status === "picked" && !/\bapp\b|authenticat/i.test(label));
+    }
     if (answer.status === "text_instead") {
       const way = wish.way ?? { pressed: [], sent: false, agreed: null, opening: true };
       const got = await haveItTexted(tabId, site.origin, way);
@@ -761,12 +1008,16 @@ async function askAndFill(wish, tab, site, done, before = "") {
       const step = got && (await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, offer: got.offer }).catch(() => null));
       if (step?.status === "ok") {
         const now = await chrome.tabs.get(tabId);
-        const next = { ...wish, origin: at, methods: step.methods, way: got.offer ? { ...way, agreed: got.offer } : undefined };
+        const next = { ...wish, found: undefined, origin: at, methods: step.methods, way: got.offer ? { ...way, agreed: got.offer } : undefined };
         return await askAndFill(next, now, { origin: at, url: `${at}/` }, done, got.offer ? before : `${before}The user had the site text the code. `);
       }
       Object.assign(mine, { status: "failed", detail: "The text option could not be chosen on the page. The agent was told to do it." });
       await done("text_me", `${before}The user wants the site to text them a code, and has agreed to being texted, but that could not be done automatically${STUCK_SAID[way.stuck] ? ` (${STUCK_SAID[way.stuck]})` : ""}. ${howToGoOn(way.stuck)}`);
       return;
+    }
+    if (answer.status !== "approved" && wish.found?.ask.inputs.length) {
+      // An earlier answer may still stand in the page, where the owner was asked once more.
+      await inPage({ target: { tabId, documentIds: [wish.found.documentId] }, func: onPage, args: [site.origin, "wipe"] }).catch(() => {});
     }
     if (answer.status !== "approved") {
       // The broker has already told the agent; this is for the menu. Unless
@@ -778,10 +1029,40 @@ async function askAndFill(wish, tab, site, done, before = "") {
     }
     const opened = await openAnswer(
       answer,
-      { origin: site.origin, account: wish.account, methods: wish.methods, nonce: ask.nonce, code: ask.code },
+      { origin: site.origin, account: wish.account, methods: wish.methods, nonce: ask.nonce, code: ask.code, inputs: wish.found?.ask.inputs.map((i) => i.id) },
       keys,
       Math.floor(Date.now() / 1000),
     );
+    if (wish.found) {
+      const { found } = wish;
+      let why = "";
+      if (found.ask.inputs.length) {
+        const answers = opened.answers ?? { [found.ask.inputs[0].id]: opened.otp };
+        if (!(await stillOn(tabId, site.origin))) throw new Error("the tab left the site meanwhile, so nothing was filled");
+        why = await answerPage(tabId, site.origin, found, answers);
+      }
+      const moved = !why && (await wentOn(tabId, found, MOVED_MS, undefined, found.ask.inputs.length > 0));
+      if (why === "changed") {
+        // Something came up as the answer was typed: terms, a price. The owner sees that first, as it stands now.
+        const now = await readAsk(tabId, site.origin);
+        if (now && (await askInItsWords({ ...wish, answers: (wish.answers ?? 0) + 1, tabId }, now, site.origin, done, before))) return;
+      }
+      if (!moved && found.ask.inputs.length) {
+        const [{ result: left } = {}] = await inPage({ target: { tabId, documentIds: [found.documentId] }, func: onPage, args: [site.origin, "wipe"] }).catch(() => []);
+        why ||= left?.why ?? "";
+      }
+      Object.assign(mine, { status: "done", detail: why ? "Your answer was not sent on." : "The agent asked. Your answer was put into the page." });
+      const said = found.ask.inputs.length ? "The user's answer was filled in and sent on. " : "The user says that it is done. ";
+      if (!moved && !found.ask.inputs.length) return await done("not_accepted", `${before}${said}But the page still waits for it: that can take a moment, or the link was opened on another device. Look at the page. If it still waits, ask again with fill=step. Do not send the login again.`);
+      const told = found.ask.inputs.length ? { told: found, answers: (wish.answers ?? 0) + 1 } : {};
+      if (why) return await done("not_accepted", `${before}The user answered, but it was not sent on. ${NOT_SENT[why] ?? NOT_SENT.changed}. Look at the page and tell the user. Do not send the login again.`);
+      if (!moved) {
+        const now = await readAsk(tabId, site.origin);
+        if (now && (await askInItsWords({ ...wish, ...told, tabId }, now, site.origin, done, before))) return;
+        return await done("not_accepted", `${before}${said}The page still shows the same, so it most likely turned that down. Look at it and tell the user. Do not send the login again.`);
+      }
+      return await nextOnPage({ ...wish, ...told }, tabId, done, before + said, false);
+    }
     values = await toFill(opened);
     if (wish.privately) {
       if (values.password) wish.secrets.push(values.password);
@@ -827,7 +1108,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
       const [doc, what] = step;
       let result = null;
       try {
-        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true }] });
+        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true, ...(pointed && !filled.length ? { pointed: pointed.parts } : {}) }] });
       } catch (e) {
         // Gone between the look and the fill: look again. Not answering: it may have been filled, so never again.
         if (/not answering/.test(String(e?.message))) throw e;
@@ -836,6 +1117,8 @@ async function askAndFill(wish, tab, site, done, before = "") {
         refused = result.refused;
         break;
       }
+      // The button was named for this page. The next may use the same name for another.
+      if (result?.filled?.length && pointedOut.has(tabId)) pointedOut.set(tabId, { ...pointedOut.get(tabId), button: undefined });
       for (const kind of result?.filled ?? []) {
         filled.push(kind);
         // Each value goes into a page once. A step that comes round again was turned down.
@@ -852,6 +1135,8 @@ async function askAndFill(wish, tab, site, done, before = "") {
       status = "nothing_filled";
       said = refused === "no_way_on"
         ? "Nothing was filled: the page has no form and no sign-in button any more."
+        : refused === "changed"
+        ? "Nothing was filled: the fields you named are not the same any more as when the user was asked. Look at the page and ask again."
         : refused === "no_name"
         ? "Nothing was filled: the page has a password field, but no field for the username was found."
         : "Approved, but there was no field for it on the page any more. Nothing was filled.";
@@ -859,7 +1144,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
       said = `Filled the ${[...new Set(filled)].join(" and ")} and pressed on.`;
       if (values.password !== undefined) {
         status = "not_accepted";
-        said = "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. The password was not used and is no longer held.";
+        said = "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. If it does show a password box, ask again and name that box and its button in `fields`. The password was not used and is no longer held.";
       } else {
         const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
         status = ended;
@@ -869,18 +1154,26 @@ async function askAndFill(wish, tab, site, done, before = "") {
           const step = await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, again: true }).catch(() => null);
           if (step?.status === "ok") {
             const now = await chrome.tabs.get(tabId);
-            return await askAndFill({ ...wish, origin: asks, methods: step.methods, way: undefined }, now, { origin: asks, url: `${asks}/` }, done, `${before}${said} The page asked for a code again. `);
+            return await askAndFill({ ...wish, origin: asks, methods: step.methods, way: undefined, found: undefined }, now, { origin: asks, url: `${asks}/` }, done, `${before}${said} The page asked for a code again. `);
           }
         } else if (asks && filled.includes("password")) {
           values = {};
           // Where the page asks how to send a code, the owner is shown what it says about a text before one is sent.
           const way = ways ? { pressed: [], sent: false, agreed: null } : undefined;
           const offer = ways ? (await haveItTexted(tabId, asks, way))?.offer : undefined;
+          const found = ways ? await readAsk(tabId, asks) : null;
+          if (found?.ask.choices.length && (await askInItsWords({ ...wish, tabId, way }, found, asks, done, `${said} The page then asked how to send a code. `, offer ? { offer } : {}))) return;
           const step = ways && !offer ? null : await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, offer }).catch(() => null);
           if (step?.status === "ok") {
             const now = await chrome.tabs.get(tabId);
             return await askAndFill({ ...wish, origin: asks, methods: step.methods, way: way && { ...way, agreed: offer } }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
           }
+        }
+        if (ended === "filled" && !asks) {
+          values = {};
+          const at = (await originOf(tabId))?.origin;
+          const found = at && (await mayTouch(at)) ? await readAsk(tabId, at) : null;
+          if (found?.likely && (await askInItsWords({ ...wish, tabId }, found, at, done, `${before}${said} The page then asked for something else. `))) return;
         }
         said += ` ${words}`;
       }

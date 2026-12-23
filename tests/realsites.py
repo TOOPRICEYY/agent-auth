@@ -85,6 +85,9 @@ STOP = "Text messages related to your care, including appointments, billing and 
 _SHOW = "<script>" + _SIX_SCRIPT + """
 const app = document.getElementById("app"), show = (h) => setTimeout(() => { app.innerHTML = h; }, 300);
 async function send() { await api("/api/send-text", {}); show(`""" + _SIX + """`); setTimeout(six, 350); }"""
+_TELL = """
+const told = (what) => api("/api/told", { what }), later = (h) => setTimeout(() => { app.innerHTML = h; }, 400);
+const question = `<h1>One last thing</h1><form onsubmit="told(this.p.value);later('<h1>Welcome back</h1><p>Your invoices</p>');return false"><label>What was your first pet's name?<input type="password" name="p"></label><button>Submit</button></form>`;"""
 TEXT_ME = {
     # accounts.ebay.com, as seen on 2026-12-22: one document throughout, a list where only the words beside the round
     # button work, and one button whose name follows the choice.
@@ -135,6 +138,22 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     "swap": '<div id="app">' + _AUTH + '<button id="it" onclick="send()">Text me at •••-12</button></div>' + COMMON + _SHOW + "</script>",
     "eager": '<div id="app"><h1>How would you like to receive the code?</h1><p>You agree to pay $4.99 per message.</p><div role="radio" onclick="send()">Text message to •••12</div></div>' + COMMON + _SHOW + "</script>",
     "eager-2": '<div id="app"><h1>How would you like to receive the code?</h1><label><input type="radio" onchange="send()"> Text me</label><p>You agree to pay $4.99 per message.</p><button onclick="send()"><span>Text me</span></button></div>' + COMMON + _SHOW + "</script>",
+    # One step after another, each of another kind, in one document. What was given is kept on the server.
+    "steps": """<div id="app"><h1>Wie sollen wir Ihnen den Code senden?</h1><form onsubmit="told(this.m.value);later(`<h1>Code eingeben</h1><form onsubmit='told(this.c.value);later(question);return false'><label>Sicherheitscode<input name=c inputmode=numeric></label><button>Weiter</button></form>`);return false">
+      <label><input type="radio" name="m" value="a"> SMS an •••12</label><label><input type="radio" name="m" value="b"> SMS an •••77</label><button>Weiter</button></form></div>""" + COMMON + _SHOW + _TELL + "</script>",
+    "app": '<div id="app"><h1>Check your phone</h1><p>Open the Acme app, and tap this number to sign in:</p><div style="font-size:48px">47</div><p>Expires in <span id=t>60</span> seconds</p></div>' + COMMON + _SHOW + _TELL
+    + "setInterval(() => { if (window.t) t.textContent -= 1; }, 1000); setTimeout(() => home(), 6000);</script>",
+    # A link in a mail, with a clock and a button that wakes up; opened after a while.
+    "link": '<div id="app"><h1>Check your inbox</h1><p>We sent a sign-in link to g•••@x.example.</p><p>Resend in <span id=t>4</span> seconds</p><button id=again disabled>Resend (4s)</button></div>' + COMMON + _SHOW + _TELL
+    + """let n = 4; const tick = setInterval(() => { n -= 1; t.textContent = n; again.textContent = n > 0 ? `Resend (${n}s)` : "Resend"; again.disabled = n > 0; if (n <= 0) clearInterval(tick); }, 1000); setTimeout(() => home(), 14000);</script>""",
+    # Turns every answer down but one, and shows the same again.
+    "quiz": '<div id="app"></div>' + COMMON + _SHOW + _TELL + """const quiz = () => { app.innerHTML = question.replace(/onsubmit="[^"]*"/, ""); app.querySelector("form").onsubmit = (e) => { e.preventDefault(); const v = e.target.p.value; told(v); setTimeout(() => v === "Rex" ? home() : quiz(), 400); }; }; quiz();</script>""",
+    # What it costs shows only once it is chosen.
+    "late-terms": """<div id="app"><h1>How should we send your code?</h1><form onsubmit="told(this.m.value);later('<h1>Welcome back</h1>');return false"><label><input type="radio" name="m" value="a" onchange="late.textContent='Your account will be charged 49 dollars every month.'"> Text •••12</label>
+      <label><input type="radio" name="m" value="b"> Text •••77</label><p id="late"></p><button>Continue</button></form></div>""" + COMMON + _SHOW + _TELL + "</script>",
+    "dead": '<div id="app"><h1>Trust this device?</h1><button>Yes, trust it</button><button>Not now</button></div>' + COMMON,
+    # The answer would end up in the address.
+    "in-address": '<h1>Verify your identity</h1><form action="/blank"><label>First pet?<input name="a"></label><button>Continue</button></form>',
     # Two numbers: which one is for the person to say.
     "two": _AUTH + "<button>Text me at •••-12</button><button>Text me at •••-34</button>",
     "none": _AUTH + '<button>I need help</button><a href="https://example.com/text">Get a text message</a><button>Text size</button>',
@@ -338,6 +357,8 @@ class RealSite:
                     return self._page(TEXT_ME[path.rsplit("/", 1)[1]])
                 if path in ("/framed/form", "/token", "/conditional", "/blank"):
                     return self._page({"/framed/form": FRAMED_FORM, "/token": TOKEN, "/conditional": CONDITIONAL, "/blank": ""}[path])
+                if path == "/api/told":
+                    return self._json({})
                 if path == "/r/invoices" and not self._signed_in():
                     return self._go("/r/name")
                 if path.startswith("/r/pass"):

@@ -38,7 +38,7 @@
   },
   "canonical": "{\"account\":\"work – “Gabriel”\",\"agent\":{\"client\":\"claude-code\",\"session\":\"demo\"},\"broker_id\":\"brk_test\",\"created_at\":1800000000,\"expires_at\":1800000120,\"id\":\"req_test_0001\",\"keys\":[{\"ct\":\"AAECAwQFBgcICQoLpzknvaQaY1zI1ZVxdF7tJJE3bvh1PhYpKWogM55YQNro5rM_kGmMP_yR1bGo0nAo\",\"device_id\":\"dev_test\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"},{\"ct\":\"AAAA\",\"device_id\":\"dev_other\",\"epk\":\"BPAoPUmryMO6Ve-41yQr9lIH3KzkXWjlozyKenn-msMPaANpgCsB3AWAoiKMIx3xR9wEPKvuX6lBl9RutqQ8YLg\",\"item\":\"itm_test\"}],\"max_ttl_s\":3600,\"methods\":[\"password\",\"totp\"],\"origin\":\"https://github.com\",\"reason\":\"Open a PR. He said: \\\"ship it\\\" \\\\ é 日本\",\"reply_key\":\"BAKIr9STFpVFAH_5FLFvIf81sT5onb5JrecfKLZARw2Uu9wq-NM_K-RVLhH5W0pdUfKKyDcqrbnMi4tET7-OIOE\",\"v\":1,\"wants_otp\":false}",
   "request_hash": "TSmUQgqD9-RUEloH-Eu5KfXmFsyBctaJOvt7faNzvy8",
-  "sig": "8k5vP9njGhUAu1NiplfcbLjcGpDh6eXaGyS8dkE-UUKehN1iLmMVJXqaqyn7EmvPnPBfx-8xozGI9fyM_18_gA",
+  "sig": "VBY-n7RHDG7pZGiMwQV6CKS3Jw8LsisAJFqVt0q4-GaQZebHf5HTlYrhZRPmN1GJvOQkMIDQo-oEA7iUVXY2-w",
   "device_enc_secret": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
   "reply_secret": "l5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tbY",
   "item_key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
@@ -66,7 +66,7 @@
         }
       ]
     },
-    "sig": "iEsCrKB_pWP-SvUGqEedcP2pTHTcnFsKe7msT8JTj9Pl3FWZSWwKZ7XOxAJ4JvXAO4B7A_oFHsDj_Sev8owy1A",
+    "sig": "7trnx7DnUDvT5xoVR32VMFNxi8Zv6DBPciNQMDK0tscC35Qzaw4ZNhuHNomWI6fdPgL5OfF_Rm_9a1fltn41kg",
     "new_device_secret": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
     "new_device_card": "agentauth://device#eyJ2IjoxLCJkZXZpY2VfaWQiOiJkZXZfbmV3IiwibmFtZSI6Ik5ldyBwaG9uZSIsInB1YmxpY19rZXkiOiJCUFVCTElDS0VZIiwiZW5jX3B1YmxpY19rZXkiOiJCTjlBWm9vTnVCS01pY1kwX21ucU5PcTgwSjUwczNWOVZsTjRndEhxYWR2R3NzN0g2blk3anRURFBSeWRCOW10WU5mNW5iSENZZ2NmXzRGbGhmMkcxSXMiLCJraW5kIjoicGhvbmUiLCJtYWNoaW5lX2lkIjoiIn0"
   },
@@ -107,7 +107,7 @@
       "reason": "",
       "tab_title": ""
     },
-    "sig": "a1DRQ4ZPvCIR_5PdWObKXpPR278RAM18vCznC8WBBIJAjmR3GKEUSG8e9PHGIFj_9FZppn8iDLdx30lAl2iMCg",
+    "sig": "QRwVr0KbUzOPwzB7-ifVRamPMUiT4ztc6w7aqs5Owncd15ztjnVSlN__4Or7eBoQXHzUcmW6_fU2JeZA3CcqUg",
     "browser_secret": "HyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4",
     "browser_card": "agentauth://browser#eyJ2IjoxLCJuYW1lIjoiQ2hyb21lIiwiZW5jX3B1YmxpY19rZXkiOiJCRDFhUzVkcVBzT1lvOG1JTHNyVi1LcldINVhaRHpvZlhXaXJ4Z1NGMXJYZTU3aWJoVnFPeDh1WnNhZk5kdFFyNjJldTVjcWx1dkhhbDIzVmo2dUhRSkUiLCJwaW4iOiJXbHRjWFY1ZllHRmlZMlJsWm1kb2FXcHJiRzF1YjNCeGNuTjBkWFozZUhrIn0",
     "items": [
@@ -157,7 +157,181 @@
       "reason": "Signing in to read your invoices.",
       "tab_title": "Sign in – Example"
     },
-    "agent_sig": "jz5bMOBLh3r9HdoZ1msLNlHH8XQpl66cxIP7yXyHrQsV0ifqGQSw3-e1qbplWEUlv2MKuobQLReEKuAvoX9kKA"
+    "agent_sig": "mnVlu9kxG42qVqLnXbP6ThdlXsgImRGmDlrlN8mwQYXa-B0TUqa8fLcBur0NGlXsl9X1x85RPSChOZK8PvmiGw",
+    "asks": {
+      "question": {
+        "request": {
+          "v": 1,
+          "kind": "browser_fill",
+          "id": "fill_test_0003",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "otp"
+          ],
+          "browser": {
+            "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+            "nonce": "AAECAwQFBgcICQoLDA0ODw",
+            "code": "4831"
+          },
+          "wants_otp": true,
+          "keys": [],
+          "asked_by": "agent",
+          "reason": "Signing in to read your invoices.",
+          "tab_title": "Sign in – Example",
+          "follows": true,
+          "ask": {
+            "kind": "question",
+            "says": "Verify it’s you\nAnswer both",
+            "choices": [],
+            "inputs": [
+              {
+                "id": "i0",
+                "label": "First pet?",
+                "keyboard": "text",
+                "secret": true,
+                "max_length": 64
+              },
+              {
+                "id": "i1",
+                "label": "Characters 2 and 5",
+                "keyboard": "number",
+                "secret": false,
+                "max_length": 2
+              }
+            ],
+            "show": "",
+            "cut": false
+          }
+        },
+        "sig": "RzM-t8QUL4gUKZmmJDBJVjtCx7UajDf3Y3Yx6MOpKAxiiCIBN657UC9QoW53EYlv_cxQrgnWvALQ6k1O6AFzMA"
+      },
+      "ways": {
+        "request": {
+          "v": 1,
+          "kind": "browser_fill",
+          "id": "fill_test_0004",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "otp"
+          ],
+          "browser": {
+            "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+            "nonce": "AAECAwQFBgcICQoLDA0ODw",
+            "code": "4831"
+          },
+          "wants_otp": true,
+          "keys": [],
+          "asked_by": "agent",
+          "reason": "Signing in to read your invoices.",
+          "tab_title": "Sign in – Example",
+          "follows": true,
+          "ask": {
+            "kind": "ways",
+            "says": "How should we send it?",
+            "choices": [
+              {
+                "id": "c0",
+                "label": "Text •••12 → Continue",
+                "says": "Message rates may apply."
+              },
+              {
+                "id": "c1",
+                "label": "E-Mail g•••@x.example → Continue",
+                "says": ""
+              }
+            ],
+            "inputs": [],
+            "show": "",
+            "cut": true
+          }
+        },
+        "sig": "vM6bp6Z-nJtXiFgZgwYB955-VLX1-h7rQR6arwPC0R-Rir8ElpQ0f6J-INPPLJoC8WRgJ4o8LZ2CtV3lIVCtog"
+      },
+      "wait": {
+        "request": {
+          "v": 1,
+          "kind": "browser_fill",
+          "id": "fill_test_0005",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "otp"
+          ],
+          "browser": {
+            "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+            "nonce": "AAECAwQFBgcICQoLDA0ODw",
+            "code": "4831"
+          },
+          "wants_otp": true,
+          "keys": [],
+          "asked_by": "agent",
+          "reason": "Signing in to read your invoices.",
+          "tab_title": "Sign in – Example",
+          "follows": true,
+          "ask": {
+            "kind": "wait",
+            "says": "Tap 47 in the app",
+            "choices": [],
+            "inputs": [],
+            "show": "47",
+            "cut": false
+          }
+        },
+        "sig": "jPRwsh3ICjmYHZHPdlGeouCLJVTKpxw-QNyhmVZEwGLfA6l0i5okmoxLa-OD_A1PNAKiGVtTXr025jLcXmBq9w"
+      },
+      "fields": {
+        "request": {
+          "v": 1,
+          "kind": "browser_fill",
+          "id": "fill_test_0006",
+          "broker_id": "brk_test",
+          "created_at": 1800000000,
+          "expires_at": 1800000120,
+          "origin": "https://github.com",
+          "account": "work – “Gabriel”",
+          "methods": [
+            "otp"
+          ],
+          "browser": {
+            "enc_public_key": "BD1aS5dqPsOYo8mILsrV-KrWH5XZDzofXWirxgSF1rXe57ibhVqOx8uZsafNdtQr62eu5cqluvHal23Vj6uHQJE",
+            "nonce": "AAECAwQFBgcICQoLDA0ODw",
+            "code": "4831"
+          },
+          "wants_otp": true,
+          "keys": [],
+          "asked_by": "agent",
+          "reason": "Signing in to read your invoices.",
+          "tab_title": "Sign in – Example",
+          "follows": true,
+          "fields": {
+            "by": "agent",
+            "differs": true,
+            "parts": [
+              {
+                "what": "code",
+                "label": "Kód"
+              },
+              {
+                "what": "button",
+                "label": "Tovább"
+              }
+            ]
+          }
+        },
+        "sig": "2QAhNyllRIfdnM67_D8zHUutUU4DKAtpvjFUiUoQLukKOQUTFMPDC8kJBBmBhs0LVoVM3UwLshdm30hEoxFiHQ"
+      }
+    }
   },
   "session": {
     "request": {
@@ -199,7 +373,7 @@
       "reason": "Signing in to read your invoices.",
       "tab_title": "Sign in – Example"
     },
-    "sig": "UenPI0hRTf0khQ6vMXCj6T5a8BCB3GRX2DEQT-a1OoKBGdgdwhqJS3hKvvDh9bU0u-gSa_ZOJQBFEuJwwsbMew",
+    "sig": "-tU50fGodE_8urzUaJyrI1T8YJHDrLmgYv6X4SedfpzLyUVYibEM5vk4iu7YRcWrdjCxVIoux1ZH-U-uHLWV9Q",
     "box": {
       "epk": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4",
       "ct": "KCkqKywtLi8wMTIzNhadUsguWG6j7HyJZ7RqeyPy2E4g6-kZ6p9LhiUaY6iUJSTW9BOk0HtNzaULbdjjDGmVIk4gyeTtO0ltpXEAjDl4AgzKNKABYz1MRvA8DZzjGOQzH2YZdtmYS3Jh6-nGCotMSiK_4kaiA8A7kFTldxC_HPaUHeOHqU25AuFJbgVoTxOUoOyty3I3VJjIOLF5-sLlIoo2T2FIFymYB7EaBzmbIxQq4zhTmWwZ1vSmBglGyT6BWVk6VHD_ZcMgb56vonW5KZTL-V6BFZPI6C6XvCgP15IUFL9ZMX6KavDCe1HR_6cGCF5rhNZe9eAU6YSyxpKGk6Q0P4zIedd5mal6zdDk7efqUN0cYR8zj8hHxewiF4ArVOPoKmnSyzrrS1aQlmXIPnm1IW9YNlBBCWh-XrMMonMyiJJSRXOuSEqV58uG7BWz4X1uY7BBW9QWhhgI8D_R1wdZm5Wxz76yF_mvA0GwyUpOkyHuIsVpzg"
@@ -261,7 +435,7 @@
       },
       "stream_key": "BDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4"
     },
-    "sig": "PGdl4p4Znd7ExHhI1q5XDlO4VFZoBj2ciSG0meiaztvrcWFjE8ft_g1K8DvkBHx_QFrZ5oJhMsPQyewJy-_5iw",
+    "sig": "uwFSBb9UNSfiHLumd6KaP0jgPDEUP2PD71Be3i_bPRfIhkNwfCtxlkVUjRhtS7dc1CXyL9Mu9LzdvSSC2O_jzQ",
     "request_hash": "LMB9DxcrHGX51bPALTG8hIHp_UEd3OMfDhpKaLQf8Lo",
     "phone_stream_secret": "q6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIyco",
     "keys": [
@@ -312,7 +486,7 @@
           "user_name": ""
         }
       },
-      "sig": "fl3RT2IJKhvjbwKs-NwgiuF1exJduQZPJN72shnHlLlHmkr-3EPShahCa0_UtsltQjIFraxjSsVhj_P0OZBG0Q",
+      "sig": "Qf2mymm-Tigl5wpBjhzf7x2SMgbqyASSmmWVd9AA_oUXjOjBlV70dlXRyHoLqujxO6itV3099iXJGfHJTlt7uA",
       "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAA",
       "message": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWAFAAAAAG12dZSC0alA1wVAFLEEKztE_LAtNhp149Z0XKnJmlf1"
     },
@@ -346,7 +520,7 @@
           "user_name": "gabriel"
         }
       },
-      "sig": "3OdFRiL4HFoWhjYEWDO0T9U0eMv13hS2X-NaOSzdNynfNx4l-rN1qUCzYLKp_97hmB51uD9Rmtr4AP42-DPmzQ",
+      "sig": "toHy0tvQd-B4KULqJVNVJDQFb9Y_nneMzYH_wsgkknC2umPnDv_RV56IJAiKFABZN6V-2k08vjQl4RbcJAhzcQ",
       "authenticator_data": "OusAJGA4HG8ljoOV0wJvVx8NmnZIjc2DdjmxOu0xZWBFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIMjJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uPk5ebnpQECAyYgASFYIDj0REWa62pi0m6HQ4lQCpQefmZKIh12uu9Y34ebIHTDIlggAP75Mnh-adYUhi2YsWPCm_KJ3LeSfPyM_VTbBVIrCJ4"
     },
     "refuse": {
@@ -382,7 +556,7 @@
             "user_name": ""
           }
         },
-        "sig": "NI_Y2_O4K_xhh3uRPJ9X34a47gm8YKQQyEXIjGexWcwxbE7N-cszBOgilXvb4F-W4lM1gKebft3EVQLbBNehLA"
+        "sig": "SaQWJy8RFeJ5vmYUjqJu-FkEsIQpMUpv9Q-9oI7tnOmmUozChbaQUBnVuSLEqtMFTzXpB85WbxMl7PQGd2063g"
       },
       "wrong_type": {
         "request": {
@@ -416,7 +590,7 @@
             "user_name": ""
           }
         },
-        "sig": "0MBhnz69TEeRElmDAsvTNcB5bUccXp_Pk5ac9ryK6eelOOSoyOIOAoDnGNax_zZDlJ_ag-m2nIODtoA33yMznQ"
+        "sig": "RETwWTCTTF7UUxp3k9XMnI-pmy6j0mG7qBxtJ0wNEX2FQvXtQsJeCFk85S_2rvHf8KO6YTKIQa3QOGuQSi3i2g"
       },
       "cross_origin": {
         "request": {
@@ -450,7 +624,7 @@
             "user_name": ""
           }
         },
-        "sig": "7G-gROjjwyINJr8GqL51OXgHKkFLbuYuY2xcRb2VXUXUazSQnVuUR-3hiWxVye3Rovq_a0SGP_CjzmNStY6vnQ"
+        "sig": "J4sBkkTbFyXG1s1gmUwaQWbRV7J4IsTXfDxh8BpsLiyf0uFc7PUMGkaAE71sXBplY2Mv15E6BfyGDEvfG9k7vw"
       },
       "rp_id_foreign": {
         "request": {
@@ -484,7 +658,7 @@
             "user_name": ""
           }
         },
-        "sig": "z_9lWYuMwLjvFp5ebRSq2mj-lcvi7xvR4dRUMDVqcT3sBlAFMLMputLPeLqcGixop0NRESk6YB6NTCUWPZbCYQ"
+        "sig": "pwiHVg_etivIhv9_4OyK-uQrXNjxXiRCQ6MAWMPSsVwg3YdmVbQjte2xDnx2GQzHYiNHj3OCPBS7uaTmvWKq-A"
       },
       "rp_id_suffix_trick": {
         "request": {
@@ -518,7 +692,7 @@
             "user_name": ""
           }
         },
-        "sig": "OCXyoYVRUdB_r-CrzfKBppUZZmBSnc5xtkuI0FM_rI5ZJZNVtFYLsG2GFSS_0EPI-HLHlZgKNPv_KN-SIrMFPw"
+        "sig": "xCByX4j4NXe0UqsRqZSih2or8zYBjV-MW9MqEH73z29IWF7JTmKO8xNgXhwohzmRIsbru-x2KFoWjsF49TNMtA"
       },
       "other_device": {
         "request": {
@@ -552,7 +726,7 @@
             "user_name": ""
           }
         },
-        "sig": "FQB2ghFt_qmogORjucgBH2wrahQpelWbPqEWeNLZJO8uc-7_qq56b8OxLlCLOD8bAhFe9OPdRhikWRRuXVRYQA"
+        "sig": "qloCS0BpA4Hi96jEAU5VlysO-MoAM9Twb96_OnWcjwsZ2p7WNlV7yLl2gq_r0_f6yrvvJnvVRghNuSx-9BcfGg"
       },
       "not_held": {
         "request": {
@@ -586,7 +760,7 @@
             "user_name": ""
           }
         },
-        "sig": "8wB8QZPYxtEldWBKfv4t0NmYga9yFSypWXPRaxMjXdrLBBThWaRABR7xPamnvB6FZdCPiIpwEAdziSfPZ8K-HQ"
+        "sig": "EXUGFPZkQ2jfB3AG7OssSjTTVv_4ktw3N7o4rV8X6XQeZcB-jJFW4-2pr_L2z30f3vuaDXdXkKrXy7YGo1brBw"
       },
       "insecure_origin": {
         "request": {
@@ -620,7 +794,7 @@
             "user_name": ""
           }
         },
-        "sig": "0z7uX9DEkgK8PU-1OIvfNsArII1s52js47q5OyegHBpNivUeXyHniX1LiZc3ntyeD2m25JYCfxyGvoFZqGE7hQ"
+        "sig": "t-NhiBefvNCactZZ0vYv1HGeazQHKIBZjIorSBqWrsUpHymQhG1L7Wm5-gCTC2NLeSWAFxPgNGUW_ixEh-erwQ"
       },
       "short_challenge": {
         "request": {
@@ -654,7 +828,7 @@
             "user_name": ""
           }
         },
-        "sig": "hjOjPTJsLlfBkJrciGW_zua278kjU4TrLzUzOzrsToAGVxb9tABYzNMX8qYWJkG0mi7ukM_DPkJ24KKPlrh0VA"
+        "sig": "0ny5KQYDo9XGfyfgpVgYyPxPpJijjt1Wkd27VjPvMO7E4jjzY-Y1LhbRvDWOG3ZGTVfTIDOdTBuzkvXtSVZjxw"
       }
     }
   }

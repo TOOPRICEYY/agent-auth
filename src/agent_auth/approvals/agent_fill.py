@@ -73,10 +73,18 @@ class Wish:
     sent_out: bool = False  # the agent says the site sent the code out, so it is not the authenticator's
     switched_to: str = ""  # the account the owner chose instead, on the phone
     follows: bool = False  # this is its second question: the code, after the password was approved
+    step: bool = False  # the agent says that the page asks for something, whatever it is: the extension reads what
     to_text: bool = False  # the owner chose a texted code; the extension is choosing that on the page
     offer: dict | None = None  # the site's button for that and the words beside it, which the owner sees before it is pressed
     offers: int = 0  # how many of those the owner was shown in this request
     again: int = 0  # how often the page asked once more after it was given a code
+    repeats: bool = False  # this question does: the last answer was turned down, or the page changed as it was given
+    asks: int = 0  # how many steps in the page's own words the owner was shown in this request
+    moves: int = 0  # how often the page went on by itself while the phone was asked
+    ask: dict | None = None  # the one this question is about
+    answered: bool = False  # that one was answered, or the page went on without: what it shows next may be asked about
+    moved: asyncio.Event = field(default_factory=asyncio.Event)  # the page went on by itself: the question comes off the phone
+    fields: dict | None = None  # what the agent pointed out on the page (approvals/fill.py, agents_fields)
     texted: bool = False  # it has: this question is for the texted code
     privately: bool = False  # it goes on in a window of the extension's own, which the agent cannot look into
     may_go_private: bool = False  # agent-auth's own browser was turned away, or its session may be
@@ -89,12 +97,14 @@ class Wish:
     def public(self) -> dict:
         out = {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
         if self.kind == "fill":
-            return out
+            return {**out, **({"step": True} if self.step else {}), **({"fields": self.fields} if self.fields else {})}
         return {**out, "kind": self.kind, **({"button": self.button} if self.button else {})}
 
 
 MOST_OFFERS = 3
 MOST_TRIES = 2
+MOST_ASKS = 8
+MOST_MOVES = 3  # how often a page may take its question back by itself; each time the phone may ring again
 MOST_WORDS = 1200  # of an answer to the agent
 
 
@@ -260,7 +270,7 @@ class AgentFills:
     async def ask(
         self, *, origin: str, url: str, account: str, methods: list[str], reason: str, kind: str = "fill",
         room_s: float = WISH_ROOM_S, button: str = "", browser: str | None = None, guard: str = "",
-        login_origin: str = "", sent_out: bool = False, asked_on: str = "",
+        login_origin: str = "", sent_out: bool = False, asked_on: str = "", step: bool = False, fields: dict | None = None,
     ) -> dict:
         """Leave a wish for the extension and wait for how it ended. Never returns a secret."""
         now, ttl_s = self._clock(), self._answer_within_s() + room_s
@@ -274,7 +284,7 @@ class AgentFills:
             raise AgentFillRefused("another fill is already waiting; one at a time")
         wish = Wish(secrets.token_urlsafe(12), origin, url, account, methods, reason[:200], now + ttl_s, kind, button[:80], login_origin=login_origin, sent_out=sent_out)
         wish.guard = guard
-        wish.asked_on = asked_on
+        wish.asked_on, wish.step, wish.fields = asked_on, step, fields
         wish.browser = self._guarded.get(guard, ("", 0))[0] if guard else self._for(browser)
         wish.named = bool(browser)
         self._wish = wish
@@ -394,7 +404,8 @@ class AgentFills:
         wish.claimed = True
         return wish
 
-    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str, offer: dict | None = None, again: bool = False) -> Wish:
+    def next_step(self, wish_id: str, origin: str, methods: list[str], login_origin: str, offer: dict | None = None, again: bool = False,
+                  ask: dict | None = None, sent_out: bool = False) -> Wish:
         """The password was approved and filled, and the site now asks for a code. The same request goes on with that.
 
         Also when the owner answered a question for a code with "text me instead": with `offer`, to show them what
@@ -403,6 +414,8 @@ class AgentFills:
         A page may have more than one thing to press before it sends one, or change while the owner decides: each is
         an offer of its own, up to MOST_OFFERS.
         With `again`, the page did not take the code it was given, up to MOST_TRIES more times.
+        With `ask`, the page wants something else, in its own words, up to MOST_ASKS; and once such a one is answered,
+        whatever the page shows next. `sent_out`: the way that was chosen has the site send the code.
         The rest once: whatever the page asks for after this, the agent has to ask for again.
         """
         wish = self._wish
@@ -413,18 +426,26 @@ class AgentFills:
             or self._clock() >= wish.expires_at
             or wish.kind != "fill"
             or (offer is not None and wish.offers >= MOST_OFFERS)
+            or (ask is not None and wish.asks >= MOST_ASKS)
             or not (
                 (again and offer is None and wish.claimed and not wish.to_text and wish.again < MOST_TRIES and {"otp", "totp"} & set(wish.methods))
                 or (not again and wish.claimed and (wish.to_text or (not wish.follows and "password" in wish.methods)))
-                or (not again and not wish.claimed and wish.collected and offer is not None and wish.methods == ["otp"])
+                or (not again and not wish.claimed and wish.collected and (offer or ask) is not None and wish.methods == ["otp"])
+                or (wish.claimed and wish.answered and (ask is not None or not again))
+                or (not again and wish.claimed and ask is not None and wish.ask is None)
             )
         ):
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.follows, wish.claimed = wish.follows or "password" in wish.methods, False
         wish.origin, wish.methods, wish.login_origin = origin, methods, login_origin
         wish.texted, wish.to_text = (wish.texted if again else wish.to_text and offer is None), False
-        wish.again += again
-        wish.offer, wish.offers = offer or wish.offer, wish.offers + (offer is not None)
+        wish.again, wish.repeats = wish.again + again, again
+        # A step in the page's own words, and what follows one, says for itself whether a text is on offer.
+        plain_step = ask is not None or wish.answered
+        wish.offer, wish.offers = offer if plain_step else offer or wish.offer, wish.offers + (offer is not None)
+        wish.ask, wish.asks, wish.answered = ask, wish.asks + (ask is not None), False
+        wish.sent_out = wish.sent_out or sent_out
+        wish.moved = asyncio.Event()
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish
@@ -447,6 +468,16 @@ class AgentFills:
         """A hand-over was approved. The site may still want a code, so the phone may be asked up to three times more."""
         wish.follows = True  # too late for another account
         wish.expires_at = self._clock() + 3 * self._answer_within_s() + (wish.expires_at - self._clock())
+
+    def moved_on(self, wish_id: str) -> bool:
+        """The page went on while the phone was asked, as when the owner approved in the site's own app."""
+        wish = self._wish
+        if wish is None or wish.id != wish_id or wish.ask is None or not wish.claimed or wish.outcome.done() or wish.moves >= MOST_MOVES:
+            return False
+        wish.moves += 1
+        wish.answered = True
+        wish.moved.set()
+        return True
 
     def claim_kind(self, wish_id: str, origin: str, kind: str) -> Wish:
         """For a hand-over or a passkey: the extension names the wish and the site its tab is on; the rest is the wish's."""

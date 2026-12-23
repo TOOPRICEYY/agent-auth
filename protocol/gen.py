@@ -170,6 +170,19 @@ def main() -> None:
             "tab_title": "Sign in – Example",
         }
     ).model_dump(mode="json")
+    # Steps in the page's own words: boxes, ways to choose from, a wait. The agent's request is what they go on from.
+    def step(n: int, **more) -> dict:
+        base = {**agent_fill, "id": f"fill_test_000{n}", "methods": ["otp"], "wants_otp": True, "keys": [], "follows": True}
+        return FillRequest(**{**base, **more}).model_dump(mode="json")
+
+    asks = {
+        "question": step(3, ask={"kind": "question", "says": "Verify it’s you\nAnswer both", "inputs": [
+            {"id": "i0", "label": "First pet?", "secret": True}, {"id": "i1", "label": "Characters 2 and 5", "keyboard": "number", "max_length": 2}]}),
+        "ways": step(4, ask={"kind": "ways", "says": "How should we send it?", "cut": True, "choices": [
+            {"id": "c0", "label": "Text •••12 → Continue", "says": "Message rates may apply."}, {"id": "c1", "label": "E-Mail g•••@x.example → Continue"}]}),
+        "wait": step(5, ask={"kind": "wait", "says": "Tap 47 in the app", "show": "47"}),
+        "fields": step(6, fields={"differs": True, "parts": [{"what": "code", "label": "Kód"}, {"what": "button", "label": "Tovább"}]}),
+    }
     fill = fill.model_dump(mode="json")
     session = SessionRequest(
         kind="browser_session",
@@ -242,6 +255,7 @@ def main() -> None:
             "login": login,
             "agent_request": agent_fill,
             "agent_sig": signing.sign(TEST_KEY, agent_fill),
+            "asks": {name: {"request": body, "sig": signing.sign(TEST_KEY, body)} for name, body in asks.items()},
         },
         "session": {
             "request": session,

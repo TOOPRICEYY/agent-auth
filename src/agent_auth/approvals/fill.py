@@ -28,6 +28,7 @@ page can read the field. That is true of every password manager.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import secrets
 import time
@@ -42,10 +43,12 @@ from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_
 from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
+    ChosenFields,
     FillBrowser,
     FillDecision,
     FillRequest,
     Method,
+    PageAsk,
     SealedCode,
     SignedFillDecision,
     SignedFillRequest,
@@ -82,6 +85,14 @@ class FillTextInstead(FillError):
     """Not this code: the owner wants the site to text one, and will then type that."""
 
 
+class FillPicked(FillError):
+    """One of the ways the page offers: that is pressed, and nothing was released."""
+
+    def __init__(self, picked: str):
+        super().__init__("the owner chose one of the ways the page offers")
+        self.picked = picked
+
+
 class FillUnavailable(FillError):
     pass
 
@@ -100,7 +111,7 @@ def check_browser(browser: FillBrowser) -> None:
         raise FillRejected("the extension's key or nonce is malformed")
 
 
-_ONLY_IF_SENT = frozenset({"asked_by", "never_for_agent", "login_origin", "link", "instead"})
+_ONLY_IF_SENT = frozenset({"asked_by", "never_for_agent", "login_origin", "link", "instead", "picked", "answers", "screen"})
 
 
 def wire(decision: FillDecision) -> dict:
@@ -140,6 +151,68 @@ def plain(text: str) -> str:
 _UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\u0335-\u0338\U000e0000-\U000e0fff]")
 
 
+def page_ask(raw: dict) -> dict | None:
+    """What the extension read off the page, cut to what a request may hold and cleaned; None where nothing of use is left."""
+    cut = bool(raw.get("cut"))
+
+    def words(value: object, most: int) -> str:
+        nonlocal cut
+        whole = plain(str(value or ""))
+        cut = cut or len(whole) > most
+        return whole[:most].rstrip()
+
+    def entries(key: str) -> list[dict]:
+        found = raw.get(key)
+        return [e for e in found if isinstance(e, dict)][:9] if isinstance(found, list) else []
+
+    says = [line for line in (plain(t) for t in str(raw.get("says") or "").splitlines()) if line]
+    choices = [{"id": words(c.get("id"), 16), "label": words(c.get("label"), 120), "says": words(c.get("says"), 1000)} for c in entries("choices")]
+    inputs = [
+        {"id": words(i.get("id"), 16), "label": words(i.get("label"), 120), "keyboard": "number" if i.get("keyboard") == "number" else "text",
+         "secret": bool(i.get("secret")), "max_length": min(max(n, 1), 64) if isinstance(n := i.get("max_length"), int) else 64}
+        for i in entries("inputs")
+    ]
+    whole = "\n".join(says)
+    ask = {"kind": words(raw.get("kind"), 24), "says": whole[:3000], "choices": choices, "inputs": inputs, "show": words(raw.get("show"), 20),
+           "cut": cut or len(whole) > 3000}
+    try:
+        PageAsk(**ask)  # too many, two with one id, one without a name: not something to put to the owner
+    except ValueError:
+        return None
+    return ask if choices or inputs or ask["kind"] == "wait" else None
+
+
+def agents_fields(raw: str, step: bool) -> dict:
+    """What the agent pointed out on the page, as JSON; ValueError with what is wrong with it. Names only, never a value to fill in."""
+    if len(raw) > 4000:
+        raise ValueError("`fields` is too long")
+    try:
+        given = json.loads(raw)
+    except ValueError as e:
+        raise ValueError("`fields` is not JSON") from e
+    if not isinstance(given, dict) or not given or set(given) - {"username", "password", "code", "button", "boxes", "choices"}:
+        raise ValueError("`fields` takes username, password, code, button, boxes and choices")
+    needs = {"boxes", "choices"} if step else {"username", "password", "code"}
+    if not needs & set(given) or set(given) - needs - {"button"}:
+        raise ValueError(f"with this `fill`, `fields` takes {', '.join(sorted(needs))} (at least one of them) and button")
+    for key, value in given.items():
+        names = value if key in ("boxes", "choices") else [value]
+        if not isinstance(names, list) or not 1 <= len(names) <= 8 or not all(isinstance(n, str) and 0 < len(n.strip()) <= 300 for n in names):
+            raise ValueError(f"`fields.{key}` has to be " + ("a list of one to eight selectors or names" if key in ("boxes", "choices") else "one selector or name"))
+    return given
+
+
+def page_fields(raw: object) -> ChosenFields | None:
+    """What the page calls the fields that the agent pointed out, read there by the extension."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("parts"), list):
+        return None
+    parts = [{"what": p.get("what"), "label": plain(str(p.get("label") or ""))[:120]} for p in raw["parts"][:8] if isinstance(p, dict)]
+    try:
+        return ChosenFields(differs=bool(raw.get("differs")), parts=parts) if parts else None
+    except ValueError:
+        return None
+
+
 def build_request(
     *,
     broker_id: str,
@@ -163,6 +236,8 @@ def build_request(
     text_offer: TextOffer | None = None,
     texted: bool = False,
     again: bool = False,
+    ask: PageAsk | None = None,
+    fields: ChosenFields | None = None,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -189,6 +264,8 @@ def build_request(
         text_offer=text_offer,
         texted=texted or None,
         again=again or None,
+        ask=ask,
+        fields=fields,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -223,9 +300,17 @@ def accept(
         raise FillRejected("answer arrived after the request expired")
     if decision.verdict is Verdict.DENY and decision.instead == "text" and request.can_text:
         raise FillTextInstead("the owner wants the site to text a code")
+    if decision.verdict is Verdict.DENY and decision.instead == "pick" and request.ask:
+        if decision.screen != 2 or decision.picked not in {c.id for c in request.ask.choices}:
+            raise FillRejected("the phone chose something the page did not offer")
+        raise FillPicked(decision.picked)
     if decision.verdict is Verdict.DENY:
         raise FillDenied("the fill was denied on the phone")
-    if request.text_offer is not None:
+    if (request.ask or request.fields) and decision.screen != 2:
+        raise FillRejected("the phone app is too old to show what the page asks for; update it")
+    if request.ask and request.ask.choices and not request.ask.inputs:
+        raise FillRejected("the page offers several ways, and the phone did not choose one")
+    if request.text_offer is not None and not request.ask:
         raise FillRejected("the site has not sent a code yet, so there was nothing to approve")
     if decision.asked_by != request.asked_by:
         # A phone that approved an agent's request without saying it knew the
@@ -233,15 +318,23 @@ def accept(
         raise FillRejected("the phone app is too old to show that the agent asked; update it")
     if decision.login_origin != request.login_origin:
         raise FillRejected("the phone app is too old to show that the login is stored for another address; update it")
-    if request.link == "ask":
+    # A page that waits for something done elsewhere is only told to go on: nothing is released, and nothing linked.
+    waits = request.ask is not None and not request.ask.inputs
+    if request.link == "ask" and not waits:
         if decision.link is None or (Method.PASSWORD in request.methods and decision.link != "all"):
             raise FillRejected("the phone did not say what to link the two addresses for")
         if device.device_id != devices.owner_id():
             raise FillRejected("only the first approver paired with this computer can link addresses; approve it there")
     needed = {k.item for k in request.keys if k.device_id == device.device_id}
-    if needed - {k.item for k in decision.keys}:
+    if not waits and needed - {k.item for k in decision.keys}:
         raise FillRejected("the phone did not release every key this fill needs")
-    if request.wants_otp and decision.otp is None:
+    inputs = [i.id for i in request.ask.inputs] if request.ask else []
+    if inputs and decision.answers is not None:
+        if sorted(a.id for a in decision.answers) != sorted(inputs):
+            raise FillRejected("the phone did not fill in every box")
+    elif inputs and (request.ask.kind != "code" or len(inputs) != 1):
+        raise FillRejected("the phone did not fill in the boxes")
+    elif request.wants_otp and not waits and decision.otp is None:
         raise FillRejected("no code came back from the phone")
     if not decision.browser_mac:
         raise FillRejected("the answer carries no proof for the extension")
@@ -326,6 +419,8 @@ class BrowserFills:
         text_offer: TextOffer | None = None,
         texted: bool = False,
         again: bool = False,
+        ask: PageAsk | None = None,
+        fields: ChosenFields | None = None,
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -368,6 +463,8 @@ class BrowserFills:
             text_offer=text_offer,
             texted=texted,
             again=again,
+            ask=ask,
+            fields=fields,
         )
         request = self._asking = signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at
@@ -400,6 +497,9 @@ class BrowserFills:
                     self._used.add(request.id)
                     try:
                         decision = accept(signed, answer, self._devices, self._may_approve, int(self._clock()))
+                    except FillPicked:
+                        self._audit.append("fill.picked", request_id=request.id, origin=origin)
+                        raise  # nor is this
                     except FillTextInstead:
                         self._audit.append("fill.text_instead", request_id=request.id, origin=origin)
                         raise  # a choice, not a no: nothing has to cool down

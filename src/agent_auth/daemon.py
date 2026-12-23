@@ -1337,6 +1337,7 @@ class FillIn(BaseModel):
     page: str = ""  # the path of the page in the tab, for the phone
     tab_title: str = ""
     guard: str = ""  # set by the native host when it runs in a guarded Chrome
+    fields: dict | None = None  # what the page calls the fields the agent pointed out
 
 
 async def _hung_up(request: Request) -> None:
@@ -1399,14 +1400,30 @@ async def _while_chrome_waits(request: Request, wish_id: str | None, work, late=
 
 @app.post("/browser/fill")
 async def browser_fill(body: FillIn, request: Request):
-    return await _while_chrome_waits(request, body.agent_request, _browser_fill(body))
+    return await _while_chrome_waits(request, body.agent_request, _until_moved_on(body))
+
+
+async def _until_moved_on(body: FillIn):
+    """The fill, unless the page goes on without an answer while the phone is asked: then the request comes off it."""
+    wish = _broker().agent_fills.waiting(body.agent_request) if body.agent_request else None
+    if wish is None or wish.ask is None:
+        return await _browser_fill(body)
+    work, moved = asyncio.create_task(_browser_fill(body)), asyncio.create_task(wish.moved.wait())
+    try:
+        await asyncio.wait({work, moved}, return_when=asyncio.FIRST_COMPLETED)
+        return work.result() if work.done() else {"status": "moved_on"}
+    finally:
+        moved.cancel()
+        if not work.done():
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
 
 
 async def _browser_fill(body: FillIn):
     from pydantic import ValidationError
 
-    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillRejected, FillTextInstead, wire
-    from agent_auth.approvals.models import FillBrowser, Method, TextOffer
+    from agent_auth.approvals.fill import FILL_METHODS, FillDenied, FillError, FillPicked, FillRejected, FillTextInstead, page_fields, wire
+    from agent_auth.approvals.models import FillBrowser, Method, PageAsk, TextOffer
 
     origin, site = _fill_site(body.url)
     if not site.fill_in_browser:
@@ -1444,7 +1461,9 @@ async def _browser_fill(body: FillIn):
         if not methods or set(methods) - FILL_METHODS or allowed != methods:
             return {"status": "refused", "detail": "policy does not allow filling that here"}
     # The seed goes along, sealed to the phone, unless policy keeps such codes from here.
-    ours = not sent_out and all(_phone_answers(rules, account) for rules in both)
+    # Nor does it go where the page asks for anything but one code.
+    odd = asked is not None and asked.ask is not None and (asked.ask["kind"] != "code" or len(asked.ask["inputs"]) != 1)
+    ours = not sent_out and not odd and all(_phone_answers(rules, account) for rules in both)
     codes = vault.phone_codes(login_origin or origin, body.account) if ours and Method.OTP in methods else []
     stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
     if not stored and not login_origin and not _code_may_be_asked(origin):
@@ -1471,9 +1490,10 @@ async def _browser_fill(body: FillIn):
         # The agent hears how its request ended from here when the phone said
         # no; after an approval, from the extension once it has filled.
         if wish is not None:
-            before = ("In agent-auth's private window the site took the password and then wanted a code. The tab is not signed in:"
-                      if wish.privately else "The password was filled and the page now asks for a code, but")
-            said = f"{before} {detail}" if wish.follows else detail
+            wants = "something else before it goes on" if wish.ask and wish.ask["kind"] != "code" else "a code"
+            before = (f"In agent-auth's private window the site took the password and then wanted {wants}. The tab is not signed in:"
+                      if wish.privately else f"The password was filled and the page now asks for {wants}, but")
+            said = f"{before} {detail}. Do not send the login again" if wish.follows else detail
             broker.agent_fills.finish(wish.id, status, said)
         return {"status": status, "detail": detail}
 
@@ -1506,13 +1526,20 @@ async def _browser_fill(body: FillIn):
             code_origins=code_origins,
             follows=bool(wish and wish.follows),
             codes=codes,
-            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and all(rules.allows(Method.OTP) for rules in both)),
+            can_text=bool(wish and methods == [Method.OTP] and not wish.texted and (not wish.ask or wish.offer or wish.ask["kind"] == "code") and all(rules.allows(Method.OTP) for rules in both)),
             text_offer=TextOffer(**wish.offer) if wish and wish.offer and not wish.texted else None,
             texted=bool(wish and wish.texted),
-            again=bool(wish and wish.again),
+            again=bool(wish and wish.repeats),
+            ask=PageAsk(**wish.ask) if wish and wish.ask else None,
+            fields=page_fields(body.fields) if wish and wish.fields and not wish.ask else None,
         )
-        if link == "ask":
+        if wish is not None and wish.ask:
+            wish.answered = True
+        if link == "ask" and decision.link:
             broker.links.add(login_origin, origin, decision.link, decision.device_id)
+    except FillPicked as e:
+        wish.answered = True  # the request goes on: the extension presses it, then asks about what follows
+        return {"status": "picked", "picked": e.picked}
     except FillTextInstead:
         wish.to_text = True  # the request goes on: the extension tells the site, then asks for the texted code
         return {"status": "text_instead"}
@@ -1592,7 +1619,7 @@ def _refused_for(origin: str) -> bool:
     return site.blocked or not site.fill_in_browser or not site.agent_fill or broker.agent_fills.blocked(origin)
 
 
-_AGENT_FILL_KINDS = {"password": "password", "login": "password", "code": "totp", "phone_code": "otp"}
+_AGENT_FILL_KINDS = {"password": "password", "login": "password", "code": "totp", "phone_code": "otp", "step": "otp"}
 
 def _stored_nearby(origin: str) -> str:
     """For "nothing is stored here": whether a login is stored for a neighbouring address of the same site.
@@ -1623,6 +1650,7 @@ class AgentFillIn(BaseModel):
     reason: str = ""
     browser: str | None = None  # the name of the Chrome the agent is driving; needed where several are linked
     guard: str = ""  # instead of a name: the Chrome this guard started. Only the guard and that Chrome know it
+    fields: str = ""  # JSON: the boxes and buttons the agent means, by selector or visible name (approvals/fill.py, agents_fields)
 
 
 @app.post("/browser/agent-fill")
@@ -1632,8 +1660,13 @@ async def browser_agent_fill(body: AgentFillIn, request: Request):
 
 async def _browser_agent_fill(body: AgentFillIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.fill import agents_fields
     from agent_auth.approvals.models import Method
 
+    try:
+        fields = agents_fields(body.fields, body.fill == "step") if body.fields else None
+    except ValueError as e:
+        return {"status": "refused", "detail": f"{e}. The phone was not asked."}
     _refuse_blocked(body.url)
     origin, site = _fill_site(body.url)
     broker = _broker()
@@ -1647,7 +1680,7 @@ async def _browser_agent_fill(body: AgentFillIn):
     if body.fill == "passkey":
         return await _agent_passkey(origin, site, body)
     if body.fill not in _AGENT_FILL_KINDS:
-        raise HTTPException(400, "fill must be one of: password, login, code, phone_code, passkey")
+        raise HTTPException(400, "fill must be one of: password, login, code, phone_code, step, passkey")
     method = Method(_AGENT_FILL_KINDS[body.fill])
     if not site.allows(method):
         return {"status": "refused", "detail": f"policy does not allow {method.value} on {origin}"}
@@ -1678,7 +1711,7 @@ async def _browser_agent_fill(body: AgentFillIn):
     try:
         out = await broker.agent_fills.ask(
             origin=origin, url=body.url[:2048], account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard,
-            login_origin=login_origin, sent_out=sent_out,
+            login_origin=login_origin, sent_out=sent_out, step=body.fill == "step", fields=fields,
         )
         return {**out, "account": account, "by_default": by_default}
     except AgentFillRefused as e:
@@ -2286,6 +2319,8 @@ class AgentFillStep(BaseModel):
     id: str
     url: str
     again: bool = False  # the page did not take the code, or wants a second one
+    ask: dict | None = None  # what the page wants at this step, in its own words
+    sent: bool = False  # the way the owner just chose has the site send a code
     offer: dict | None = None  # the site can text a code: its button for that, and what it says beside it
 
 
@@ -2299,7 +2334,7 @@ async def browser_agent_fill_step(body: AgentFillStep):
     Called again once the site was told to text a code, if that was the owner's answer.
     """
     from agent_auth.approvals.agent_fill import AgentFillRefused
-    from agent_auth.approvals.fill import plain
+    from agent_auth.approvals.fill import page_ask, plain
     from agent_auth.approvals.models import Method
     from agent_auth.policy.same_site import same_site
 
@@ -2318,16 +2353,19 @@ async def browser_agent_fill_step(body: AgentFillStep):
     offer = None
     if body.offer is not None:
         offer = {k: plain(str(body.offer.get(k) or ""))[:most] for k, most in (("button", 80), ("says", 500))}
+    ask = None
+    if body.ask is not None and (ask := page_ask(body.ask)) is None:
+        return {"status": "refused", "detail": "nothing on that page can be put to the owner"}
     home = broker.policy.for_origin(stored_for)
     # A second try is typed, or worked out by the phone: the stored code was just turned down.
-    has_seed = not body.again and not wish.to_text and offer is None and login is not None and login.has_totp
+    has_seed = not body.again and not wish.to_text and offer is None and ask is None and not body.sent and login is not None and login.has_totp
     method = next((m for m, able in ((Method.TOTP, has_seed), (Method.OTP, True)) if able and site.allows(m) and home.allows(m)), None)
     if method is None and not wish.to_text and offer is None and _phone_answers(site, login) and _phone_answers(home, login):
         method = Method.OTP  # texted codes are off here, but this one is the authenticator's
     if method is None or (origin != stored_for and broker.links is None):
         return {"status": "refused", "detail": f"policy does not allow codes on {origin}"}
     try:
-        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "", offer, body.again)
+        broker.agent_fills.next_step(body.id, origin, [method.value], stored_for if origin != stored_for else "", offer, body.again, ask, body.sent)
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
     return {"status": "ok", "methods": [method.value]}
@@ -2386,6 +2424,16 @@ async def browser_agent_fill_open(body: AgentFillOpen):
     """Whether anybody still waits for this request. Asked just before a session is put into the owner's tab."""
     wish = _broker().agent_fills.waiting(body.id)
     return {"status": "ok", "open": wish is not None and not wish.outcome.done() and not wish.gone.is_set()}
+
+
+class AgentFillMoved(BaseModel):
+    id: str
+
+
+@app.post("/browser/agent-fill/moved")
+async def browser_agent_fill_moved(body: AgentFillMoved):
+    """The page went on while the phone was asked about it."""
+    return {"status": "ok", "known": _broker().agent_fills.moved_on(body.id)}
 
 
 class AgentFillLost(BaseModel):

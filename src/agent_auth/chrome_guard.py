@@ -77,8 +77,8 @@ TOOLS: dict[str, frozenset[str]] = {
     "handle_dialog": frozenset({"pageId", "action", "promptText"}),
     "resize_page": frozenset({"pageId", "width", "height"}),
 }
-KINDS = ("session", "password", "login", "code", "phone_code", "passkey")
-PUTS_SECRET_IN_PAGE = frozenset({"password", "login", "code", "phone_code"})
+KINDS = ("session", "password", "login", "code", "phone_code", "step", "passkey")
+PUTS_SECRET_IN_PAGE = frozenset({"password", "login", "code", "phone_code", "step"})
 
 MAX_CALL_MS = 30_000  # the longest wait an agent may ask of one call, so that a fill can wait it out
 DRAIN_S = 40.0
@@ -112,7 +112,9 @@ SIGN_IN = types.Tool(
         "(fills and sends the form; use it when session answers not_accepted or failed), 'login' (the same, and the "
         "authenticator code if the site asks for one). If the page asks for a code right after the password, the user's "
         "phone is asked for it within the same call: do not ask for it yourself or look for it in their messages. 'code' (authenticator code), 'phone_code' (a code the user "
-        "types on their phone), 'passkey'. account: only when several are stored for the site and none is its default.\n\n"
+        "types on their phone), 'step' (the page wants something else before it lets the user in: a choice, an answer, a "
+        "yes in an app; the user is shown the page's words), 'passkey'. account: only when several are stored for the site and none is its default. "
+        "fields: which boxes and buttons you mean; give it whenever you can tell from the page, except with session and passkey.\n\n"
         "If the answer is denied, off, refused, not_allowed or not_accepted, do not retry the same way: tell the user. "
         "second_step_needed: the site took the login and wants something more, so it is not signed in: tell the user what "
         "the page asks for. unconfirmed: look at the page to see whether it is signed in. "
@@ -125,6 +127,17 @@ SIGN_IN = types.Tool(
             "fill": {"type": "string", "enum": list(KINDS), "default": "session"},
             "account": {"type": "string"},
             "reason": {"type": "string", "description": "One plain sentence for the user: what you need the login for."},
+            "fields": {
+                "type": "object",
+                "description": "Each a CSS selector or the exact visible name of one thing on the page now: username, password, code, "
+                "button (the one that sends them on). Of a row of one-digit boxes, the first. Where only the name is asked for, leave password out. "
+                "With fill=step: boxes (a list of all boxes and dropdowns) or choices (a list of all ways to go on, or boxes to tick), and button where one sends that on. Never a value.",
+                "properties": {
+                    **{k: {"type": "string"} for k in ("username", "password", "code", "button")},
+                    **{k: {"type": "array", "items": {"type": "string"}} for k in ("boxes", "choices")},
+                },
+                "additionalProperties": False,
+            },
         },
         "required": ["url"],
     },
@@ -249,7 +262,7 @@ class Guard:
         if self._busy:
             return _text(WITHDRAWN if self._given_up else PAUSED, error=True)
         origin = origin_of(url)
-        if self._held and (self._shut == STUCK or origin != self._held[0] or kind not in ("code", "phone_code")):
+        if self._held and (self._shut == STUCK or origin != self._held[0] or kind not in ("code", "phone_code", "step")):
             return _text(self._shut, error=True)
         self._busy, self._given_up = True, False
         carried, self._held = self._held, None
@@ -293,6 +306,8 @@ class Guard:
         path = "/browser/agent-session" if kind == "session" else "/browser/agent-fill"
         if kind != "session":
             body["fill"] = kind
+            if a.get("fields"):
+                body["fields"] = json.dumps(a["fields"], sort_keys=True)
         try:
             answer = await self._ask_unless_given_up(path, body)
             unsure = answer["status"] == "unavailable"

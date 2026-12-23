@@ -111,6 +111,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
             if message.get("agent_request") is not None:
                 body["agent_request"] = str(message["agent_request"])
                 body["tab_title"] = str(message.get("tab_title") or "")[:120]
+                body["fields"] = message.get("fields")
             r = http.post("/browser/fill", json=body, timeout=LONGEST_S)
         elif kind == "session":
             body = {
@@ -142,7 +143,9 @@ def handle(message: dict, http: httpx.Client) -> dict:
         elif kind == "agent_next":
             r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80], "guard": guard_id()}, timeout=40.0)
         elif kind == "agent_step":
-            r = http.post("/browser/agent-fill/step", json={"id": str(message.get("request", "")), "url": str(message.get("url", "")), "offer": message.get("offer"), "again": message.get("again") is True})
+            r = http.post("/browser/agent-fill/step", json={"id": str(message.get("request", "")), "url": str(message.get("url", "")), "offer": message.get("offer"), "again": message.get("again") is True, "ask": message.get("ask"), "sent": message.get("sent") is True})
+        elif kind == "agent_moved":
+            r = http.post("/browser/agent-fill/moved", json={"id": str(message.get("request", ""))})
         elif kind == "agent_window":
             r = http.post("/browser/agent-fill/window", json={"id": str(message.get("request", "")), "url": str(message.get("url", ""))[:2048], "allowed": message.get("allowed") is True})
         elif kind == "agent_open":

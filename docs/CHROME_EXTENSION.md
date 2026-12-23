@@ -219,6 +219,13 @@ What happens when it asks:
    sign-in field after five seconds, is for signing up, or has a password
    field with neither a form nor a sign-in button. After you approve, the tab
    is checked again and filled only if it is still on that site.
+   The agent can also say which boxes and buttons it means, with `fields`: a
+   selector or the visible name of each (`username`, `password`, `code`,
+   `button`; for a `step`, `boxes` or `choices`). It has looked at the page, and
+   agent-auth cannot know every page by rules. agent-auth checks them, tells the
+   agent what is wrong with one that will not do, without ringing your phone, and
+   shows you what the page calls them. In a trial with 40 made-up pages that
+   neither had seen, 29 worked without this and 37 with it.
 3. Your phone shows **Requested by the agent, not by you**, the site and
    account, the agent's reason marked as unverified, the page's title, and four
    digits. The same digits are on the extension's toolbar button.

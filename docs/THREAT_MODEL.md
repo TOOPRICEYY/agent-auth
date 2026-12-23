@@ -347,6 +347,26 @@ the extension changes:
   the extension, and the agent hears how it ended. On by default;
   `agent_fill = false` per site, the phone's "never
   for this site", or withholding the extension's site access turns it off.
+- **The agent can name the boxes and buttons it means (`fields`), but not a
+  value.** Pages differ too much for rules to know them all, so its word is
+  taken for *which* box, and checked for whether that box will do. It may be
+  wrong, or talked into it by a page. A name has to fit exactly one thing that
+  can be seen. The password only goes into a box that hides it, and not into one
+  for a new password, a security question, or a form that is plainly less the
+  sign-in than another on the page. A code does not go into a chat, a card
+  number or a postcode. The button has to belong with the box, and must not pay, delete, post,
+  show the password, or send things to another address; if a
+  press does make the password readable, it is taken out at once. All this is
+  checked before the phone rings and again at each thing typed. The phone shows
+  what the *page* calls each part, and says where agent-auth would have used
+  others. The named button counts for the page it was named on only. With
+  `fill="step"` all the choices named are offered or none, a word inside a
+  button counts as the whole button, and what else could be pressed on the page
+  is listed. A form that sends to another
+  address is refused where the agent named it, and otherwise used only if the
+  page has no other. What is left: labels are the page's words. Where strangers can
+  write *forms* into a site's pages, one with a password box and no better one
+  beside it looks to the phone like the sign-in.
 - **The agent can change which account a site uses by default.** That is the
   one setting it can change, and it gives it no reach: it could always name
   any account it can list, and each sign-in is approved on a screen that names
@@ -439,6 +459,25 @@ the extension changes:
   page, so they can lie; long ones are cut and say so.
 - **A code that was not taken is asked for again**, at most twice in a request.
   The password is never sent again.
+- **Whatever else a page asks for is answered on the phone, in the page's
+  words.** A security question, which number to use, a number to match in an
+  app, new terms: the extension reads what there is to fill in or to choose
+  and the words around it, and knows nothing of what they mean. The page is
+  read again before each press, and nothing goes on if terms, a price, a
+  ticked box, the button's name or the address it goes to changed since; the
+  owner is then shown the new state. What a form would send along with the
+  answer is listed: values, ticks and preset choices. A ticked "trust this
+  browser" is unticked. Buttons that pay, buy, delete or sign up are named but
+  cannot be chosen. An answer goes only into the boxes that were shown, never
+  into an address, and is cleared from the page if the page does not go on.
+  It is asked for again once if it was turned down, and at most four are given
+  in one sign-in. The agent is told how it ended, not what was asked or
+  answered. What stays open: the words come from the page (or from an agent
+  that can write into it) and can lie; a script on the page can send an answer
+  anywhere, as with a password; words in a picture, a drawing or a frame are
+  not read, and then the phone says that the page has more; hidden fields are
+  not listed; and an agent that reads the page while the answer is in it can
+  read the answer, unless it is behind the guard.
 - **Texted codes are only as private as your messages.** agent-auth takes them
   from your phone, sealed to the extension, and never reads Messages. An
   agent with access to Messages or mail on the computer can read them there,
