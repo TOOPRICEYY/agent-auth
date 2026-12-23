@@ -398,7 +398,7 @@ finish() {  # hand what the service account built to root, with nothing special 
     # Marks such as "cannot be changed" (uchg), and access control lists: a
     # second set of permissions that chown and chmod 755 leave in place, so
     # the account that built it could still write.
-    chflags -hR 0 "$1"
+    find "$1" -exec /usr/bin/chflags -h 0 {} +  # one by one: chflags and chmod take -h or -R, not both
     chown -hR root "$1"
     find "$1" -exec /bin/chmod -h -N {} +
   fi
