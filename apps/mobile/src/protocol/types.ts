@@ -290,6 +290,8 @@ export interface FillRequest {
   texted?: boolean;
   /** The page asks once more after it was given a code: that one was not taken, or it wants another. */
   again?: boolean;
+  /** The page is in agent-auth's own browser: `browser` holds a key made for this request, which no camera has seen. */
+  own_browser?: boolean;
   /** What the page asks at this step, for the person to answer here. See fill/ask.ts. */
   ask?: PageAsk;
   /** The agent, not agent-auth, chose which boxes on the page to use. */

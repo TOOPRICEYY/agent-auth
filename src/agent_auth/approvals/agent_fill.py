@@ -94,11 +94,16 @@ class Wish:
     taken_by: str = ""  # the name of the Chrome that took it
     outcome: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
+    @property
+    def in_open_tab(self) -> bool:
+        """Asked on agent-auth's page for a tab as it is. Nothing may be typed there: whoever asked can read it, and no guard is watching."""
+        return bool(self.asked_on) and self.kind == "fill" and not self.privately
+
     def public(self) -> dict:
         out = {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
         if self.kind == "fill":
             return {**out, **({"step": True} if self.step else {}), **({"fields": self.fields} if self.fields else {})}
-        return {**out, "kind": self.kind, **({"button": self.button} if self.button else {})}
+        return {**out, "kind": self.kind, **({"button": self.button} if self.button else {}), **({"fields": self.fields} if self.fields else {})}
 
 
 MOST_OFFERS = 3
@@ -449,6 +454,10 @@ class AgentFills:
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish
+
+    def longer(self, wish: Wish) -> None:
+        """The owner is asked for one more step of a hand-over: time for that answer, and for finishing after it."""
+        wish.expires_at = max(wish.expires_at, self._clock() + self._answer_within_s() + WISH_ROOM_S)
 
     def in_private(self, wish_id: str, methods: list[str]) -> Wish:
         """A hand-over that agent-auth's own browser cannot do goes on as a fill in the extension's private window, once.

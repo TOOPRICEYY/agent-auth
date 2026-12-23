@@ -16,9 +16,14 @@ The page itself has no power, which is what keeps this small:
     that call, and neither can the agent's token.
   * The request is for the Chrome the button was pressed in: that Chrome's
     extension is what makes it.
-  * Hand-over and passkeys only. Nothing here can put a password or a code into
-    a page, because an agent that drives the browser could read it there and no
-    guard is watching.
+  * Nothing here can put a password, a code or an answer into an open tab,
+    because an agent that drives the browser could read it there and no guard
+    is watching. Signing in, and what the site asks its owner on the way,
+    happens in agent-auth's own browser or a private window. In a tab as it is,
+    the owner can only choose among what the page offers, or say go on
+    (Wish.in_open_tab, checked by the daemon at each step).
+  * What an agent types here are names of boxes and buttons, never values, and
+    they are checked as those of its tool are (approvals/fill.py, agents_fields).
 
 Who pressed is not known: an agent, or a person at that Chrome. The phone is
 told where the request came from (`asked_on`) and says no more than that.
@@ -59,8 +64,20 @@ HEADERS = {
 }
 
 
+_SAID_HERE = (
+    ("or leave `fields` out", "or leave those boxes empty"),
+    ("with fill=step", "with “Pass on what the site asks now”"),
+    ("name it in `fields` as `boxes` or `choices`", "name its choices on this page"),
+    ("What you named in `fields` could not be used: each entry of `boxes` and `choices`", "The choices you named could not be used: each"),
+    ("A sign-in form is asked for with fill=login.", "For a sign-in form, use “Sign in”."),
+    ("`fields`", "what was named"),
+)
+
+
 def for_the_page(detail: str) -> str:
     """How it ended, without advice to use tools that whoever reads the page does not have."""
     sentences = re.split(r"(?<=[.!?])\s+", detail.strip())
     kept = [s for s in sentences if "fill_in_my_browser" not in s and "sign_in_my_browser" not in s]
+    for tool, here in _SAID_HERE:
+        kept = [s.replace(tool, here) for s in kept]
     return re.sub(r" ?\(In “[^”]*”\.\)$", "", " ".join(kept))  # which Chrome: the one the page is in

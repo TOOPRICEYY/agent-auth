@@ -57,7 +57,7 @@ from agent_auth.approvals.models import (
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
-from agent_auth.policy.budget import ANSWER_WITHIN_S
+from agent_auth.policy.budget import ANSWER_WITHIN_S, PromptBudget, spend_from
 
 FILL_METHODS = frozenset({Method.PASSWORD, Method.TOTP, Method.OTP})
 # Shorter than the agent's ten minutes: here the person is the one asking, and
@@ -238,6 +238,7 @@ def build_request(
     again: bool = False,
     ask: PageAsk | None = None,
     fields: ChosenFields | None = None,
+    own_browser: bool = False,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -266,6 +267,7 @@ def build_request(
         again=again or None,
         ask=ask,
         fields=fields,
+        own_browser=own_browser or None,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -336,7 +338,7 @@ def accept(
         raise FillRejected("the phone did not fill in the boxes")
     elif request.wants_otp and not waits and decision.otp is None:
         raise FillRejected("no code came back from the phone")
-    if not decision.browser_mac:
+    if not decision.browser_mac and not request.own_browser:
         raise FillRejected("the answer carries no proof for the extension")
     return decision
 
@@ -421,7 +423,13 @@ class BrowserFills:
         again: bool = False,
         ask: PageAsk | None = None,
         fields: ChosenFields | None = None,
+        own_browser: bool = False,
+        also_from: PromptBudget | None = None,
     ) -> tuple[SignedFillRequest, FillDecision]:
+        """`also_from`: a limit of the asker's own, spent and given back along with the shared one.
+
+        `own_browser`: `browser` is agent-auth's own, with a key made for this one question.
+        """
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
         if self._locked():
@@ -437,7 +445,8 @@ class BrowserFills:
             # One at a time is what makes the match code meaningful: there is
             # never a second request on the phone to confuse with yours.
             raise FillUnavailable("another fill is waiting for the phone; answer or deny that one first")
-        if self._budget is not None and (why := self._budget.spend(origin)):
+        budgets = [b for b in (also_from, self._budget) if b is not None]
+        if why := spend_from(budgets, origin):
             self._audit.append("fill.over_budget", origin=origin)
             raise FillUnavailable(f"{why}. Do not retry; tell the user.")
         self._busy = True
@@ -465,6 +474,7 @@ class BrowserFills:
             again=again,
             ask=ask,
             fields=fields,
+            own_browser=own_browser,
         )
         request = self._asking = signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at
@@ -480,8 +490,9 @@ class BrowserFills:
             try:
                 await asyncio.gather(*(c.deliver(signed) for c in self._channels))
             except ChannelUnavailable as e:
-                if self._budget is not None and not e.may_have_rung:
-                    self._budget.refund()  # nothing rang
+                if not e.may_have_rung:
+                    for budget in budgets:
+                        budget.refund()  # nothing rang
                 raise
             waits = [
                 asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedFillDecision, admit=partial(self._counts, request)))

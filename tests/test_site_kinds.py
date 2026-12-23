@@ -44,18 +44,31 @@ FINISHED = {
     "text or call": (send("<button name=way value=text>Text me at •••• 1234</button><button name=way value=call>Call me</button>"), "work"),
     "round buttons": (send("<label><input type=radio name=way value=text> Text message to •••• 1234</label><label><input type=radio name=way value=email> E-mail g•••@mail.com</label><button>Send code</button>"), "work"),
 }
+OK = "/Authentication/SecondaryValidation/ok"
+# A page that waits for something done elsewhere looks now and then whether it was, as such pages do.
+POLLS = "<script>setInterval(() => fetch('/approved').then((r) => r.text()).then((t) => { if (t === 'yes') location = '/home'; }), 500)</script>"
+
+
+def go(inside: str, heading: str, words: str = "") -> str:
+    return titled("Portal", f'<h1>{heading}</h1><p>{words}</p><form method=post action="{OK}">{inside}</form>')
+
+
+# What the site shows, what its owner does on the phone (the answer typed, the choice picked, or DONE elsewhere), and what the site then got.
+DONE = object()
+ANSWERED = {
+    "a security question": (check("<label>What was your first pet? <input name=answer></label><button>Continue</button>", "", "Security question"), {"i0": "Rex the dog"}, ("answer", "Rex the dog")),
+    "two phone numbers": (send("<button name=way value=1>Text •••• 1234</button><button name=way value=2>Text •••• 9876</button>"), "9876", ("way", "2")),
+    "only e-mail, once asked": (send("<button name=way value=email>Email a code to g•••@mail.com</button>"), "Email", ("way", "email")),
+    "new terms": (go("<button name=terms value=yes>I agree</button><button name=terms value=no>Decline</button>", "We updated our terms", "Please accept our new terms to continue to your account."), "I agree", ("terms", "yes")),
+    "a question about staying signed in": (go("<button name=stay value=yes>Yes</button><button name=stay value=no>No</button>", "Stay signed in?"), "No", ("stay", "no")),
+    "in German": (send("<button name=way value=sms>SMS an •••• 1234</button>", "Wie möchten Sie den Code erhalten?", "Bestätigen Sie Ihre Identität"), "SMS", ("way", "sms")),
+    "an e-mailed link": (titled("Portal", f"<h1>Check your email</h1><p>We sent a link to g•••@mail.com. Open it to go on.</p>{POLLS}"), DONE, None),
+    "a number to match": (titled("Portal", f"<h1>Approve sign in request</h1><p>Open your Authenticator app and enter the number shown to sign in.</p><p style='font-size:40px'>42</p>{POLLS}"), DONE, None),
+}
 NOT_FINISHED = {
-    "a security question": (check("<label>What was your first pet? <input name=answer></label><button>Continue</button>", "", "Security question"), "security question"),
-    "an e-mailed link": (titled("Portal", "<h1>Check your email</h1><p>We sent a link to g•••@mail.com. Open it to go on.</p>"), "link it sent by e-mail"),
-    "a number to match": (titled("Portal", "<h1>Approve sign in request</h1><p>Open your Authenticator app and enter the number shown to sign in.</p><p style='font-size:40px'>42</p>"), "number that its page shows"),
     "a security key": (titled("Portal", "<h1>Insert your security key</h1><p>Then touch it.</p>"), None),
-    "two phone numbers": (send("<button name=way value=1>Text •••• 1234</button><button name=way value=2>Text •••• 9876</button>"), "how to send"),
-    "only e-mail, once asked": (send("<button name=way value=email>Email a code to g•••@mail.com</button>"), "how to send"),
     "a locked account": (titled("Portal", "<h1>Your account is locked</h1><p>Call us.</p>"), None),
     "a new password first": (titled("Portal", "<h1>Your password has expired</h1><form method=post action=/x>New password <input type=password name=a autocomplete=new-password> Again <input type=password name=b autocomplete=new-password><button>Save</button></form>"), "choose a new one"),
-    "new terms": (titled("Portal", "<h1>We updated our terms</h1><button>I agree</button>"), None),
-    "a question about staying signed in": (titled("Portal", "<h1>Stay signed in?</h1><button>Yes</button><button>No</button>"), None),
-    "in German": (titled("Portal", "<h1>Bestätigen Sie Ihre Identität</h1><p>Wie möchten Sie den Code erhalten?</p><button>SMS an •••• 1234</button>"), None),
 }
 
 
@@ -75,7 +88,20 @@ def rig(shared):
     shared.done()
 
 
-def phone_only(rig, account: str) -> str:
+def step(rig, asked: SignedFillRequest, does, seen: list) -> None:
+    """The owner answers a step in the page's own words."""
+    ask = asked.request.ask
+    seen.append(ask)
+    assert asked.request.own_browser and not asked.request.keys
+    if ask.inputs:
+        rig.text_me(asked, answers=does if isinstance(does, dict) else {ask.inputs[0].id: rig.site.code})
+    elif does is DONE:
+        rig.site.approve_all()  # in the site's own app, or by opening its link; the phone's screen is left alone
+    else:
+        rig.text_me(asked, pick=next(c.id for c in ask.choices if does is None or does in c.label))
+
+
+def phone_only(rig, account: str, does=None, asks: list | None = None) -> str:
     """Press, then answer the phone until the page says how it ended."""
     page = rig.press(account=account)
     seen = {rig.phone_answers_session().request.id}
@@ -90,7 +116,8 @@ def phone_only(rig, account: str) -> str:
                 continue
             seen.add(request["id"])
             if request.get("kind") == "browser_fill":
-                rig.text_me(SignedFillRequest.model_validate(waiting["envelope"]))
+                asked = SignedFillRequest.model_validate(waiting["envelope"])
+                step(rig, asked, does, asks if asks is not None else []) if asked.request.ask else rig.text_me(asked)
             else:
                 rig.enter(SignedRequest.model_validate(waiting["envelope"]), rig.site.code)
         time.sleep(0.2)
@@ -103,6 +130,18 @@ def test_finished_with_the_phone_alone(rig, name):
     said = phone_only(rig, account)
     assert ": signed in." in said, said
     assert rig.pending_ids() == []
+
+
+@pytest.mark.parametrize("name", ANSWERED)
+def test_a_step_in_the_pages_own_words_is_answered_on_the_phone(rig, name):
+    rig.site.ways, does, got = ANSWERED[name]
+    asks: list = []
+    said = phone_only(rig, "plain", does, asks)
+    print(name, "->", said, [a.model_dump() for a in asks])
+    assert ": signed in." in said, said
+    assert asks and "Rex" not in said and rig.pending_ids() == []
+    if got:
+        assert any(form.get(got[0]) == got[1] for _, form in rig.site.posts), rig.site.posts
 
 
 @pytest.mark.parametrize("name", NOT_FINISHED)

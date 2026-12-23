@@ -145,7 +145,8 @@ def phone_decide_fill(
         return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, fill.wire(decision)))
     from agent_auth.approvals.canonical import b64u_encode
 
-    decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())
+    if not request.own_browser:  # that key was never scanned, so there is nothing to prove to it
+        decision.browser_mac = b64u_encode(hmac.new(pin, fill.mac_input(decision), hashlib.sha256).digest())
     return SignedFillDecision(decision=decision, sig=signing.sign(phone.key, fill.wire(decision)))
 def add_approver(registry: DeviceRegistry, by: Phone, new: Phone, kind: str = "phone", machine_id: str = ""):
     """Pair `new` and have `by` sign for it, as the scan on the old phone does."""

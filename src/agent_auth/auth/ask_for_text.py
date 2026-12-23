@@ -15,11 +15,10 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from functools import cache
-from importlib.resources import files
 from typing import Any
 
 from agent_auth.auth import detect
+from agent_auth.auth.on_page import origin_frames, run
 from agent_auth.policy.engine import origin_of
 
 GIVE_UP_S = 25.0
@@ -37,22 +36,13 @@ class Way:
     idle: int = 0  # looks in a row that led to nothing
 
 
-@cache
-def _on_page() -> str:
-    source = files("agent_auth").joinpath("chrome_extension/page.js").read_text(encoding="utf-8")
-    start = source.index("export function onPage")
-    return source[start + len("export ") : source.index("\n}\n", start) + 2]
-
-
 async def _look(page: Any, origin: str, way: Way) -> list[dict]:
     """One look at each document of the site, stopping at the first where something was pressed or has to be asked."""
     seen = []
-    for frame in page.frames:
-        if origin_of(frame.url) != origin:
-            continue
+    for frame in origin_frames(page, origin):
         what = {"pressed": way.pressed, "sent": way.sent, "agreed": way.agreed, "idle": way.idle}
         try:
-            result = await frame.evaluate(f"([origin, what]) => {{ {_on_page()}; return onPage(origin, 'text', what); }}", [origin, what])
+            result = await run(frame, origin, "text", what)
         except Exception:  # between two pages
             break
         if result:
@@ -90,6 +80,6 @@ async def work(page: Any, origin: str, way: Way) -> dict | None:
 async def broken(page: Any) -> bool:
     """Whether the page is an error page, by the extension's own rule."""
     try:
-        return bool((await page.evaluate(f"(o) => {{ {_on_page()}; return onPage(o, 'look'); }}", origin_of(page.url))).get("broken"))
+        return bool((await run(page, origin_of(page.url), "look")).get("broken"))
     except Exception:  # between two pages, or closed
         return False

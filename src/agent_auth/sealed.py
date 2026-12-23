@@ -58,6 +58,11 @@ def _derive(shared: bytes, epk: bytes, recipient: bytes, info: bytes) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=epk + recipient, info=info).derive(shared)
 
 
+def public_key(key: ec.EllipticCurvePrivateKey) -> str:
+    """As it goes into a request, for others to seal to."""
+    return b64u_encode(_point(key.public_key()))
+
+
 def seal(recipient_pub: str, plaintext: bytes, info: bytes) -> SealedBox:
     return _seal(recipient_pub, plaintext, info, ec.generate_private_key(_CURVE), os.urandom(12))
 

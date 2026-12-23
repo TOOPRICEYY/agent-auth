@@ -120,6 +120,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "agent_request": str(message.get("agent_request", "")),
                 "tab_title": str(message.get("tab_title") or "")[:120],
                 "private_window": message.get("private_window") is True,
+                "fields": message.get("fields"),
             }
             r = http.post("/browser/session", json=body, timeout=LONGEST_S)
         elif kind == "passkey":
@@ -137,7 +138,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
             urls = [str(u)[:2048] for u in (message.get("urls") or [])][:100]
             r = http.post("/browser/page/sites", json={"urls": urls, "guard": guard_id()})
         elif kind == "page_ask":
-            body = {k: str(message.get(k) or "") for k in ("url", "account", "how", "browser")}
+            body = {k: str(message.get(k) or "") for k in ("url", "account", "how", "browser", "fields")}
             body["reason"], body["guard"] = str(message.get("reason") or "")[:200], guard_id()
             r = http.post("/browser/page/ask", json=body, timeout=LONGEST_S)
         elif kind == "agent_next":

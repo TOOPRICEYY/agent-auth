@@ -69,6 +69,8 @@ class AuthContext:
     approvals: Any = None  # ApprovalService
     agent: Any = None  # AgentInfo
     reason: str = ""
+    # The boxes and the button the agent pointed out, once they were found fit on this page (auth/named_fields.py).
+    named: Any = None
     # Other addresses of the site where the owner lets a code for this login be typed (approvals/links.py).
     code_origins: tuple[str, ...] = ()
 

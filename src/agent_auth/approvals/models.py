@@ -443,13 +443,25 @@ class FillRequest(BaseModel):
     )
     ask: PageAsk | None = Field(default=None, description="What the page asks for at this step. An approval must carry `screen: 2`.")
     fields: ChosenFields | None = Field(default=None, description="An approval must carry `screen: 2`.")
+    own_browser: Literal[True] | None = Field(
+        default=None,
+        description="The page is in agent-auth's own browser on the computer, not in the owner's Chrome. `browser.enc_public_key` is then a key the "
+        "computer made for this request alone, so there is no pin to match it against and no MAC to make. Only with an `ask`, never with keys, "
+        "a password or an authenticator's code: nothing that is stored may be sealed to it. An approval must carry `screen: 2`.",
+    )
+
+    @model_validator(mode="after")
+    def _own_browser_gets_nothing_stored(self):
+        if self.own_browser and (self.ask is None or self.keys or self.methods != [Method.OTP]):
+            raise ValueError("a request for agent-auth's own browser asks for what the page wants, and for nothing stored")
+        return self
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
 
 
-_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "again", "codes", "ask", "fields"})
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "again", "codes", "ask", "fields", "own_browser"})
 
 
 class SignedFillRequest(BaseModel):

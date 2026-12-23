@@ -23,6 +23,14 @@ class PasswordMethod:
         # because a redirect between detection and typing is the phishing case.
         ctx.policy.check_fill(page_url=ctx.page.url, account_origin=ctx.origin)
 
+        if ctx.named is not None and not ctx.sent:
+            named, ctx.named = ctx.named, None  # for the first page only
+            entered = await named.fill(ctx.page, login.username, login.password.reveal())
+            if entered is None:
+                return StepResult(StepStatus.NEEDS_HUMAN, "the boxes that were pointed out are not the same any more, so nothing was entered")
+            ctx.sent.update(dict.fromkeys(entered, 1))
+            return StepResult(StepStatus.ADVANCED, "submitted credentials")
+
         page = ctx.page
         user_box = page.locator(detect.USERNAME).first
         pass_box = page.locator(detect.PASSWORD).first

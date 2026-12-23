@@ -1,0 +1,272 @@
+"""A step of a sign-in in the page's own words, in the broker's own browser.
+
+After the password a site may want anything: an answer to a security question,
+which of two numbers to use, a number matched in an app, a link opened, new
+terms. The extension reads such a page and puts it to the owner's phone
+without knowing what it means (chrome_extension/page.js, step "ask"). This does
+the same where the broker signs in by itself, with the same page function, so
+there is one set of rules for what is shown and what may be pressed.
+
+The rules that matter are the page function's: it reads the page again before
+each press or answer and does nothing if it no longer says what the owner saw.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from agent_auth.auth.on_page import origin_frames, run
+from agent_auth.policy.engine import origin_of
+
+MOST_ASKS = 8  # in one sign-in
+MOST_ANSWERS = 4  # typed ones, whatever the page calls each question
+MOST_MOVES = 3  # how often a page may take its question back by itself
+MOVED_S = 15.0  # how long a page gets to go on after a choice or an answer,
+DONE_S = 45.0  # and after the owner said that it is done elsewhere
+HOLD_S = 3600.0
+LOOK_S = 0.4
+EMPTIED_LOOKS = 20  # about 8 s
+_TURNED_DOWN = re.compile(
+    r"\b(wrong|incorrect|invalid|try again|mistake|falsch|ung[üu]ltig|erneut|incorrecte?|invalide|erron[ée]e?|r[ée]essaye[rz]|incorrect[oa]|inv[áa]lid[oa]"
+    r"|int[ée]ntalo|errat[oa]|non valid[oa]|riprova|onjuist|ongeldig|opnieuw|felaktig|fel svar|forkert|nieprawid[łl]ow\w*|b[łl][ęe]dn\w*|nespr[áa]vn\w*)\b"
+    r"|\b(not|n.t) (match|recogni[sz]ed?|correct|valid|right)|正しくありません|間違|错误|錯誤|틀|неверн",
+    re.I,
+)
+_FROM_AN_APP = re.compile(r"\bapp\b|authenticat", re.I)
+
+
+@dataclass
+class Found:
+    """What the page asks, and how to know it again."""
+
+    frame: Any
+    document: str
+    at: str  # the address (origin) of the page it is on
+    read: dict
+
+    @property
+    def ask(self) -> dict:
+        return self.read["ask"]
+
+
+@dataclass
+class Said:
+    """The owner's answer. Exactly one of these."""
+
+    picked: str = ""
+    answers: dict[str, str] | None = None
+    done: bool = False  # done elsewhere: just go on
+
+
+@dataclass
+class Went:
+    """How the step ended."""
+
+    on: bool = False  # the page shows something else now: look again
+    sent: bool = False  # and what was chosen has the site send a code
+    stuck: str = ""  # it cannot be finished; why, in our words, for the agent
+
+
+async def read(page: Any) -> Found | None:
+    """What the page wants at this step, if it is something to put to its owner. Of several frames, one plainly about signing in."""
+    at, first = origin_of(page.url), None
+    for frame in origin_frames(page, at):
+        try:
+            found = await run(frame, at, "ask", name=True)
+        except Exception:  # between two pages, or not answering
+            continue
+        if not found or not found[1]:
+            continue
+        found = Found(frame, found[0], at, found[1])
+        if found.read.get("likely"):
+            return found
+        first = first or found
+    return first
+
+
+def _still(text: str) -> str:
+    """Without what runs down by itself: a clock, "send again in 30 seconds"."""
+    return re.sub(r"\d+(:\d\d|\W{0,3}(?=(s|sec|seconds?|min|minutes?)\b))", "#", text, flags=re.I)
+
+
+def same_question(a: Found | None, b: Found | None) -> bool:
+    """By what it asks for and what there is to choose, not by all its words."""
+    if a is None or b is None:
+        return False
+    boxes = lambda f: (f.ask["show"], [i["label"] for i in f.ask["inputs"]])  # noqa: E731
+    one, two = ([_still(c["label"]) for c in f.ask["choices"]] for f in (a, b))
+    return (
+        boxes(a) == boxes(b)
+        and (a.ask["kind"] == b.ask["kind"] or bool(one))
+        and (set(one) <= set(two) or set(two) <= set(one))
+        and bool(one) >= (bool(two) and a.ask["kind"] != "wait")
+    )
+
+
+async def went_on(page: Any, found: Found, within_s: float, answered: bool = False) -> bool:
+    """Wait for the page to show something other than `found`, and to have settled on it."""
+    until, gone, back = time.monotonic() + within_s, 0, 0
+    while time.monotonic() < until:
+        now = await read(page)
+        same = now is not None and now.document == found.document and same_question(now, found)
+        gone = 0 if same else gone + 1
+        if gone >= 3:
+            return True
+        # The same question, and the page says that it was wrong: no need to wait for more. A box that is only empty
+        # may be a slow page at work, so that takes longer: a right answer given twice can lock an account.
+        told = answered and same and any(_TURNED_DOWN.search(w) and w not in found.read["seen"]["words"] for w in now.read["seen"]["words"])
+        back = back + 1 if told or (answered and same and not now.read.get("holds")) else 0
+        if back >= (3 if told else EMPTIED_LOOKS):
+            return False
+        await asyncio.sleep(LOOK_S)
+    return False
+
+
+async def _pick(page: Any, found: Found, chosen: str) -> str:
+    """Press the choice as the owner saw it. "pressed", "changed" (nothing was sent on), or "stuck"."""
+    label = next((c["label"] for c in found.ask["choices"] if c["id"] == chosen), None)
+    if label is None:
+        return "changed"
+    for tried in range(12):
+        if origin_of(page.url) != found.at:
+            return "pressed" if tried else "changed"
+        what = {"sum": found.read["sum"], "body": found.read["body"], "id": chosen, "label": label, "tried": min(tried, 4)}
+        try:
+            result = await run(found.frame, found.at, "pick", what)
+        except Exception:
+            return "pressed" if tried else "changed"  # choosing it was enough: that page is gone
+        if not result or result.get("changed"):
+            return "changed"
+        if result.get("did") == "pressed":
+            return "pressed"
+        if result.get("blocked"):
+            return "stuck"
+        await asyncio.sleep(0.4 if tried else 1.0)  # what comes up with the choice may take a moment
+    return "stuck"
+
+
+NOT_SENT = {
+    "address": "the form would have put the answer into the page's address, so it was stopped",
+    "changed": "the page changed as the answer was typed, so its button was not pressed",
+    "incomplete": "the page's own check stopped it: something else is missing or has to be ticked",
+    "asleep": "the page kept its button switched off",
+    "not_that": "the page has a list or a date there, and the answer is not one of its entries",
+}
+
+
+async def _answer(page: Any, found: Found, answers: dict[str, str]) -> str:
+    """Type the owner's answers and send them on, if the page still says what they saw. Why not, or ""."""
+    if origin_of(page.url) != found.at:
+        return "changed"
+    try:
+        result = await run(found.frame, found.at, "fill", {"answers": answers, "sum": found.read["sum"]}, {"submit": True})
+    except Exception:
+        return "changed"
+    if not result or not result.get("filled"):
+        return "not_that" if (result or {}).get("refused") == "not_that" else "changed"
+    if result.get("auto") and await went_on(page, found, 4.0):  # boxes for one digit each nearly always send it by themselves
+        return ""
+    await asyncio.sleep(0.6)  # what comes up with the typing may take a moment
+    for _ in range(10):
+        await asyncio.sleep(0.4)
+        try:
+            did = await run(found.frame, found.at, "send", {"seen": found.read["seen"], "button": found.read["button"], "to": found.read["to"]})
+        except Exception:
+            return ""  # that page is gone: it has sent it on
+        if not did or did.get("gone") or did.get("sent"):
+            return ""
+        if did.get("changed"):
+            return "changed"
+        if did.get("blocked"):
+            return did["blocked"]
+    return "asleep"
+
+
+class Steps:
+    """The steps of one sign-in that are put to the owner. `put` asks the phone; it raises ApprovalError on a no."""
+
+    def __init__(self, put: Callable[[Found, bool], Awaitable[Said]]):
+        self._put = put
+        self._asks = self._answers = self._moves = self._down = 0
+        self._told: Found | None = None
+
+    async def take(self, page: Any, only_if_likely: bool = False) -> Went | None:
+        """Put what the page asks now to the owner and do what they say. None if there is nothing to ask."""
+        found, again = await read(page), False
+        if found is None or (only_if_likely and not found.read.get("likely")):
+            return None
+        while True:
+            if self._asks >= MOST_ASKS:
+                return Went(stuck="the site kept asking for more, and no more was put to the user")
+            typed = bool(found.ask["inputs"])
+            repeated = typed and same_question(found, self._told)
+            if (repeated and self._down >= 1) or (typed and self._answers >= MOST_ANSWERS):
+                return Went(stuck="the site asked the same again, so it most likely turned the user's answers down. Sites lock accounts after a few wrong ones, so do not ask again by yourself")
+            self._down += repeated
+            self._asks += 1
+            said = await self._ask(page, found, again or repeated)
+            if said is None:
+                return Went(on=True)
+            if said.picked:
+                label = next((c["label"] for c in found.ask["choices"] if c["id"] == said.picked), "")
+                did = await _pick(page, found, said.picked)
+                if did == "changed" and (now := await read(page)):
+                    # Something else shows now, perhaps because of the choice itself: terms, a price. The owner has not seen that.
+                    found, again = now, True
+                    continue
+                if did != "pressed":
+                    return Went(stuck="the user chose how to go on, but the page did not take it")
+                if not await went_on(page, found, MOVED_S) and found.ask["kind"] != "wait":
+                    return Went(stuck="the user chose how to go on, and that was pressed, but the page still showed the same")
+                return Went(on=True, sent=not _FROM_AN_APP.search(label))
+            if said.answers is None:
+                if await went_on(page, found, DONE_S):
+                    return Went(on=True)
+                return Went(stuck="the user said that it is done, but the page still waited for it. It may need the link opened, or the yes given, once more, or its link only works on the device it is opened on")
+            why = await _answer(page, found, said.answers)
+            self._answers += 1
+            moved = not why and await went_on(page, found, MOVED_S, answered=True)
+            if moved:
+                self._told = found
+                return Went(on=True)
+            await self._wipe(found)
+            now = await read(page)
+            if why == "changed" and now is not None:
+                found, again = now, True
+                continue
+            if why:
+                return Went(stuck=f"the user answered, but it was not sent on: {NOT_SENT.get(why, NOT_SENT['changed'])}")
+            self._told = found
+            if now is None:
+                return Went(on=True)
+            found = now
+
+    async def _ask(self, page: Any, found: Found, again: bool) -> Said | None:
+        """The phone's answer, or None if the page went on by itself, as when the owner approves in the site's own app."""
+        asked = asyncio.create_task(self._put(found, again))
+        moved = asyncio.create_task(went_on(page, found, HOLD_S)) if self._moves < MOST_MOVES else None
+        try:
+            await asyncio.wait({asked, *([moved] if moved else [])}, return_when=asyncio.FIRST_COMPLETED)
+            if asked.done():
+                return asked.result()
+            self._moves += 1
+            return None if moved.result() else await asked
+        finally:
+            for task in (asked, moved):
+                if task is not None and not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            if asked.done() and not asked.cancelled():
+                asked.exception()
+
+    @staticmethod
+    async def _wipe(found: Found) -> None:
+        try:
+            await run(found.frame, found.at, "wipe")
+        except Exception:
+            pass  # that page is gone, and the answer with it

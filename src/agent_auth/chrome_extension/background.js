@@ -723,6 +723,22 @@ async function agentFill(wish) {
   }
 }
 
+/** What is wrong with the names the agent gave for a login on this page, in words for it; "" if nothing is. Asks nobody. */
+async function namesTrouble(tabId, origin, fields) {
+  const good = (d) => (d.pointed?.any && !["password", "code", "username", "button"].some((k) => d.pointed.wrong[k] && d.pointed.wrong[k] !== "none") && !(d.pointed.wrong.button && fields.button) ? d : null);
+  const docs = await watch(tabId, origin, DRAW_MS, (all) => (all.some(good) ? all : null));
+  if (!docs) {
+    const seen = (await look(tabId, origin)).map((d) => d.pointed?.wrong ?? {});
+    const say = Object.keys(fields).map((k) => [k, seen.map((w) => w[k]).find((w) => w && w !== "none") ?? (seen.every((w) => w[k]) ? "none" : "")]).filter(([, w]) => w);
+    return `The fields you named could not be used. ${say.map(([k, w]) => `${k}: ${WRONG[w]}`).join(". ")}. Look at the page and name them again, by selector or visible name, or leave \`fields\` out. The phone was not asked.`;
+  }
+  if (docs.filter(good).length > 1) return "The fields you named are in more than one part (frame) of the page. Use narrower selectors. The phone was not asked.";
+  return "";
+}
+
+/** What the page calls the named fields: { parts, differs }, or null. */
+const namedOn = async (tabId, origin) => (await look(tabId, origin)).map((d) => d.pointed).find((x) => x?.any && x.parts.length) ?? null;
+
 async function agentFillHere(wish) {
   const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another fill is waiting for the phone in this browser.");
@@ -736,14 +752,8 @@ async function agentFillHere(wish) {
   if (wish.fields) pointedOut.set(tabId, wish.fields);
   if (wish.fields && !wish.step) {
     // Named by the agent: that and nothing else, so what is wrong with it is said before the phone is asked.
-    const good = (d) => (d.pointed?.any && !["password", "code", "username", "button"].some((k) => d.pointed.wrong[k] && d.pointed.wrong[k] !== "none") && !(d.pointed.wrong.button && wish.fields.button) ? d : null);
-    const docs = await watch(tabId, site.origin, DRAW_MS, (all) => (all.some(good) ? all : null));
-    if (!docs) {
-      const seen = (await look(tabId, site.origin)).map((d) => d.pointed?.wrong ?? {});
-      const say = Object.keys(wish.fields).map((k) => [k, seen.map((w) => w[k]).find((w) => w && w !== "none") ?? (seen.every((w) => w[k]) ? "none" : "")]).filter(([, w]) => w);
-      return done("nothing_filled", `The fields you named could not be used. ${say.map(([k, w]) => `${k}: ${WRONG[w]}`).join(". ")}. Look at the page and name them again, by selector or visible name, or leave \`fields\` out. The phone was not asked.`);
-    }
-    if (docs.filter(good).length > 1) return done("nothing_filled", "The fields you named are in more than one part (frame) of the page. Use narrower selectors. The phone was not asked.");
+    const trouble = await namesTrouble(tabId, site.origin, wish.fields);
+    if (trouble) return done("nothing_filled", trouble);
   }
   if (wish.step && (wish.fields || !(await look(tabId, site.origin)).some((d) => d.code))) {
     // Whatever the page asks for now, because the agent says that it asks for something.
@@ -914,6 +924,11 @@ async function askInItsWords(wish, found, at, done, before, more = {}) {
   }
   if (again) wish = { ...wish, turnedDown: (wish.turnedDown ?? 0) + 1 };
   const step = await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, ask: found.ask, ...more, ...(again ? { again } : {}) }).catch(() => null);
+  if (step?.final) {
+    // Nothing may be typed into this tab (asked from agent-auth's own page): said as it is, and the end of it.
+    await done("refused", `${before}${step.detail}.`);
+    return true;
+  }
   if (step?.status !== "ok") return false;
   const tab = await chrome.tabs.get(wish.tabId);
   const way = more.offer ? { ...wish.way, agreed: more.offer } : undefined;
@@ -933,6 +948,7 @@ async function nextOnPage(wish, tabId, done, before, sent) {
       if (step?.status === "ok") {
         return askAndFill({ ...wish, origin: at, methods: step.methods, way: undefined, found: undefined }, await chrome.tabs.get(tabId), { origin: at, url: `${at}/` }, done, before);
       }
+      if (step?.final) return done("not_accepted", `${before}The page now asks for a code. ${step.detail}.`);
     } else if (!shows.some((d) => d.password)) {
       const found = await readAsk(tabId, at);
       if (found?.likely && (await askInItsWords({ ...wish, tabId }, found, at, done, before))) return;
@@ -965,7 +981,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     // What the page calls the fields that the agent pointed out: the owner sees that, and only that is filled.
     // Names are for the page they were given for; a code asked for after the login is another one.
     if (before && !wish.found && !wish.fields?.code) pointedOut.delete(tabId);
-    const pointed = wish.fields && !wish.found && pointedOut.has(tabId) ? (await look(tabId, site.origin)).map((d) => d.pointed).find((x) => x?.any && x.parts.length) : null;
+    const pointed = wish.fields && !wish.found && pointedOut.has(tabId) ? await namedOn(tabId, site.origin) : null;
     const answer = await callHost({
       type: "fill",
       ...(pointed ? { fields: { parts: pointed.parts, differs: pointed.differs } } : {}),
@@ -1343,7 +1359,8 @@ const PRIVATE_ENDS = {
  */
 async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   const now = await chrome.tabs.get(tab.id).catch(() => null);
-  if (!now || !(await watch(tab.id, site.origin, DRAW_MS, (documents) => documents.some((d) => d.signIn)))) return false;
+  // Boxes that the agent named were found fit in this tab already.
+  if (!now || !(wish.fields || (await watch(tab.id, site.origin, DRAW_MS, (documents) => documents.some((d) => d.signIn))))) return false;
   const allowed = await isAllowed();
   const step = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed: false }).catch(() => null);
   if (step?.status !== "ok") return false;
@@ -1387,7 +1404,12 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   try {
     await settled(own.tabId);
     const form = (documents) => documents.some((d) => (d.password ? d.canSend : d.name));
-    if (!(await watch(own.tabId, site.origin, DRAW_MS, form))) return await failed("the site showed no sign-in form that can be filled, so the phone was not asked");
+    if (wish.fields) {
+      pointedOut.set(own.tabId, wish.fields);
+      // The same names on the same page. Where they do not fit here, the page is read by the rules, as without them.
+      if (await namesTrouble(own.tabId, site.origin, wish.fields)) pointedOut.delete(own.tabId);
+    }
+    if (!pointedOut.has(own.tabId) && !(await watch(own.tabId, site.origin, DRAW_MS, form))) return await failed("the site showed no sign-in form that can be filled, so the phone was not asked");
     let end = null;
     const secrets = [];
     const inside = { ...wish, kind: "fill", methods: begun.methods, privately: true, secrets, over: () => Boolean(own.lost), givenUp: () => own.giveUp(WINDOW_CLOSED) };
@@ -1441,6 +1463,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
     return await failed(`the sign-in did not finish: ${String(e?.message ?? e)}`);
   } finally {
     inPrivate = null;
+    pointedOut.delete(own.tabId);
     await shutIt();
   }
 }
@@ -1474,6 +1497,18 @@ async function agentSession(wish) {
   const { tab, site } = found;
   const tabId = tab.id;
   await awake(tab);
+  let named = null;
+  if (wish.fields) {
+    // Checked on the page the agent looked at. agent-auth's own browser opens the same one, and takes them if they fit there.
+    pointedOut.set(tabId, wish.fields);
+    try {
+      const trouble = await namesTrouble(tabId, site.origin, wish.fields);
+      if (trouble) return done("nothing_filled", trouble);
+      named = await namedOn(tabId, site.origin);
+    } finally {
+      pointedOut.delete(tabId);
+    }
+  }
   const keys = await ensureKeys();
   const ask = newAsk();
   const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true, closed: () => done("failed", CLOSED) };
@@ -1488,6 +1523,7 @@ async function agentSession(wish) {
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
       private_window: true,
+      ...(named ? { fields: { parts: named.parts, differs: named.differs } } : {}),
     });
     if (answer.status === "turned_away") {
       // The request is still open: the broker's own browser cannot do it, but this Chrome may.
@@ -1733,7 +1769,7 @@ chrome.runtime.onConnect.addListener((port) => {
     stop?.();
   });
 
-  async function ask({ origin, account, how, reason, page }) {
+  async function ask({ origin, account, how, reason, page, fields }) {
     const found = await tabFor(String(origin), page ? String(origin) + String(page) : "");
     if (!found) return { status: "wrong_tab", detail: "No tab is open on that site any more. Open it, then look again." };
     if (found.pages) return { status: "choose", pages: found.pages };
@@ -1751,7 +1787,7 @@ chrome.runtime.onConnect.addListener((port) => {
     const showing = setInterval(show, 300);
     try {
       return await callHost(
-        { type: "page_ask", url: found.tab.url, account: String(account), how: String(how), reason: String(reason ?? ""), browser: name },
+        { type: "page_ask", url: found.tab.url, account: String(account), how: String(how), reason: String(reason ?? ""), browser: name, fields: String(fields ?? "") },
         (end) => {
           stop = () => {
             end();

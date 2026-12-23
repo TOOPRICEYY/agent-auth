@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -234,6 +236,13 @@ class FailureRig(Rig):
 
     def daemons(self) -> list[int]:
         found = []
+        if sys.platform == "darwin":  # no /proc: "e" adds a process's environment to its command line
+            for line in subprocess.run(["ps", "-axwwE", "-o", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+                pid, _, rest = line.strip().partition(" ")
+                words = rest.split(" ")
+                if "serve" in words and f"AGENT_AUTH_HOME={self.home}" in words:
+                    found.append(int(pid))
+            return found
         for p in Path("/proc").glob("[0-9]*"):
             try:
                 if b"serve" in (p / "cmdline").read_bytes().split(b"\0") and f"AGENT_AUTH_HOME={self.home}".encode() in (p / "environ").read_bytes().split(b"\0"):

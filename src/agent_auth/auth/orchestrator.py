@@ -32,15 +32,18 @@ from agent_auth.audit.log import AuditLog
 from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus, asks_own_approval
 from agent_auth.auth.detect import asks_for_a_code, detect_settled
 from agent_auth.auth.human import HumanMethod
+from agent_auth.auth.named_fields import NamedFields
 from agent_auth.auth.otp import OtpMethod
+from agent_auth.auth.page_step import Steps
 from agent_auth.auth.passkey import PasskeyMethod
 from agent_auth.auth.password import PasswordMethod
 from agent_auth.auth.push_2fa import Push2faMethod
 from agent_auth.auth.totp import PhoneCodeMethod, TotpMethod
 from agent_auth.policy.engine import PolicyEngine, origin_of
+from agent_auth.policy.same_site import same_site
 from agent_auth.vault.base import Account, Vault, VaultLocked
 
-MAX_STEPS = 6
+MAX_STEPS = 14  # the login, a code or two, and whatever else the page asks its owner in between (page_step.py has limits of its own)
 SECOND_STEP = "not signed in yet: the site now asks how to send the user a security code, and that is theirs to choose"
 MOST_CODES = 3  # sent-out codes typed in one sign-in: the first, and two more if the site did not take it
 # What a site may still want once it took the login. Fixed words: they reach the agent and must not carry the page's.
@@ -77,6 +80,7 @@ class LoginOutcome:
     steps: tuple[str, ...] = ()
     second_step: bool = False  # the site took what was entered and now wants something more
     wants: str = ""  # what that is, in our words (WANTS)
+    asked: bool = False  # it ended with the owner's answer to such a step, or with none
 
     def as_dict(self) -> dict:
         return {"status": self.status, "detail": self.detail, "steps": list(self.steps)}
@@ -172,6 +176,18 @@ class Orchestrator:
             keys=self.vault.key_requests(ctx.origin, ctx.account.label, methods),
         )
 
+    def _for_the_owner(self, challenge: Challenge, ctx: AuthContext, texted: bool, code_box: bool) -> bool:
+        """Is this a step to put to the owner as the page words it? Not a plain code, which has a shorter question of its own."""
+        at = origin_of(ctx.page.url)
+        if at != ctx.origin:
+            if at in ctx.code_origins and challenge in (Challenge.TOTP, Challenge.OTP):
+                return False
+            # Another address of the same site. No stored secret goes there with an answer of theirs.
+            return same_site(ctx.origin, at) and not self.policy.for_origin(at).blocked and challenge not in (Challenge.PASSWORD, Challenge.CAPTCHA)
+        if challenge in (Challenge.SECOND_STEP, Challenge.PUSH_2FA, Challenge.NONE):
+            return True
+        return challenge is Challenge.UNKNOWN and not code_box
+
     async def obstacle(self, page: Any, account: Account) -> str | None:
         """Why a sign-in for this account cannot start on the page as it is, or None if it can. Types nothing."""
         ctx = AuthContext(
@@ -202,23 +218,27 @@ class Orchestrator:
         reason: str = "",
         grants: list[Grant] | None = None,
         have_it_texted: Callable[[Any], Awaitable[bool]] | None = None,
+        ask_owner: Steps | None = None,
+        named: NamedFields | None = None,
     ) -> LoginOutcome:
         """`grants` are approvals already given for this very login (a session hand-over's), used before asking.
 
         `have_it_texted` is for a page that asks how to send a code: it asks the owner, and returns True once the site
         has sent one. Without it, or if it cannot, that step is left to a person.
+
+        `ask_owner` puts whatever else the page asks after the login to the owner's phone, in the page's own words.
+
+        `named` are the boxes the agent pointed out on the first page; without them they are looked for by rules.
         """
         ctx = AuthContext(
             session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
         )
-        linked_to = self.links.code_addresses(account.origin) if self.links else []
-        ctx.code_origins = tuple(o for o in linked_to if not self.policy.for_origin(o).blocked)
         site = self.policy.for_origin(ctx.origin)
         steps: list[str] = []
         mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
         started = time.time()
 
-        def done(status: str, detail: str, second_step: bool = False, wants: str = "") -> LoginOutcome:
+        def done(status: str, detail: str, second_step: bool = False, wants: str = "", asked: bool = False) -> LoginOutcome:
             self.audit.append(
                 "login." + status,
                 session=session,
@@ -227,12 +247,29 @@ class Orchestrator:
                 steps=steps,
                 seconds=int(time.time() - started),
             )
-            return LoginOutcome(status, detail, tuple(steps), second_step, wants)
+            return LoginOutcome(status, detail, tuple(steps), second_step, wants, asked)
 
+        ctx.named = named
         interrupted, reopened, texted = 0, False, False
         try:
             for _ in range(MAX_STEPS):
+                linked_to = self.links.code_addresses(account.origin) if self.links else []  # the owner may link one while asked
+                ctx.code_origins = tuple(o for o in linked_to if not self.policy.for_origin(o).blocked)
                 challenge = await detect_settled(page, entered=bool(steps))
+                if ctx.named is not None:
+                    challenge = Challenge.PASSWORD  # whatever the rules make of that page
+                entered = any(s.endswith(":advanced") for s in steps)
+                if ask_owner and entered and self._for_the_owner(challenge, ctx, texted, await asks_for_a_code(page)):
+                    try:
+                        went = await ask_owner.take(page, only_if_likely=challenge is Challenge.NONE)
+                    except ApprovalError as e:
+                        return done(outcome_of(e), str(e), asked=True)
+                    if went and went.on:
+                        steps.append("asked:advanced")
+                        texted = texted or went.sent
+                        continue
+                    if went:
+                        return done("needs_human", went.stuck, second_step=True, wants=f"something that could not be finished from the phone: {went.stuck}")
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
 
@@ -247,7 +284,6 @@ class Orchestrator:
                     # that is a human step rather than a guess.
                     return done("needs_human", f"login moved to {origin_of(page.url)}, which is not this account's origin")
 
-                entered = any(s.endswith(":advanced") for s in steps)
                 if challenge is Challenge.SECOND_STEP and steps and have_it_texted and not texted:
                     try:
                         texted = await have_it_texted(page)

@@ -36,6 +36,7 @@ class Portal:
         self.half: set[str] = set()  # took the password, waits for the code
         self.full: set[str] = set()
         self.code = "482913"
+        self.answer = "Rex the dog"
         self.home = HOME
         self.second_step = True
         self.ways = WAYS
@@ -91,7 +92,10 @@ class Portal:
                     return self._send("", 303, Location="/login")
                 if self.path.endswith("/send"):
                     return self._send("", 303, Location="/Authentication/SecondaryValidation/code")
-                if form.get("code") != site.code:
+                right = form.get("answer") == site.answer if "answer" in form else self.path.endswith("/ok") or form.get("code") == site.code
+                if "answer" in form and not right:
+                    return self._send(site.ways + "<p>That answer is wrong. Try again.</p>")
+                if not right:
                     return self._send("", 303, Location="/Authentication/SecondaryValidation/code")
                 site.half.discard(self._sid)
                 sid = secrets.token_urlsafe(12)
