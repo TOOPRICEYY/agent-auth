@@ -320,6 +320,19 @@ export function onPage(origin, step, what = {}, how = {}) {
   // extension's own world, which the page cannot see.
   const MINE = Symbol.for("agent-auth.sent");
 
+  /**
+   * Is this an error page and not the page one was after? By what it calls itself or, on a page with little on
+   * it, by its headings or the status it came with. Not 404: some sites serve pages that work with that one.
+   */
+  const broken = () => {
+    if (window !== window.top) return false; // a frame that failed says nothing about the page around it
+    const ERROR = /\berror page\b|^(error|oops|sorry)( \d{3})?\W*($|[|:–—-])|\bsomething went wrong\b|\ban? (\w+ )?error (has )?occurred\b|\b(internal server|unexpected|unknown) error\b|\baccess denied\b|\b(service|temporarily) unavailable\b/i;
+    if (ERROR.test(tidy(document.title))) return true;
+    if ((document.body?.innerText.length ?? 0) > 3000) return false;
+    const status = performance.getEntriesByType("navigation")[0]?.responseStatus ?? 0;
+    return (status >= 400 && status !== 404) || everything.some((el) => /^H[1-3]$/.test(el.tagName) && shown(el) && ERROR.test(tidy(el.innerText)));
+  };
+
   if (step === "look") {
     const code = codeAt();
     const sent = globalThis[MINE];
@@ -332,6 +345,7 @@ export function onPage(origin, step, what = {}, how = {}) {
       signIn: !signUp && (Boolean(password) || Boolean(name?.sure)),
       code: Boolean(code && asksForCode(code)),
       texts: !code && !password && offersText(),
+      broken: broken(),
       text: document.body?.innerText.trim().length ?? 0,
       sent: sent ? { ...sent } : null,
     };

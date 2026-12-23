@@ -239,6 +239,15 @@ TRUSTING = CODE_FORM.replace("<button>", '<label><input type="checkbox" name="tr
 # Signed in, with a box where whatever is typed is published: a code must never end up there.
 HOME = """<h1>Welcome back</h1><p>Your invoices</p><form method="post" action="/message"><input name="body" placeholder="Write a message"><button>Post</button></form>"""
 
+# What a site shows after it was sent a password, with no box on it. "ebay": the title and words seen on 2026-12-22.
+AFTER = {
+    "ebay": ("<title>Error Page</title><p>Please go back and try again.</p>",),
+    "heading": ("<title>Shop</title><h2>Something went wrong</h2><p>Try later.</p>",),
+    "status": ("<title>Shop</title><p>Hmm.</p>", 503),
+    "fine": ("<title>Error tracking | Shop</title><h1>Your projects</h1><p>Sorry: 3 new.</p>",),
+    "frame": ('<title>Shop</title><h1>Your projects</h1><iframe src="/refused"></iframe>',),
+}
+
 
 class RealSite:
     def __init__(self) -> None:
@@ -295,6 +304,8 @@ class RealSite:
                 }
                 if path == "/refused":
                     return self._reply("<title>Error Page | Shop</title><h1>SORRY</h1><p>Something went wrong on our end</p>", 403)
+                if path.startswith("/after/"):  # where a good password led, and not where one wanted to be
+                    return self._reply(*AFTER[path.rsplit("/", 1)[1]]) if self._signed_in() else self._page(FAR.replace("/far", path))
                 if path.startswith("/digits/") and not self._signed_in():
                     return self._page(digits(path.rsplit("/", 1)[1]))
                 if path.startswith("/text/") and not self._signed_in():
@@ -317,6 +328,8 @@ class RealSite:
                 name = form.get("username", form.get("login", form.get("user-name")))
                 known = name == USERNAME and form.get("password") == PASSWORD
                 code_ok = totp(SEED) in (form.get("code"), form.get("answer"))
+                if url.path.startswith("/after/"):
+                    return self._go(url.path, self._new_session() if known else None)
                 match url.path:
                     case "/api/login":
                         return self._json({"ok": known}, self._new_session() if known and url.query == "whole" else None)
