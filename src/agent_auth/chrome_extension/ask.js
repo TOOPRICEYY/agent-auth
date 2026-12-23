@@ -71,6 +71,19 @@ if (window.top === window) {
 
   const lookAgain = () => button("Look again at the open tabs", () => tell({ type: "look" }), true);
 
+  function ask(what) {
+    waiting = { ...what };
+    say(`Asking for ${what.origin} as “${what.account}”…`);
+    main.replaceChildren();
+    tell({ type: "ask", ...what });
+  }
+
+  /** Several pages of the site have a sign-in form, and another website can have opened one of them. */
+  function choose(pages, what) {
+    say(`Several pages of ${what.origin} with a sign-in form are open. Choose the one you opened yourself: another website may have opened the other. The phone shows the one you choose. It has not been asked yet.`, "warn");
+    main.replaceChildren(...pages.map((page) => el("div", { className: "row" }, button(`Sign in on the page ${page}`, () => ask({ ...what, page })))), lookAgain());
+  }
+
   function sites(list) {
     if (list.length === 0) {
       return main.replaceChildren(
@@ -89,12 +102,7 @@ if (window.top === window) {
       const card = el("section", { className: "account" }, el("h2", { textContent: origin }));
       for (const { label: account, how } of accounts) {
         const row = el("div", { className: "row" });
-        const press = (way) => () => {
-          waiting = { origin, account };
-          say(`Asking for ${origin} as “${account}”…`);
-          main.replaceChildren();
-          tell({ type: "ask", origin, account, how: way, reason: why.value });
-        };
+        const press = (way) => () => ask({ origin, account, how: way, reason: why.value });
         if (how.includes("session")) row.append(button(`Sign in to ${origin} as ${account}`, press("session")));
         if (how.includes("passkey")) row.append(button(`Use the passkey for ${origin} as ${account}`, press("passkey"), how.includes("session")));
         card.append(row);
@@ -112,6 +120,10 @@ if (window.top === window) {
     draw();
     if (message.type === "sites") {
       if (!waiting) sites(message.sites);
+    } else if (message.type === "choose" && waiting) {
+      const what = waiting;
+      waiting = null;
+      choose(message.pages, what);
     } else if (message.type === "problem") {
       waiting = null;
       say(message.detail, "warn");

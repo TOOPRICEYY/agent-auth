@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from playwright.async_api import async_playwright
 
-from agent_auth.auth.detect import _standing
 from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdict
-from conftest import phone_decide_fill
+from agent_auth.auth.base import Challenge
+from agent_auth.auth.detect import _standing, detect
+from conftest import chromium_path, phone_decide_fill
 from portal import BY_MAIL, HOME, QUIET, WAYS, Portal
 from test_extension_e2e import _SKIP, Rig, until
 
@@ -20,6 +24,7 @@ def page_of(title: str, body: str) -> str:
     return f"<!doctype html><title>{title}</title>{body}"
 
 
+NAV = "<nav><a href=#a>Overview</a> <a href=#b>Orders</a> <a href=#c>Messages</a> <a href=#d>Payments</a> <a href=#e>Reports</a></nav>"
 ASKS = {
     "portal": WAYS,
     "one button": page_of("Shop", "<h2>Two-step verification</h2><p>For your safety.</p><button>Send code</button>"),
@@ -31,16 +36,38 @@ ASKS = {
 }
 IN = {
     "portal": HOME,
-    "greeting": page_of("t", "<h1>Welcome back</h1><p>Dashboard</p>"),
-    "menu by its label": page_of("Mail", "<button aria-label='Account menu'><svg></svg></button><p>Hello</p>"),
-    "sign-out by its address": page_of("App", "<a href='https://app.example/users/sign_out'><img alt=''></a><p>x</p>"),
-    # Someone signed in, who is offered a second step or reads about one.
-    "offer": page_of("Shop", "<h1>Welcome, Gabriel</h1><h2>Set up two-step verification</h2><button>Text me a code</button><a href='/logout'>Log out</a>"),
-    "words about it": page_of("Shop", "<h1>Your orders</h1><p>We may verify your identity.</p><a href='#'>Email us</a><a href='#'>Sign out</a>"),
+    "menu by its label": page_of("Mail", NAV + "<button aria-label='Account menu'><svg></svg></button><p>Hello</p>"),
+    "sign-out by its address": page_of("App", NAV + "<a href='https://app.example/users/sign_out'><img alt=''></a><p>x</p>"),
+    "a field named children": page_of("App", NAV + "<form><input name=children type=hidden><input name=matches type=hidden></form><a href='#'>Log out</a>"),
+    "search and newsletter": page_of("Shop", NAV + "<h1>Hello, Gabriel</h1><input name=q placeholder=Search><a href='#'>Sign out</a><footer><input type=email></footer>"),
+    "words about it": page_of("Shop", NAV + "<h1>Your orders</h1><p>We may verify your identity.</p><a href='#'>Email us</a><a href='#'>Sign out</a>"),
 }
 NEITHER = {
     "quiet": QUIET,
+    "offer": page_of("Shop", "<h1>Welcome, Gabriel</h1><h2>Set up two-step verification</h2><button>Text me a code</button><a href='/logout'>Log out</a>"),
     "footer": page_of("News", "<h1>Today</h1><a href='#'>Email us</a><a href='#'>Text messages</a>"),
+    # Reached with the password, a way to sign out on it, and still not in.
+    **{f"shut {t}": page_of("Portal", f"<h1>{t}</h1><p>x</p>{b}<a href='#'>Log out</a>") for t, b in {
+        "Your account is locked": "<a href='#'>Unlock your account</a>",
+        "Your password has expired": "<input type=password>",
+        "Two-factor authentication": "<button>Continue</button>",
+        "Verify your identity": "<button>Continue</button>",
+        "Set up two-factor authentication": "<button>Text me a code</button>",
+        "Verify your email": "",
+        "Tell us about you": "<input type=date>",
+        "Insert your security key": "",
+        "Approve sign in": "<p>Tap 42 in the app</p>",
+        # In words nobody listed, or in another language: there is little else on them.
+        "Stay signed in?": "<button>Yes</button><button>No</button>",
+        "Choose an organization": "<button>Acme</button><button>Beta</button>",
+        "Ihr Konto wurde gesperrt": "<a href='#'>Hilfe</a>",
+        "本人確認": "<button>続ける</button>",
+    }.items()},
+    "a question over the page": page_of("App", NAV + "<a href='#'>Log out</a><div role=dialog>One thing first<button>Go on</button></div>"),
+    "locked, with the site's menu": page_of("Portal", NAV + "<h1>Your account is locked</h1><a href='#'>Log out</a>"),
+    "large text for a heading": page_of("Portal", "<div style='font-size:26px'>Verify your identity</div><a href='#'>Log out</a>"),
+    "greeting": page_of("t", "<h1>Welcome back, Gabe</h1><button>Text me</button>"),
+    "signed-out shop": page_of("Shop", "<h1>Deals</h1><a href='#'>My account</a><a href='#'>Sign in</a>"),
     "asks to sign in": page_of("Shop", "<h1>Welcome back! Please log in</h1><button>Continue</button>"),
 }
 
@@ -56,6 +83,27 @@ def test_what_a_page_says_of_its_visitor(shared, html, second, signed_in):
     said = page.evaluate(_standing())
     assert (said["second"], said["signedIn"]) == (second, signed_in) and bool(said["wants"]) == second
     page.close()
+
+
+SETTINGS = {
+    "settings": page_of("Settings", "<h1>Two-factor authentication</h1><button>Text message</button><button>Authenticator app</button><a href='#'>Sign out</a>"),
+    "mail": page_of("Mail", "<h1>Your security code</h1><button>Send email</button><a href='#'>Sign out</a>"),
+}
+
+
+@pytest.mark.parametrize("html", SETTINGS.values(), ids=SETTINGS)
+def test_a_page_about_codes_is_a_question_only_right_after_a_login(html):
+    async def look():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(executable_path=chromium_path(), headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            got = await detect(page), await detect(page, entered=True)
+            await browser.close()
+            return got
+
+    with ThreadPoolExecutor(1) as other:  # this thread has a browser of its own running
+        assert other.submit(asyncio.run, look()).result() == (Challenge.NONE, Challenge.SECOND_STEP)
 
 
 @pytest.fixture(scope="module")
@@ -102,7 +150,7 @@ def test_a_page_that_shows_it_is_signed_in(rig):
 def test_a_page_that_shows_nothing_either_way_is_not_called_signed_in(rig):
     rig.site.second_step, rig.site.home = False, QUIET
     answer = hand_over(rig)
-    assert answer["status"] == "unconfirmed" and "nothing on the page shows" in answer["detail"], answer
+    assert answer["status"] == "unconfirmed" and "does not clearly show" in answer["detail"], answer
 
 
 def test_the_sign_in_page_says_the_same(rig):

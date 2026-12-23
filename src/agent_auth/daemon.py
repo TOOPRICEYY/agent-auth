@@ -543,16 +543,22 @@ def _sign_in_page(origin: str, asked: str) -> str:
     return _broker().policy.for_origin(origin).login_url or asked
 
 
-def _page_note(origin: str, url: str, reason: str) -> str:
-    """The reason shown on the phone, with the page named first when it is not the site's front page and the owner named none."""
-    if _broker().policy.for_origin(origin).login_url:
-        return reason
+def _page_note(origin: str, url: str, reason: str, in_a_tab: bool = False) -> str:
+    """The reason shown on the phone, with the page named first when it is not the site's front page or the one the owner named.
+
+    `in_a_tab`: the login goes into a page that is open in Chrome, so the
+    address the owner named for the site does not decide where.
+    """
+    named = _broker().policy.for_origin(origin).login_url
     parts = urlsplit(url)
     path = parts.path or "/"
-    if path == "/" and not parts.query:
+    if named and (not in_a_tab or path == (urlsplit(named).path or "/")):
         return reason
-    shown = path + ("?…" if parts.query else "")
-    return f"[page {shown[:80]}] {reason}".strip()
+    if path == "/" and not parts.query and not reason.lstrip().startswith("["):  # what the agent wrote must not pass for this note
+        return reason
+    if len(path) > 78:  # both ends: whose page it is can stand at either
+        path = f"{path[:46]}…{path[-31:]}"
+    return f"[page {path}{'?…' if parts.query else ''}] {reason}".strip()
 
 
 @app.post(ADMIN_CALL_PATH)
@@ -1266,6 +1272,7 @@ class FillIn(BaseModel):
     # /browser/agent-fill). The reason shown on the phone is the one the broker
     # holds for that request, never one sent here.
     agent_request: str | None = None
+    page: str = ""  # the path of the page in the tab, for the phone
     tab_title: str = ""
     guard: str = ""  # set by the native host when it runs in a guarded Chrome
 
@@ -1426,7 +1433,8 @@ async def _browser_fill(body: FillIn):
             browser=browser,
             keys=keys,
             asked_by="agent" if wish else "person",
-            reason=wish.reason if wish else "",
+            # The page Chrome has in that tab, which need not be the one the agent named.
+            reason=_page_note(origin, origin + body.page if body.page else wish.url, wish.reason, in_a_tab=True) if wish else "",
             tab_title=body.tab_title if wish else "",
             login_origin=login_origin or None,
             link=link,
@@ -1598,7 +1606,7 @@ async def _browser_agent_fill(body: AgentFillIn):
         methods.append(Method.TOTP.value)  # one approval for both; the phone names both
     try:
         out = await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard,
+            origin=origin, url=body.url[:2048], account=account, methods=methods, reason=body.reason, browser=body.browser, guard=body.guard,
             login_origin=login_origin, sent_out=sent_out,
         )
         return {**out, "account": account, "by_default": by_default}
@@ -1867,7 +1875,7 @@ async def _hand_over_after_look(
             keys=broker.vault.key_requests(origin, account.label, methods),
             asked_by="agent",
             asked_on=wish.asked_on,
-            reason=wish.reason,
+            reason=_page_note(origin, wish.url, wish.reason),
             tab_title=body.tab_title,
             also_from=_page_budget(wish),
         )
@@ -1978,7 +1986,7 @@ async def _agent_passkey(origin: str, site, body) -> dict:
         }
     try:
         out = await broker.agent_fills.ask(
-            origin=origin, url=origin + "/", account=account.label, methods=["passkey"], reason=body.reason,
+            origin=origin, url=body.url[:2048], account=account.label, methods=["passkey"], reason=body.reason,
             kind="passkey", room_s=PASSKEY_ROOM_S, button=site.passkey_button, browser=body.browser, guard=body.guard,
             asked_on=body.asked_on,
         )
@@ -1993,6 +2001,7 @@ class PasskeyAskIn(BaseModel):
     challenge: str
     rp_id: str
     allow: list[str] = []
+    page: str = ""  # the path of the page that asks
     tab_title: str = ""
 
 
@@ -2034,6 +2043,7 @@ async def _browser_passkey(body: PasskeyAskIn):
         if wish.asked_on
         else "Asked by the agent, for a page in your own Chrome."
     )
+    where = _page_note(origin, origin + body.page if body.page else wish.url, "", in_a_tab=True)
     tab = f" The page calls itself “{body.tab_title[:80]}”." if body.tab_title else ""
     try:
         keys = broker.vault.key_requests(origin, account.label, [Method.PASSKEY])
@@ -2044,7 +2054,7 @@ async def _browser_passkey(body: PasskeyAskIn):
             account=account.label,
             methods=[Method.PASSKEY],
             agent=AgentInfo(client="chrome-extension", session="your-chrome"),
-            reason=f"{came}{tab} The agent says: {wish.reason}"[:280],
+            reason=f"{where} {came}{tab} The agent says: {wish.reason}".strip()[:360],
             max_ttl_s=0,
             keys=keys,
             also_from=_page_budget(wish),

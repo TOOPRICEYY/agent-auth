@@ -24,7 +24,7 @@ LOGIN = """<h1>Sign in</h1><form method="post" action="/login">
 TOTP = """<h1>Two-factor</h1><p>Enter the code from your authenticator app.</p>
 <form method="post" action="/login/totp"><input name="otp" autocomplete="one-time-code" inputmode="numeric">
 <button>Verify</button></form>"""
-HOME = "<h1>Welcome back</h1><p>Dashboard</p>"
+HOME = "<h1>Welcome back</h1><p>Dashboard</p><nav><a href='#a'>Overview</a> <a href='#b'>Orders</a> <a href='#c'>Messages</a> <a href='#d'>Payments</a> <a href='#e'>Reports</a></nav><a href='/logout'>Sign out</a>"
 PASSKEY = """<h1>Passkeys</h1>
 <button id="register" onclick="register()">Add a passkey</button>
 <button id="login" onclick="login()">Sign in with a passkey</button>

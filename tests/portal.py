@@ -25,6 +25,7 @@ CODE = """<title>Portal - Extra Security Required</title><h1>Verify your identit
 <form method="post" action="/Authentication/SecondaryValidation/check"><input name="code" autocomplete="one-time-code">
 <label><input type="checkbox" name="remember"> Remember this device</label><button>Verify</button></form>"""
 HOME = """<title>Portal - Home</title><h1>Your health at a glance</h1><p>No new messages.</p>
+<nav><a href="#v">Visits</a> <a href="#m">Messages</a> <a href="#t">Test results</a> <a href="#r">Medications</a> <a href="#b">Billing</a></nav>
 <nav hidden><a href="/Authentication/Logout">Log out</a></nav>"""
 QUIET = "<title>Portal</title><h1>Your health at a glance</h1><p>No new messages.</p>"
 

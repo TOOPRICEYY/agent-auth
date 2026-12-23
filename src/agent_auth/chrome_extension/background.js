@@ -352,12 +352,27 @@ function forget() {
 
 const PATTERNS = ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"];
 
+/** The page a tab is on, as it is named to a person: the path, without what follows "?", which may be private. */
+const pathOf = (url) => {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "/";
+  }
+};
+
 /**
  * The tab to act on for the agent: one whose page Chrome says is on that site,
- * whether or not it is in front. The tab in front if it qualifies, otherwise
- * the one used most recently. Null if no tab is open on the site.
+ * whether or not it is in front. `{ tab, site }`, or null if no tab is open on
+ * the site, or `{ pages }` when it has sign-in forms on several pages.
+ *
+ * Any website can open a page of the site in a new tab, and on some sites that
+ * can be a page somebody else wrote, with a form of its own. So "the tab used
+ * last" is not a choice between two forms: the agent has to say which page it
+ * means, and the phone shows it. A tab on the very page the agent named goes
+ * first; among tabs on one page, the one in front, then the one used last.
  */
-async function tabFor(origin) {
+async function tabFor(origin, url = "") {
   let tabs = [];
   try {
     tabs = await chrome.tabs.query({});
@@ -369,11 +384,22 @@ async function tabFor(origin) {
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
     const site = await originOf(tab.id);
-    if (site?.origin === origin) on.push({ tab, site });
+    if (site?.origin === origin) on.push({ tab, site, path: pathOf(tab.url) });
   }
-  on.sort((a, b) => (b.tab.id === front?.id) - (a.tab.id === front?.id) || (b.tab.lastAccessed ?? 0) - (a.tab.lastAccessed ?? 0));
-  return on[0] ?? null;
+  on.sort((a, b) => (b.tab.url === url) - (a.tab.url === url) || (b.tab.id === front?.id) - (a.tab.id === front?.id) || (b.tab.lastAccessed ?? 0) - (a.tab.lastAccessed ?? 0));
+  if (new Set(on.map((t) => t.path)).size < 2) return on[0] ?? null;
+  const named = url && on.find((t) => t.path === pathOf(url));
+  if (named) return named;
+  const forms = [];
+  for (const t of on) {
+    if (!t.tab.discarded && (await look(t.tab.id, origin)).some((d) => d.signIn || d.code)) forms.push(t);
+  }
+  const pages = [...new Set(forms.map((t) => t.path))];
+  return pages.length > 1 ? { pages } : (forms[0] ?? on[0]);
 }
+
+const severalPages = (pages) =>
+  `Several pages of that site with a sign-in form are open: ${pages.slice(0, 5).map((p) => p.slice(0, 80)).join(" and ")}. Another website may have opened one of them. Give the full address of the one you opened yourself. The phone was not asked.`;
 
 /** Chrome puts background tabs to sleep and drops their page; nothing can be read from one until it is loaded again. */
 async function awake(tab) {
@@ -619,8 +645,9 @@ async function agentFill(wish) {
   const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another fill is waiting for the phone in this browser.");
   if (!(await mayTouch(wish.origin))) return done("not_allowed", NOT_ALLOWED);
-  const found = await tabFor(wish.origin);
+  const found = await tabFor(wish.origin, wish.url);
   if (!found) return done("wrong_tab", NO_TAB);
+  if (found.pages) return done("wrong_tab", severalPages(found.pages));
   const { tab, site } = found;
   const tabId = tab.id;
   await awake(tab);
@@ -665,6 +692,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     const answer = await callHost({
       type: "fill",
       url: site.url,
+      page: pathOf((await chrome.tabs.get(tabId)).url),
       account: wish.account,
       methods: wish.methods,
       browser: { enc_public_key: b64uEncode(keys.publicPoint), nonce: ask.nonce, code: ask.code },
@@ -854,8 +882,9 @@ async function agentSession(wish) {
   if (!granted) {
     return done("not_allowed", NOT_ALLOWED);
   }
-  const found = await tabFor(wish.origin);
+  const found = await tabFor(wish.origin, wish.url);
   if (!found) return done("wrong_tab", NO_TAB);
+  if (found.pages) return done("wrong_tab", severalPages(found.pages));
   const { tab, site } = found;
   const tabId = tab.id;
   await awake(tab);
@@ -930,15 +959,19 @@ async function agentSession(wish) {
     let broken = false;
     let signedIn = false;
     let wants = "";
+    let sure = 0;
     const settledOn = await watch(tabId, site.origin, RESULT_MS, async (documents) => {
       broken = documents.some((d) => d.broken);
       const at = await standingOf(tabId, documents);
-      signedIn = at.some((s) => s.signedIn);
+      signedIn = at.some((s) => s.signedIn) && !at.some((s) => s.second || s.shut); // one frame's "Log out" does not outvote another's doubt
+      sure = signedIn ? sure + 1 : 0;
       const asks = documents.some((d) => d.signIn);
       wants = at.find((s) => s.wants)?.wants ?? (documents.some((d) => d.code) ? "a code" : "");
-      second = !asks && (at.some((s) => s.second) || documents.some((d) => d.code || (d.texts && !signedIn))) ? second + 1 : 0;
+      // Security settings read much like the question itself. On a page like that, it is only a question if the broker met one too.
+      const asked = at.some((s) => s.second && (!(s.leaves || s.full) || answer.second_step)) || documents.some((d) => d.code || (d.texts && !at.some((s) => s.leaves)));
+      second = !asks && asked ? second + 1 : 0;
       calm = !asks && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-      return second >= 5 || calm >= (signedIn || broken || answer.second_step ? 5 : 20); // the rest may still be on its way
+      return second >= 5 || (sure >= 5 && !answer.second_step) || calm >= (broken ? 5 : 20); // the rest may still be on its way
     });
     const stillAsking = !settledOn && !calm && !second;
     if (stillAsking) {
@@ -953,13 +986,15 @@ async function agentSession(wish) {
       const said = "The session was set, but the site then showed an error page, so whether it is signed in is not known. Look at the page and tell the user before asking again.";
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("failed", said);
-    } else if (!signedIn) {
-      const said = "The site took the session and no longer asks for a login, but nothing on the page shows that it is signed in. Look at the page before going on.";
+    } else if (!signedIn || answer.second_step) {
+      const said = answer.second_step
+        ? "The site took the login and then wanted a second step. The page now looks signed in, but that step was not seen to finish. Look at the page before going on."
+        : "The site took the session and no longer asks for a login, but the page does not clearly show that it is signed in. It may want something more. Look at the page before going on.";
       Object.assign(mine, { status: "done", detail: `The agent asked to sign this browser in. ${said}` });
       await done("unconfirmed", said);
     } else {
       Object.assign(mine, { status: "done", detail: "The agent asked, you approved, and this browser was signed in. No password was put into the page." });
-      await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page.");
+      await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page. Should the page still ask for something, the sign-in is not finished: tell the user what it asks.");
     }
   } catch (e) {
     const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);
@@ -1016,8 +1051,9 @@ async function agentPasskey(wish) {
   if (!(await mayTouch(wish.origin))) {
     return done("not_allowed", NOT_ALLOWED);
   }
-  const found = await tabFor(wish.origin);
+  const found = await tabFor(wish.origin, wish.url);
   if (!found) return done("wrong_tab", NO_TAB);
+  if (found.pages) return done("wrong_tab", severalPages(found.pages));
   const { tab, site } = found;
   const tabId = tab.id;
   await awake(tab);
@@ -1081,6 +1117,7 @@ async function agentPasskey(wish) {
     const answer = await callHost({
       type: "passkey",
       url: site.url,
+      page: pathOf((await chrome.tabs.get(tabId)).url),
       agent_request: wish.id,
       challenge: ask.challenge,
       rp_id: ask.rpId,
@@ -1158,9 +1195,10 @@ chrome.runtime.onConnect.addListener((port) => {
     stop?.();
   });
 
-  async function ask({ origin, account, how, reason }) {
-    const found = await tabFor(String(origin));
+  async function ask({ origin, account, how, reason, page }) {
+    const found = await tabFor(String(origin), page ? String(origin) + String(page) : "");
     if (!found) return { status: "wrong_tab", detail: "No tab is open on that site any more. Open it, then look again." };
+    if (found.pages) return { status: "choose", pages: found.pages };
     const { name } = await ensureKeys();
     let shown = null;
     const show = () => {
@@ -1195,8 +1233,9 @@ chrome.runtime.onConnect.addListener((port) => {
       else if (message?.type === "ask" && !asking) {
         asking = true;
         try {
-          const { status, detail } = await ask(message);
-          tell({ type: "ended", status: String(status), detail: String(detail ?? "") });
+          const { status, detail, pages } = await ask(message);
+          if (pages) tell({ type: "choose", pages });
+          else tell({ type: "ended", status: String(status), detail: String(detail ?? "") });
         } finally {
           asking = false;
         }

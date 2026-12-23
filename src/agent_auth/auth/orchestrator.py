@@ -221,7 +221,7 @@ class Orchestrator:
         interrupted, reopened, texted = 0, False, False
         try:
             for _ in range(MAX_STEPS):
-                challenge = await detect_settled(page)
+                challenge = await detect_settled(page, entered=bool(steps))
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
 

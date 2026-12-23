@@ -114,6 +114,8 @@ SIGN_IN = types.Tool(
         "phone is asked for it within the same call: do not ask for it yourself or look for it in their messages. 'code' (authenticator code), 'phone_code' (a code the user "
         "types on their phone), 'passkey'. account: only when several are stored for the site and none is its default.\n\n"
         "If the answer is denied, off, refused, not_allowed or not_accepted, do not retry the same way: tell the user. "
+        "second_step_needed: the site took the login and wants something more, so it is not signed in: tell the user what "
+        "the page asks for. unconfirmed: look at the page to see whether it is signed in. "
         "filled means the login was sent and the page moved on: look at the page to see whether it is signed in."
     ),
     input_schema={
