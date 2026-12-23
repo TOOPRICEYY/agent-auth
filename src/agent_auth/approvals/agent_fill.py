@@ -79,6 +79,7 @@ class Wish:
     again: int = 0  # how often the page asked once more after it was given a code
     texted: bool = False  # it has: this question is for the texted code
     privately: bool = False  # it goes on in a window of the extension's own, which the agent cannot look into
+    may_go_private: bool = False  # agent-auth's own browser was turned away, or its session may be
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
     asked_on: str = ""  # "page": asked with a button on agent-auth's own page (ask_page.py), not through a tool
@@ -434,7 +435,7 @@ class AgentFills:
         The owner is asked for it by itself, whatever they answered before: now the password enters their Chrome.
         """
         wish = self._wish
-        if wish is None or wish.id != wish_id or not wish.claimed or wish.outcome.done() or wish.kind != "session" or wish.guard:
+        if wish is None or wish.id != wish_id or not wish.claimed or wish.outcome.done() or wish.kind != "session" or wish.guard or not wish.may_go_private:
             raise AgentFillRefused("no such request from the agent is waiting")
         wish.kind, wish.methods, wish.privately = "fill", methods, True
         wish.claimed = wish.follows = False

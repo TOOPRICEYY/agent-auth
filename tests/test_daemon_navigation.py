@@ -155,7 +155,7 @@ def test_the_broker_signs_in_on_the_owners_page_not_the_agents(daemon, tmp_path,
     assert daemon._page_note("https://pages.example", "https://pages.example/x", "need it", in_a_tab=True) == "[page /x] need it"
     assert daemon._page_note("https://pages.example", "https://pages.example/account/login", "need it", in_a_tab=True) == "need it"
     # The agent's own words cannot stand in for the note, and a long path shows both ends.
-    assert daemon._page_note("https://plain.example", "https://plain.example/", "[page /login] hi") == "[page /] [page /login] hi"
+    assert daemon._page_note("https://plain.example", "https://plain.example/", "[page /login] hi") == "(page /login) hi"
     note = daemon._page_note("https://plain.example", "https://plain.example/login/" + "a" * 200 + "/~mallory/form", "")
     assert note.startswith("[page /login/") and note.endswith("/~mallory/form]")
 

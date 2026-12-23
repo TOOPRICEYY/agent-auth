@@ -374,6 +374,37 @@ export function cookieToSet(cookie, origin) {
   return out;
 }
 
+/**
+ * Whether any of these texts holds one of the secrets: as it is, written for an address or for JSON, or in base64,
+ * alone or with something before it (as "name:password" is). Not a proof against a site that hides it on purpose.
+ */
+export function carries(texts, secrets) {
+  const plain = (text) => {
+    let out = String(text);
+    for (let i = 0; i < 2; i++) {
+      try {
+        out = decodeURIComponent(out.replaceAll("+", "%20"));
+      } catch {
+        break;
+      }
+    }
+    return out;
+  };
+  const marks = secrets.filter((s) => s.length >= 4).flatMap((secret) => {
+    const bytes = new TextEncoder().encode(secret);
+    const shifted = [0, 1, 2].map((before) => {
+      const whole = btoa(String.fromCharCode(...new Uint8Array(before), ...bytes)).replace(/=+$/, "");
+      // Only the characters made of the secret's own bits: those at either end depend on what stands beside it.
+      return whole.slice(Math.ceil((before * 8) / 6), Math.floor(((before + bytes.length) * 8) / 6));
+    });
+    return [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), ...shifted];
+  });
+  return texts.some((text) => {
+    const forms = [String(text), plain(text)];
+    return [...forms, ...forms.map((f) => f.replaceAll("-", "+").replaceAll("_", "/"))].some((f) => marks.some((m) => f.includes(m)));
+  });
+}
+
 /** A cookie of the private window's, as chrome.cookies.getAll gives it, for the ordinary ones: the same, elsewhere. */
 export function cookieToCopy(cookie) {
   const { name, value, path, secure, httpOnly, sameSite } = cookie;

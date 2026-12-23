@@ -200,6 +200,27 @@ def pick_storage(items: list) -> list[list[str]]:
     return [p for p in pairs if len(p[0]) + len(p[1]) <= MAX_STORED]
 
 
+def carries(texts: list[str], secret: str) -> bool:
+    """Whether what is about to be handed over holds the password itself: some sites keep it in a cookie, as it is or as
+    base64 of "name:password". The agent can read all of this once it is in Chrome. lib.js has the same check."""
+    from base64 import b64encode
+    from urllib.parse import quote, unquote_plus
+
+    if len(secret) < 4:
+        return False
+    raw, marks = secret.encode(), [secret, json.dumps(secret)[1:-1], quote(secret, safe="")]
+    for before in range(3):
+        whole = b64encode(b"\0" * before + raw).decode().rstrip("=")
+        # Only the characters made of the secret's own bits: those at either end depend on what stands beside it.
+        marks.append(whole[-(-before * 8 // 6) : (before + len(raw)) * 8 // 6])
+    for text in texts:
+        once = unquote_plus(text)
+        for form in (text, once, unquote_plus(once)):
+            if any(m in form or m in form.replace("-", "+").replace("_", "/") for m in marks):
+                return True
+    return False
+
+
 def seal_session(pending: Pending, cookies: list[dict], landed: str = "", storage: list[list[str]] | None = None) -> sealed.SealedBox:
     """Seal the session to the extension, from the sender key the phone's answer vouches for. Once."""
     request = pending.signed.request

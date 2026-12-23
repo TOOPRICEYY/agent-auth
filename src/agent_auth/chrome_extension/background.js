@@ -28,7 +28,7 @@
 //      needs waits at most STEP_MS for it.
 
 import { ensureKeys } from "./keys.js";
-import { AnswerError, b64uEncode, cookieToCopy, cookieToSet, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
+import { AnswerError, b64uEncode, carries, cookieToCopy, cookieToSet, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
 import { armPasskey, disarmPasskey, frameOrigin, onPage, pressPasskeyButton, putStorage, readStorage, settlePasskey, takePasskeyAsk } from "./page.js";
 import { HOW_TO_ALLOW, PrivateWindow, WINDOW_CLOSED, closeLeftOver, isAllowed } from "./private_window.js";
 import { standing } from "./standing.js";
@@ -37,6 +37,8 @@ const HOST = "com.agentauth.fill";
 const HOLD_MS = 60_000;
 const SELF = new URL(chrome.runtime.getURL("/")).origin;
 
+/** A sign-in in the private window that is under way: { tabId: the ordinary tab it is for, stop(why) }. */
+let inPrivate = null;
 /** The fill in flight or just finished: { tabId, origin, account, code, status, detail, at }. One at a time. */
 let job = null;
 /** Approved values that had no field yet: { tabId, origin, password?, codes?, otp?, until }. */
@@ -162,6 +164,7 @@ async function heldFor(tabId) {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (held?.tabId === tabId) dropHeld();
+  if (inPrivate?.tabId === tabId) inPrivate.stop("The tab was closed before the sign-in was finished");
   // Nobody should go on answering for a page that is gone.
   if (job?.tabId === tabId && job.status === "waiting") job.closed?.();
 });
@@ -456,7 +459,8 @@ const STEP_MS = 20_000; // how long an approved value waits for the step of the 
 const TEXT_MS = 30_000; // how long choosing "text me a code" on a page may take in all,
 const TEXT_IDLE_MS = 8_000; // and since the last thing that could be pressed
 const PRESSED_MS = 1_000;
-const RESULT_MS = 12_000; // how long a site gets to take a login before the agent is told it did not
+const RESULT_MS = 12_000; // how long a site gets to take a login before the agent is told it did not,
+const SLOW_MS = 45_000; // and how long while its answer has not even begun to arrive
 
 /**
  * What each of the tab's documents on this site shows (see "look" in page.js), the page itself before
@@ -474,6 +478,12 @@ async function look(tabId, origin) {
   } catch {
     return [];
   }
+}
+
+/** Which page the tab itself is showing: a new one for each page that is loaded. */
+async function topDocument(tabId) {
+  const [top] = await inPage({ target: { tabId }, func: frameOrigin });
+  return top?.documentId;
 }
 
 /** What those documents say of whoever is looking at them: signed in, or before a second step (standing.js). */
@@ -616,9 +626,12 @@ const WAYS_SAID = "The page now asks how to send the user a code. Ask the user w
  * [status, words for the agent, the address that now asks for a code if one does].
  */
 async function howItWent(tabId, origin, sentPassword) {
-  const until = Date.now() + RESULT_MS;
+  const most = Date.now() + SLOW_MS;
+  let until = Date.now() + RESULT_MS;
   let calm = 0;
   let last = [];
+  let from; // the document the login was sent from
+  let waiting = false;
   while (Date.now() < until) {
     await pause(300);
     let tab;
@@ -634,6 +647,10 @@ async function howItWent(tabId, origin, sentPassword) {
       return ["filled", "The tab then moved on to another address, of the same site or of another one: look at the page there to see whether it is signed in. " + WAITS];
     }
     last = await look(tabId, origin);
+    from ??= last[0]?.documentId;
+    // Still that page, and loading: the site has not answered. What it shows says nothing about the login.
+    waiting = tab.status !== "complete" && (!last.length || last[0].documentId === from);
+    if (waiting) until = Math.min(most, Date.now() + RESULT_MS);
     if (tab.status !== "complete" || !last.length) {
       calm = 0;
       continue;
@@ -659,6 +676,7 @@ async function howItWent(tabId, origin, sentPassword) {
     }
     if (calm >= 3) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page. " + WAITS];
   }
+  if (waiting) return ["filled", "The site has not answered yet, so whether it took it is not known. Do not send it again: look at the page in a while."];
   if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
     if (!sentPassword) return ["not_accepted", "The page still asks for a code: this one was mistyped or too old, or the site wants a second one. If there was a password before it, that was accepted, so do not send the login again. Look at the page. If it wants a new code sent, tell the user; then ask again with fill=phone_code (or fill=code for an authenticator code), at most twice.", last.some((d) => d.code && d.sure) ? origin : null];
     return ["not_accepted", "The page still asks for it, so the site most likely turned it down, or wants something else first (a captcha, a box to tick). Do not send it again: repeated wrong logins lock accounts. Look at the page and tell the user."];
@@ -725,6 +743,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
   badge(tabId, ask.code);
   let values = {};
   try {
+    const shown = wish.privately ? await topDocument(tabId) : null; // the page the phone is about to name
     const answer = await callHost({
       type: "fill",
       url: site.url,
@@ -764,6 +783,11 @@ async function askAndFill(wish, tab, site, done, before = "") {
       Math.floor(Date.now() / 1000),
     );
     values = await toFill(opened);
+    if (wish.privately) {
+      if (values.password) wish.secrets.push(values.password);
+      if (wish.over()) return;
+      if ((await topDocument(tabId)) !== shown) throw new Error("the page changed while the owner was asked, so nothing was filled");
+    }
     const filled = [];
     // Where a value may go now: the approved site, and for a code after the password also what the owner linked.
     const here = async () => {
@@ -778,6 +802,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     const until = Date.now() + STEP_MS;
     let idle = 0;
     while ((values.password !== undefined || codeNow(values) !== undefined) && Date.now() < until) {
+      if (wish.privately && wish.over()) break;
       // What still waits belongs to this visit to this site: elsewhere, even for a moment, ends it.
       const at = await here();
       if (!at) break;
@@ -926,8 +951,12 @@ async function goTo(tabId, origin, url) {
   } catch {
     landed = null;
   }
+  const bare = (at) => String(at).split("#")[0];
+  const same = landed && bare(landed.href) === bare((await chrome.tabs.get(tabId)).url);
   if (landed && landed.origin === origin) await chrome.tabs.update(tabId, { url: landed.href });
-  else await chrome.tabs.reload(tabId);
+  if (landed && landed.origin === origin && !same) return;
+  if (same) await pause(200); // an address that differs only after the "#" loads nothing by itself
+  await chrome.tabs.reload(tabId);
 }
 
 /**
@@ -943,14 +972,15 @@ async function onSite(tabId, origin, site) {
 const isOf = (site, host) => Boolean(site) && (host === site || host.endsWith(`.${site}`));
 
 /**
- * What the tab shows after a sign-in: { at, asking, second, wants, broken, signedIn, drawn }.
+ * What the tab shows after a sign-in: { at, asking, second, wants, broken, signedIn, silent }.
  *
  * A page that asks to sign in, be it for the name only, did not take it. One that asks for a code, or how to send one,
  * took the login and is not done. And a page that asks for nothing is signed in only if something on it says so.
  * Pages that draw themselves with JavaScript show nothing at first, so each has to hold for a second.
  */
 async function judge(tabId, origin, site, secondStep) {
-  const until = Date.now() + RESULT_MS;
+  const most = Date.now() + SLOW_MS;
+  let until = Date.now() + RESULT_MS;
   const v = { at: null, asking: false, second: false, wants: "", broken: false, signedIn: false };
   let calm = 0;
   let second = 0;
@@ -962,12 +992,15 @@ async function judge(tabId, origin, site, secondStep) {
     v.at = at;
     away = at ? 0 : away + 1;
     if (away >= 12) break;
+    const loading = (await chrome.tabs.get(tabId).catch(() => null))?.status === "loading";
+    if (loading) until = Math.min(most, Date.now() + RESULT_MS);
     const documents = at ? await look(tabId, at) : [];
     v.broken = documents.some((d) => d.broken);
     const stands = await standingOf(tabId, documents);
     v.signedIn = stands.some((s) => s.signedIn) && !stands.some((s) => s.second || s.shut); // one frame's "Log out" does not outvote another's doubt
     sure = v.signedIn ? sure + 1 : 0;
     v.asking = documents.some((d) => d.signIn);
+    v.silent = loading && (v.asking || !documents.length); // what is left of the page before says nothing
     v.wants = stands.find((s) => s.wants)?.wants ?? (documents.some((d) => d.code) ? "a code" : "");
     // Security settings read much like the question itself. On a page like that, it is only a question if the broker met one too.
     const asked = stands.some((s) => s.second && (!(s.leaves || s.full) || secondStep)) || documents.some((d) => d.code || (d.texts && !stands.some((s) => s.leaves)));
@@ -977,7 +1010,9 @@ async function judge(tabId, origin, site, secondStep) {
     await pause(250);
   }
   v.second = second > 0;
-  v.asking = Boolean(v.at) && !calm && !second;
+  if (calm || second) v.asking = v.silent = false;
+  if (v.at && !calm && !second && !v.asking) v.silent = true; // nothing that could be read
+  if (v.silent) v.asking = false;
   return v;
 }
 
@@ -987,6 +1022,7 @@ async function tookIt(tabId, origin, site, answer) {
   if (!(await settled(tabId))) return { status: "failed", said: "The session was set, but the page did not finish loading in time, so whether the site took it is not known. Look at the page before filling." };
   const v = await judge(tabId, origin, site, answer.second_step);
   if (!v.at) return { status: "failed", said: "The session was set, and the site then sent the tab on to another address, so whether it is signed in there is not known. Look at the page before asking again." };
+  if (v.silent) return { status: "failed", said: "The session was set, but the page did not finish loading in time, so whether the site took it is not known. Look at the page before asking again." };
   if (v.asking) return { status: "not_accepted", asking: true, said: "The site did not accept the handed-over session: the page still asks to sign in. Some sites tie a session to the browser that made it. Use fill_in_my_browser instead." };
   if (v.second || (answer.second_step && !v.broken && !v.signedIn)) {
     const wants = (/question|link/.test(v.wants) ? v.wants : answer.wants || v.wants) || "something more";
@@ -1012,11 +1048,11 @@ const PRIVATE_ENDS = {
  * False if this is no such case, and nothing was done or said: no form in the person's own tab either, or the owner's
  * rules keep the password out of this browser. Never falls back to the tab the agent can read.
  */
-async function signInPrivately(wish, tab, site, done, why) {
+async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   const now = await chrome.tabs.get(tab.id).catch(() => null);
   if (!now || !(await watch(tab.id, site.origin, DRAW_MS, (documents) => documents.some((d) => d.signIn)))) return false;
   const allowed = await isAllowed();
-  const step = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed }).catch(() => null);
+  const step = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed: false }).catch(() => null);
   if (step?.status !== "ok") return false;
   const ended = async (status, said, good = false) => {
     if (job?.agent) Object.assign(job, { status: good ? "done" : "failed", detail: `The agent asked to sign this browser in. ${said}` });
@@ -1024,13 +1060,21 @@ async function signInPrivately(wish, tab, site, done, why) {
     return true;
   };
   if (!allowed) {
-    return ended("failed", `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${HOW_TO_ALLOW} The phone was not asked for that.`);
+    return ended(status, `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${HOW_TO_ALLOW} The phone was not asked for that.`);
   }
+  // A site shares its cookies between its addresses, and Chrome shows an extension only those of addresses it was given.
+  const { protocol } = new URL(site.origin);
+  if (step.site && !(await chrome.permissions.contains({ origins: [`${protocol}//*.${step.site}/*`] }))) {
+    return ended(status, `${why} agent-auth could sign in there in a private window of its own, but is allowed on only a part of that site. The user adds *.${step.site} on the agent-auth extension's options page, under Let the agent ask. The phone was not asked for that.`);
+  }
+  const begun = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed: true }).catch(() => null);
+  if (begun?.status !== "ok") return ended(status, `${why} ${begun?.detail ?? "agent-auth did not answer"}.`);
+  const isOurs = (host) => host === new URL(site.origin).hostname || isOf(begun.site, host);
   let own;
   try {
-    own = await PrivateWindow.open(step.url);
+    own = await PrivateWindow.open(begun.url, { host: new URL(site.origin).hostname, site: begun.site });
   } catch (e) {
-    return ended("failed", `${why} The private window that agent-auth uses for such sites could not be used: ${String(e?.message ?? e)}. The phone was not asked for that.`);
+    return ended(status, `${why} The private window that agent-auth uses for such sites could not be used: ${String(e?.message ?? e)}. The phone was not asked for that.`);
   }
   let clean = true;
   let shut = false;
@@ -1040,21 +1084,28 @@ async function signInPrivately(wish, tab, site, done, why) {
   };
   const say = async (status, said, good) => {
     await shutIt();
-    return ended(status, clean ? said : `${said} The private window could not be cleared: the user should close every Incognito window of this Chrome.`, good);
+    return ended(status, clean ? said : `${said} What the private window held could not all be removed: the user should close every Incognito window of this Chrome.`, good);
   };
-  const failed = (said) => say("failed", `${own.lost ?? `In the private window ${said}`}. Nothing is signed in.`);
+  const failed = (said) => say("failed", own.lost ? `${own.lost}. The tab is not signed in.` : `In the private window ${said}. Nothing is signed in.`);
+  // At once, so that nothing stays on the phone for a window that is on its way out.
+  own.onLost = () => done("failed", `${own.lost}. The tab is not signed in.`);
+  inPrivate = { tabId: tab.id, stop: (why) => own.giveUp(why) };
   try {
     await settled(own.tabId);
     const form = (documents) => documents.some((d) => (d.password ? d.canSend : d.name));
     if (!(await watch(own.tabId, site.origin, DRAW_MS, form))) return await failed("the site showed no sign-in form that can be filled, so the phone was not asked");
     let end = null;
-    const inside = { ...wish, kind: "fill", methods: step.methods, privately: true, givenUp: () => done("failed", `${own.lost ?? WINDOW_CLOSED}. Nothing is signed in.`) };
-    await askAndFill(inside, await chrome.tabs.get(own.tabId), site, async (status) => (end ??= status));
+    const secrets = [];
+    const inside = { ...wish, kind: "fill", methods: begun.methods, privately: true, secrets, over: () => Boolean(own.lost), givenUp: () => own.giveUp(WINDOW_CLOSED) };
+    await askAndFill(inside, await chrome.tabs.get(own.tabId), site, async (status, detail) => (end ??= { status, detail }));
     if (!end && !own.lost) return true; // denied, or no answer: the broker has told the agent
     // Turned down or not, the page says best what it wants now: the login again, another code, or nothing it can name.
-    if (own.lost || !["filled", "not_accepted"].includes(end)) return await failed(PRIVATE_ENDS[end] ?? "the sign-in did not finish");
-    const v = await judge(own.tabId, site.origin, step.site, false);
+    if (own.lost || !["filled", "not_accepted"].includes(end.status)) {
+      return await failed(PRIVATE_ENDS[end.status] ?? (/changed while the owner/.test(end.detail) ? "the page changed while the owner was asked, so nothing was filled" : "the sign-in did not finish"));
+    }
+    const v = await judge(own.tabId, site.origin, begun.site, false);
     if (own.lost || !v.at) return await failed("the site went on to another address, and whether it was signed in there is not known");
+    if (v.silent) return await failed("the login was sent, but the site did not answer in time. The login may be right. Wait a few minutes before asking again, and tell the user");
     if (v.asking) return await failed(PRIVATE_ENDS.not_accepted);
     if (v.second) return await failed(`the site took the login and then wanted ${v.wants || "something more"}, which could not be finished from the phone. Tell the user`);
     if (v.broken) return await failed("the site showed an error page after the login was sent. Do not try again by yourself: tell the user, and ask");
@@ -1063,13 +1114,18 @@ async function signInPrivately(wish, tab, site, done, why) {
     const [{ result: storage }] = await inPage({ target: { tabId: own.tabId, documentIds: [first] }, func: readStorage, args: [v.at] });
     // Its page must not run on beside the copy: a site that renews its session would end one of the two.
     await chrome.tabs.update(own.tabId, { url: "about:blank" });
-    const hosts = new Set([new URL(site.origin).hostname, new URL(v.at).hostname]);
-    const cookies = await own.cookies((host) => hosts.has(host) || isOf(step.site, host));
-    if (own.lost) return await failed("");
+    const cookies = await own.cookies(isOurs);
+    // The agent can read all that is brought over. Some sites keep the password itself there.
+    if (carries([landed, ...storage.flat(), ...cookies.map((c) => c.value)], secrets)) {
+      return await failed("the sign-in worked, but this site keeps the password itself in what would be brought to the tab, where the agent could read it, so it was thrown away. Tell the user");
+    }
+    // Taken back meanwhile (by the agent, or with the page it was asked from)? Then the tab stays as it is.
+    const open = await callHost({ type: "agent_open", request: wish.id }).catch(() => null);
+    if (own.lost || open?.open !== true) return await failed("the sign-in worked, but the request was taken back meanwhile, so it was thrown away");
     await shutIt();
     if (!(await stillOn(tab.id, site.origin))) return await say("failed", "It worked in the private window, but the tab moved to another site meanwhile, so the session was thrown away. Nothing is signed in.");
     const set = await bringOver(cookies, [site.origin, v.at]);
-    if (storage?.length) {
+    if (storage.length) {
       if (v.at !== site.origin) {
         await goTo(tab.id, v.at, landed);
         await settled(tab.id);
@@ -1077,9 +1133,9 @@ async function signInPrivately(wish, tab, site, done, why) {
       const [document] = await framesOf(tab.id, v.at).catch(() => []);
       if (document) await inPage({ target: { tabId: tab.id, documentIds: [document] }, func: putStorage, args: [v.at, storage] });
     }
-    if (!set && !storage?.length) return await say("failed", "The sign-in in the private window left no session to bring over. Nothing is signed in.");
+    if (!set && !storage.length) return await say("failed", "The sign-in in the private window left no session to bring over. Nothing is signed in.");
     await goTo(tab.id, v.at, landed);
-    const how = await tookIt(tab.id, site.origin, step.site, {});
+    const how = await tookIt(tab.id, site.origin, begun.site, {});
     return await say(
       how.asking ? "not_accepted" : how.status,
       how.asking
@@ -1090,6 +1146,7 @@ async function signInPrivately(wish, tab, site, done, why) {
   } catch (e) {
     return await failed(`the sign-in did not finish: ${String(e?.message ?? e)}`);
   } finally {
+    inPrivate = null;
     await shutIt();
   }
 }
@@ -1141,6 +1198,12 @@ async function agentSession(wish) {
     if (answer.status === "turned_away") {
       // The request is still open: the broker's own browser cannot do it, but this Chrome may.
       if (await signInPrivately(wish, tab, site, done, answer.detail)) return;
+      if ((await standingOf(tabId, await look(tabId, site.origin))).some((s) => s.signedIn)) {
+        const said = "That tab looks signed in already, so nothing was done and the phone was not asked. Look at the page. If it is the wrong account, sign out there first.";
+        Object.assign(mine, { status: "done", detail: `The agent asked to sign this browser in. ${said}` });
+        await done("unconfirmed", said);
+        return;
+      }
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${answer.detail}` });
       await done("failed", answer.detail);
       return;
@@ -1174,7 +1237,7 @@ async function agentSession(wish) {
     if (set === 0) throw new Error("Chrome accepted none of the session's cookies");
     await goTo(tabId, site.origin, opened.landed);
     const how = await tookIt(tabId, site.origin, answer.site, answer);
-    if (how.asking && (await signInPrivately(wish, tab, site, done, "The site did not accept the session that agent-auth made in its own browser: some sites tie a session to the browser that made it."))) return;
+    if (how.asking && (await signInPrivately(wish, tab, site, done, "The site did not accept the session that agent-auth made in its own browser: some sites tie a session to the browser that made it. Use fill_in_my_browser instead.", "not_accepted"))) return;
     Object.assign(mine, { status: how.good ? "done" : "failed", detail: `The agent asked to sign this browser in. ${how.said}` });
     await done(how.status, how.said);
   } catch (e) {
@@ -1396,8 +1459,11 @@ chrome.runtime.onConnect.addListener((port) => {
       return await callHost(
         { type: "page_ask", url: found.tab.url, account: String(account), how: String(how), reason: String(reason ?? ""), browser: name },
         (end) => {
-          stop = end;
-          if (gone) end();
+          stop = () => {
+            end();
+            inPrivate?.stop("The request was taken back");
+          };
+          if (gone) stop();
         },
       );
     } finally {

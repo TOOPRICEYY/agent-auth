@@ -13,8 +13,10 @@
 //
 //   * It is not opened while another Incognito window is, and it is given up
 //     as soon as another one opens.
-//   * Before it is closed, all cookies of that set are removed. (Never through
-//     chrome.browsingData: called from here, that empties the ordinary profile.)
+//   * Before it is closed, what was signed in is removed: all cookies of that
+//     set, or beside somebody else's window those from before it opened and the
+//     site's. (Never through chrome.browsingData: called from here, that empties
+//     the ordinary profile.) Also what the site's page keeps by itself.
 //   * A note of it is kept until it is closed, so that one left behind by this
 //     script being stopped is closed when it runs again.
 
@@ -48,30 +50,62 @@ const allCookies = async (storeId) => {
 
 const addressOf = (cookie) => `http${cookie.secure ? "s" : ""}://${cookie.domain.replace(/^\./, "")}${cookie.path}`;
 
-/** Remove every cookie of that jar. True if none is left. */
-async function empty(storeId) {
-  for (const cookie of await allCookies(storeId)) {
-    const which = { url: addressOf(cookie), name: cookie.name, storeId };
-    if (cookie.partitionKey) which.partitionKey = cookie.partitionKey;
-    await chrome.cookies.remove(which).catch(() => {});
+const nameOf = (c) => JSON.stringify([c.domain, c.path, c.name, c.partitionKey ?? null]);
+
+/** Remove the cookies of that jar that `which` says. True if none of them is left. */
+async function empty(storeId, which = () => true) {
+  for (const cookie of (await allCookies(storeId)).filter(which)) {
+    const one = { url: addressOf(cookie), name: cookie.name, storeId };
+    if (cookie.partitionKey) one.partitionKey = cookie.partitionKey;
+    await chrome.cookies.remove(one).catch(() => {});
   }
-  return (await allCookies(storeId)).length === 0;
+  return !(await allCookies(storeId)).some(which);
 }
 
 /** Runs in the page: what the site keeps there beside its cookies. */
-function emptyPage() {
+async function emptyPage() {
   try {
     localStorage.clear();
     sessionStorage.clear();
+    for (const { name } of await indexedDB.databases()) {
+      await new Promise((resolve) => {
+        const request = indexedDB.open(name);
+        request.onerror = resolve;
+        request.onsuccess = () => {
+          const db = request.result;
+          const stores = [...db.objectStoreNames];
+          if (!stores.length) return resolve(db.close());
+          // Emptied and not deleted: that would wait for the page to let go of it.
+          const tx = db.transaction(stores, "readwrite");
+          for (const store of stores) tx.objectStore(store).clear();
+          tx.oncomplete = tx.onerror = tx.onabort = () => resolve(db.close());
+        };
+      });
+    }
+    for (const key of await caches.keys()) await caches.delete(key);
+    for (const worker of await navigator.serviceWorker.getRegistrations()) await worker.unregister();
   } catch {
     // none here
   }
 }
 
+/** Do that in every page of the tab. A page that shows a message box answers nothing, so not for ever. */
+const emptyTab = (id) =>
+  Promise.race([
+    chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, injectImmediately: true, func: emptyPage }).catch(() => {}),
+    new Promise((r) => setTimeout(r, 1_500)),
+  ]);
+
+const isOf = ({ host, site }) => (cookie) => {
+  const at = cookie.domain.replace(/^\./, "");
+  return at === host || Boolean(site && (at === site || at.endsWith(`.${site}`)));
+};
+
 export class PrivateWindow {
   /** Throws, in words for the agent, where it cannot be had. */
-  static async open(url) {
+  static async open(url, where) {
     const own = new PrivateWindow();
+    own.where = where; // { host, site }: whose cookies these are
     if ((await privateTabs()).length) throw new Error("another Incognito window is open in this Chrome, and all of them share their sign-ins. Close it, then ask again");
     own.tabs = new Set();
     own.lost = null; // why the window was given up, once it was
@@ -85,7 +119,7 @@ export class PrivateWindow {
       own.windowId = made.id;
       own.tabId = tab.id;
       own.tabs.add(tab.id);
-      await noteWindow(made.id);
+      await noteWindow({ id: made.id, ...where });
       for (const early of own.early.splice(0)) own.came(early);
       own.storeId = await jar();
       if ((await privateTabs()).some((t) => !own.tabs.has(t.id))) own.giveUp();
@@ -103,17 +137,20 @@ export class PrivateWindow {
     if (this.tabs.has(tab.id)) return;
     // One the sign-in page opened itself belongs to it.
     if (tab.windowId === this.windowId || this.tabs.has(tab.openerTabId)) return void this.tabs.add(tab.id);
-    this.giveUp();
+    this.giveUp("Another Incognito window was opened meanwhile. All of them share their sign-ins, so this one was closed");
   };
 
   went = (tabId) => {
-    if (tabId === this.tabId) this.lost ??= WINDOW_CLOSED;
+    if (tabId === this.tabId) this.giveUp(WINDOW_CLOSED);
   };
 
-  giveUp() {
+  /** Stop, whatever it is at. Nothing more is put into it (`lost`), and it closes itself. */
+  giveUp(why) {
     if (this.lost) return;
-    this.lost = "Another Incognito window was opened meanwhile. All of them share their sign-ins, so this one was closed";
-    chrome.tabs.remove(this.tabId).catch(() => {}); // at once: whatever is being typed there has nowhere to go
+    this.lost = why;
+    this.onLost?.();
+    this.known = this.storeId ? allCookies(this.storeId).then((all) => new Set(all.map(nameOf)), () => null) : null;
+    if (this.tabId !== undefined) emptyTab(this.tabId).then(() => chrome.tabs.remove(this.tabId)).catch(() => {});
   }
 
   /** The cookies of the site, and nothing from other sites. `isOurs` says which hosts belong to it. */
@@ -124,27 +161,30 @@ export class PrivateWindow {
   /** Close it, signed in nowhere. True if nothing is left of it. */
   async close() {
     chrome.tabs.onCreated.removeListener(this.came);
+    chrome.tabs.onRemoved.removeListener(this.went); // from here on it is this that closes it
     let clean = true;
     try {
       const left = (await privateTabs()).filter((t) => this.tabs.has(t.id));
       for (const { id } of left) {
-        await Promise.race([
-          chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, injectImmediately: true, func: emptyPage }).catch(() => {}),
-          new Promise((r) => setTimeout(r, 2_000)), // a page that shows a message box answers nothing
-        ]);
+        await emptyTab(id);
         // Off the site first: a page still running could be given new cookies.
         await chrome.tabs.update(id, { url: "about:blank" }).catch(() => {});
       }
-      const storeId = await jar();
-      if (storeId !== null) clean = await empty(storeId);
+      const known = await this.known;
+      const which = known ? (c) => known.has(nameOf(c)) || isOf(this.where)(c) : () => true;
+      let storeId = await jar();
+      if (storeId !== null) clean = await empty(storeId, which);
       for (const { id } of left) await chrome.tabs.remove(id).catch(() => {});
-      const open = await privateTabs();
-      clean &&= !open.some((t) => this.tabs.has(t.id));
+      storeId = await jar();
+      if (storeId !== null) {
+        // Somebody else's window keeps the jar. What the page sent as it closed may still be answered.
+        await new Promise((r) => setTimeout(r, 2_000));
+        clean = await empty(storeId, known ? which : isOf(this.where));
+      }
+      clean &&= !(await privateTabs()).some((t) => this.tabs.has(t.id));
       if (clean) await forgetWindow();
     } catch {
       clean = false; // the note stays, and it is tried again
-    } finally {
-      chrome.tabs.onRemoved.removeListener(this.went);
     }
     return clean;
   }
@@ -152,10 +192,14 @@ export class PrivateWindow {
 
 /** A window this extension opened and did not live to close. */
 export async function closeLeftOver() {
-  const windowId = await notedWindow();
-  if (windowId === undefined || !(await isAllowed())) return;
+  const noted = await notedWindow();
+  if (!noted || !(await isAllowed())) return;
   const own = new PrivateWindow();
-  own.tabs = new Set((await privateTabs()).filter((t) => t.windowId === windowId).map((t) => t.id));
-  if (own.tabs.size) await own.close();
-  else await forgetWindow(); // Chrome was closed, and took it along
+  own.where = noted;
+  const open = await privateTabs();
+  own.tabs = new Set(open.filter((t) => t.windowId === noted.id).map((t) => t.id));
+  // Beside somebody else's window, only what is this site's. With none open, Chrome has emptied the jar itself.
+  if (open.some((t) => !own.tabs.has(t.id))) own.known = Promise.resolve(new Set());
+  if (open.length) await own.close();
+  else await forgetWindow();
 }

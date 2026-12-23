@@ -87,9 +87,11 @@ async function grant(origins) {
 document.getElementById("grant").addEventListener("submit", (event) => {
   event.preventDefault();
   const typed = document.getElementById("site").value.trim();
+  const whole = /^(https:\/\/)?\*\./i.test(typed); // "*.example.com": every address of that site
   let url;
   try {
-    url = new URL(/^[a-z]+:\/\//i.test(typed) ? typed : `https://${typed}`);
+    const plain = whole ? typed.replace("*.", "") : typed;
+    url = new URL(/^[a-z]+:\/\//i.test(plain) ? plain : `https://${plain}`);
   } catch {
     note.textContent = "That is not a site address.";
     return;
@@ -99,7 +101,7 @@ document.getElementById("grant").addEventListener("submit", (event) => {
     note.textContent = "Only https sites.";
     return;
   }
-  grant([`${url.protocol}//${url.hostname}/*`]);
+  grant([`${url.protocol}//${whole ? "*." : ""}${url.hostname}/*`]);
 });
 document.getElementById("everywhere").addEventListener("click", () => grant(EVERYWHERE));
 showGranted();
