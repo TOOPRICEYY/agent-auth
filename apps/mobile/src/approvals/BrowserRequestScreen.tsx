@@ -253,7 +253,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const site = hostOf(request.origin);
   const origins = [request.origin, ...(fill?.login_origin ? [fill.login_origin] : [])];
   // Not the green button for what agent-auth itself would not have done, or for an address it does not know.
-  const doubtful = !!fill?.fields?.differs || linking;
+  const doubtful = !!fill?.fields?.differs || fill?.link === "ask";
   const asker = mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified):" : "The agent says (unverified):";
 
   const primary = mismatch ? null : picking && !way ? (
@@ -298,7 +298,8 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const gets = [ask && inputs > 0 && !(ownCode && !typing) ? "what you type above" : "", stored ? fillWhat(stored, ownCode && !typing) : ""]
     .filter(Boolean)
     .join(", and also ")
-    .concat(fill?.login_origin ? ` for ${hostOf(fill.login_origin)}` : "");
+    // What was typed is for the page at hand, whichever address the login is saved for.
+    .concat(fill?.login_origin && !(ask && inputs > 0) ? ` for ${hostOf(fill.login_origin)}` : "");
 
   const footer = (
     <>
@@ -521,7 +522,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
 
       {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={origins} /> : null}
 
-      {fill?.can_text && !fill.text_offer && choices === 0 && !mismatch ? (
+      {fill?.can_text && !fill.text_offer && (!ask || (ask.kind === "code" && choices === 0)) && !mismatch ? (
         <>
           <ActionButton color={theme.accent} outline label="Text me instead" disabled={busy} onPress={() => void answer("text")} />
           <Text style={[rs.small, { color: theme.muted, textAlign: "center" }]}>
