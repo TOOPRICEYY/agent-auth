@@ -83,7 +83,9 @@ toolbar button. Approving is all you do. Then:
    sign out, an account menu, a greeting. If the site took the password and now
    asks for a second step, such as how to send you a code, the answer is
    `second_step_needed`, and the half-finished sign-in is left in your tab. If
-   the page asks for nothing and shows nothing either, it is `unconfirmed`.
+   the page asks for nothing but does not clearly show that it is signed in, it
+   is `unconfirmed`, and the agent is told to look. "Signed in" needs a way to
+   sign out, or an account menu, on a page with nothing unfinished about it.
 5. If the page still asks to sign in, the site did not take the session.
    Some sites tie a session to the browser that made it. The agent is told
    so, and is told to use `fill_in_my_browser` instead.

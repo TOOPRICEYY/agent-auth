@@ -934,9 +934,11 @@ async function agentSession(wish) {
       const at = await standingOf(tabId, documents);
       signedIn = at.some((s) => s.signedIn);
       const asks = documents.some((d) => d.signIn);
-      second = !asks && (at.some((s) => s.second) || documents.some((d) => d.code || (d.texts && !signedIn))) ? second + 1 : 0;
+      // Security settings read much like the question itself. With a way to sign out, it is only a question if the broker met one too.
+      const asked = at.some((s) => s.second && (!s.leaves || answer.second_step)) || documents.some((d) => d.code || (d.texts && !at.some((s) => s.leaves)));
+      second = !asks && asked ? second + 1 : 0;
       calm = !asks && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-      return second >= 5 || calm >= (signedIn || broken || answer.second_step ? 5 : 20); // the rest may still be on its way
+      return second >= 5 || calm >= (broken || (signedIn && !answer.second_step) ? 5 : 20); // the rest may still be on its way
     });
     const stillAsking = !settledOn && !calm && !second;
     if (stillAsking) {
@@ -951,8 +953,10 @@ async function agentSession(wish) {
       const said = "The session was set, but the site then showed an error page, so whether it is signed in is not known. Look at the page and tell the user before asking again.";
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("failed", said);
-    } else if (!signedIn) {
-      const said = "The site took the session and no longer asks for a login, but nothing on the page shows that it is signed in. Look at the page before going on.";
+    } else if (!signedIn || answer.second_step) {
+      const said = answer.second_step
+        ? "The site took the login and then wanted a second step. The page now looks signed in, but that step was not seen to finish. Look at the page before going on."
+        : "The site took the session and no longer asks for a login, but the page does not clearly show that it is signed in. It may want something more. Look at the page before going on.";
       Object.assign(mine, { status: "done", detail: `The agent asked to sign this browser in. ${said}` });
       await done("unconfirmed", said);
     } else {

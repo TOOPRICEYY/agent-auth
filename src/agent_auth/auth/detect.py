@@ -127,7 +127,8 @@ async def _visible(page: Any, selector: str) -> bool:
         return False
 
 
-async def detect(page: Any) -> Challenge:
+async def detect(page: Any, entered: bool = False) -> Challenge:
+    """`entered`: this login has just put something in, so a question about a second step is about it."""
     try:
         if await page.evaluate(CAPTCHA_ASKS):
             return Challenge.CAPTCHA
@@ -159,7 +160,9 @@ async def detect(page: Any) -> Challenge:
             return Challenge.TOTP
         return Challenge.UNKNOWN  # a code box, but we cannot tell which kind
     try:
-        if (await page.evaluate(_standing()))["second"]:
+        at = await page.evaluate(_standing())
+        # Otherwise, where one can sign out, it is somebody's security settings or a mail about a code.
+        if at["second"] and (entered or not at["leaves"]):
             return Challenge.SECOND_STEP
     except Exception:  # mid-navigation
         pass
@@ -196,7 +199,7 @@ async def _snapshot(page: Any) -> tuple | None:
         return None
 
 
-async def detect_settled(page: Any) -> Challenge:
+async def detect_settled(page: Any, entered: bool = False) -> Challenge:
     """`detect`, but "no challenge" has to be earned.
 
     Every other answer rests on something seen on the page. NONE rests on
@@ -217,7 +220,7 @@ async def detect_settled(page: Any) -> Challenge:
     waited = 0
     while True:
         settle.check_open(page)
-        challenge = await detect(page)
+        challenge = await detect(page, entered)
         if challenge not in (Challenge.NONE, Challenge.UNKNOWN):
             return challenge
         shot = await _snapshot(page)
