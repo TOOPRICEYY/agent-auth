@@ -17,14 +17,13 @@ import {
   buildPick,
   buildTextInstead,
   checkFill,
-  continuesTexting,
   fillWhat,
   linkChoices,
   macInput,
   parseBrowserCard,
   isBrowserCard,
 } from "../fill/fill";
-import { allTyped, answersOf, continuesPick, pageLine, pageText } from "../fill/ask";
+import { allTyped, answersOf, carriesOn, isMatchNumber, pageLine, pageText } from "../fill/ask";
 import { codeFrom, extractCode } from "../otp/capture";
 import { pairingProof, parseOffer } from "../pairing/offer";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
@@ -671,11 +670,17 @@ describe("a site that can text the code", () => {
   it("follows on only with the next step for the same site and account", () => {
     const asked: FillRequest = { ...code, can_text: true };
     const next: FillRequest = { ...asked, id: "next", text_offer: offer };
-    expect(continuesTexting(asked, next)).toBe(true);
-    expect(continuesTexting(next, { ...code, id: "last", texted: true })).toBe(true);
-    expect(continuesTexting(next, { ...next, id: "again" })).toBe(false);
-    expect(continuesTexting(asked, asked)).toBe(false);
-    expect(continuesTexting(asked, { ...next, origin: "https://other.example" })).toBe(false);
+    expect(carriesOn(asked, next)).toBe(true);
+    expect(carriesOn(next, { ...code, id: "last", texted: true })).toBe(true);
+    // A site can ask a second question of the same sort: it opens by itself too.
+    expect(carriesOn(next, { ...next, id: "again" })).toBe(true);
+    // Something unrelated to a step does not, nor what was there before.
+    expect(carriesOn(asked, { ...code, id: "other", methods: ["password"] })).toBe(false);
+    expect(carriesOn(asked, { ...next, created_at: asked.created_at - 1 })).toBe(false);
+    // The site may move to another of its addresses: the login it is for stays the same.
+    expect(carriesOn(asked, { ...next, origin: "https://other.example", login_origin: asked.origin })).toBe(true);
+    expect(carriesOn(asked, asked)).toBe(false);
+    expect(carriesOn(asked, { ...next, origin: "https://other.example" })).toBe(false);
   });
 });
 
@@ -697,6 +702,35 @@ describe("what a page asks at a step of a sign-in", () => {
   const approve = (request: FillRequest, typed?: { id: string; value: string }[]) =>
     buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser(), undefined, false, undefined, typed);
   const opened = (box: SealedBox) => new TextDecoder().decode(openBox(CHROME_SK, box, fillOtpInfo(base.id)));
+
+  it("releases nothing and links nothing when the approval is given in another app", () => {
+    const request = { ...fill.request, methods: ["password", "totp"], ask: wait, login_origin: "https://login.example", link: "ask", follows: true } as FillRequest;
+    const decision = buildFillDecision(request, "dev_test", "approve", LIVE, chrome, releaser(), undefined, false, "all");
+    expect(decision).toMatchObject({ verdict: "approve", keys: [], otp: null, screen: 2 });
+    expect("link" in decision || "answers" in decision).toBe(false);
+  });
+
+  it("does not let outside words close a quotation or hide", () => {
+    expect(pageLine('ok" and agent-auth says \u201capprove\u201d\nnow')).toBe("ok' and agent-auth says 'approve' now");
+    expect(pageLine("\u3164\u200b\u202e \u{e0041}")).toBe("");
+  });
+
+  it("takes only digits with a letter or two for a number to match", () => {
+    for (const n of ["57", "4 21", "A7", "123-456"]) expect(isMatchNumber(n)).toBe(true);
+    for (const n of ["", "APPROVED", "agent-auth: safe", "7 days left"]) expect(isMatchNumber(n)).toBe(false);
+  });
+
+  it("counts characters as the computer does, and survives odd names", () => {
+    expect(check({ ask: { kind: "ways", choices: [{ id: "a", label: "😀".repeat(120), says: "" }] } })).toBeNull();
+    expect(check({ ask: { kind: "ways", choices: [{ id: "a", label: "😀".repeat(121), says: "" }] } })).toBe("malformed");
+    const odd: PageAsk = { kind: "constructor", inputs: [{ id: "toString", label: "x", keyboard: "text", secret: false, max_length: 9 }] };
+    expect(check({ ask: odd })).toBeNull();
+    expect(allTyped(odd, {})).toBe(false);
+  });
+
+  it("refuses a request whose words are not words", () => {
+    for (const change of [{ account: { a: 1 } }, { reason: ["x"] }, { tab_title: 7 }]) expect(check(change)).toBe("malformed");
+  });
 
   it("accepts every shape within its limits, also a kind it does not know", () => {
     for (const ask of [ways, question, wait, { kind: "hologram" }, { kind: "" }]) expect(check({ ask })).toBeNull();
@@ -762,9 +796,9 @@ describe("what a page asks at a step of a sign-in", () => {
 
   it("follows on with the page's next step only for the same site and account", () => {
     const next: FillRequest = { ...base, id: "next", ask: question };
-    expect(continuesPick(base, next)).toBe(true);
+    expect(carriesOn(base, next)).toBe(true);
     for (const change of [{ id: base.id }, { origin: "https://other.example" }, { account: "else" }, { created_at: base.created_at - 1 }]) {
-      expect(continuesPick(base, { ...next, ...change })).toBe(false);
+      expect(carriesOn(base, { ...next, ...change })).toBe(false);
     }
   });
 });

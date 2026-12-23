@@ -72,6 +72,8 @@ const all = (inbox: Inbox): Found[] =>
     ...inbox.sessions.map((e) => ({ kind: "session" as const, ...e })),
   ].sort((a, b) => a.signed.request.expires_at - b.signed.request.expires_at);
 
+export { ErrorBoundary } from "@/ui/Broken";
+
 export default function InboxScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -249,7 +251,7 @@ export default function InboxScreen() {
           ) : null}
           {inbox && inbox.dropped > 0 ? (
             <Banner
-              text={`${inbox.dropped} request${inbox.dropped === 1 ? "" : "s"} did not come from a paired computer and ${inbox.dropped === 1 ? "was" : "were"} ignored.`}
+              text={`${inbox.dropped} request${inbox.dropped === 1 ? "" : "s"} could not be verified or read, and ${inbox.dropped === 1 ? "was" : "were"} ignored.`}
             />
           ) : null}
           {!pushOff && silent.length > 0 ? (
@@ -293,7 +295,8 @@ export default function InboxScreen() {
               ]}
             >
               <View style={styles.cardTop}>
-                <Text style={[styles.cardTitle, styles.grow, { color: theme.text }]} numberOfLines={1}>
+                {/* Cut at the front: who owns an address is at its end. */}
+                <Text style={[styles.cardTitle, styles.grow, { color: theme.text }]} numberOfLines={1} ellipsizeMode={item.kind === "transfer" ? "tail" : "head"}>
                   {card.title}
                 </Text>
                 <Text style={{ color: left <= 30 ? theme.deny : theme.muted, fontVariant: ["tabular-nums"] }}>{clock(left)}</Text>

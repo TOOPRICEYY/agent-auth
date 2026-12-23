@@ -14,7 +14,9 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { rs } from "./request";
+import { pageLine } from "@/fill/ask";
+
+import { clock, rs } from "./request";
 import { useTheme } from "./theme";
 
 /** How much of the screen the keyboard covers. The number pad has no key to close it, so the buttons move above it. */
@@ -34,6 +36,12 @@ function useKeyboardHeight(): number {
   }, [screen]);
   return height;
 }
+
+/** Whether the keyboard is up, when the buttons' part of the screen has to be as small as it can. */
+const Crowded = createContext(false);
+
+/** The reason and buttons share the screen with the request, so with large text they grow less than the rest. */
+export const FOOTER_SCALE = 1.3;
 
 const Reveal = createContext<() => void>(() => undefined);
 
@@ -56,7 +64,8 @@ export function RequestFrame({ children, footer }: { children: ReactNode; footer
   const measure = useCallback((change: Partial<typeof sizes.current>) => {
     Object.assign(sizes.current, change);
     const { content, view, y } = sizes.current;
-    setBelow(view > 0 && content - view - y > 24);
+    // With no room left at all the line would make itself come and go.
+    if (view > 40) setBelow(content - view - y > 24);
   }, []);
 
   const reveal = useCallback(() => {
@@ -102,13 +111,13 @@ export function RequestFrame({ children, footer }: { children: ReactNode; footer
         {below && keyboard === 0 ? (
           <Pressable
             accessibilityRole="button"
-            hitSlop={8}
+            hitSlop={14}
             onPress={() => scroll.current?.scrollTo({ y: sizes.current.y + sizes.current.view * 0.8, animated: true })}
           >
-            <Text style={[rs.small, rs.bold, { color: theme.accent, textAlign: "center" }]}>More to read ↓</Text>
+            <Text maxFontSizeMultiplier={FOOTER_SCALE} style={[rs.small, rs.bold, { color: theme.accent, textAlign: "center" }]}>More to read ↓</Text>
           </Pressable>
         ) : null}
-        {footer}
+        <Crowded.Provider value={keyboard > 0}>{footer}</Crowded.Provider>
       </View>
     </View>
   );
@@ -120,30 +129,65 @@ const SHORT = 100;
 /** The reason a request came with, short enough to leave room for the request and whole at a tap. */
 export function ReasonLine({ reason, label }: { reason: string | undefined; label: string }) {
   const theme = useTheme();
-  const [whole, setWhole] = useState(false);
-  const said = reason?.trim().replace(/\s*\n\s*/g, " ");
-  const long = (said?.length ?? 0) > SHORT;
+  const crowded = useContext(Crowded);
+  const [opened, setOpened] = useState(false);
+  const said = pageLine(reason);
+  const long = said.length > SHORT;
+  const whole = opened && !crowded;
   const words = (
-    <Text style={[rs.left, styles.reason, { color: theme.warnText }]} numberOfLines={long && !whole ? 3 : undefined}>
+    <Text
+      maxFontSizeMultiplier={FOOTER_SCALE}
+      style={[rs.left, styles.reason, { color: theme.text }]}
+      numberOfLines={crowded ? 1 : long && !whole ? 3 : undefined}
+    >
       {said ? `“${said}”` : "No reason was given."}
     </Text>
   );
   return (
-    <View style={[styles.reasonBox, { backgroundColor: theme.warnBg }]}>
-      <Text style={[rs.small, { color: theme.warnText }]}>{label}</Text>
-      {whole ? <ScrollView style={styles.whole}>{words}</ScrollView> : words}
-      {long ? (
-        <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setWhole(!whole)}>
-          <Text style={[rs.small, rs.bold, { color: theme.warnText }]}>{whole ? "Show less" : "Show all of it"}</Text>
+    <View style={[styles.reasonBox, { borderColor: theme.muted }]}>
+      <Text maxFontSizeMultiplier={FOOTER_SCALE} style={[rs.small, { color: theme.muted }]}>
+        {label}
+      </Text>
+      {whole ? (
+        <ScrollView style={styles.whole} scrollsToTop={false}>
+          {words}
+        </ScrollView>
+      ) : (
+        words
+      )}
+      {long && !crowded ? (
+        <Pressable accessibilityRole="button" hitSlop={14} onPress={() => setOpened(!opened)}>
+          <Text maxFontSizeMultiplier={FOOTER_SCALE} style={[rs.small, rs.bold, { color: theme.accent }]}>
+            {whole ? "Show less" : "Show all of it"}
+          </Text>
         </Pressable>
       ) : null}
     </View>
   );
 }
 
+/** Which site this is about and how long is left, still in view at the end of a long request. */
+export function SiteLine({ origin, secondsLeft }: { origin: string; secondsLeft: number }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.site}>
+      {/* Cut at the front: who owns an address is at its end. */}
+      <Text maxFontSizeMultiplier={FOOTER_SCALE} style={[rs.small, rs.bold, styles.shrink, { color: theme.text }]} numberOfLines={1} ellipsizeMode="head">
+        {origin}
+      </Text>
+      <Text maxFontSizeMultiplier={FOOTER_SCALE} style={[rs.small, { color: secondsLeft <= 30 ? theme.deny : theme.muted }]}>
+        expires in {clock(secondsLeft)}
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   footer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10, gap: 8 },
-  reasonBox: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, gap: 2 },
+  reasonBox: { borderLeftWidth: 3, paddingLeft: 10, gap: 2 },
   reason: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
-  whole: { maxHeight: 200 },
+  // Ends half way through a line, which shows that there is more.
+  whole: { maxHeight: 187 },
+  site: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
+  shrink: { flexShrink: 1 },
 });

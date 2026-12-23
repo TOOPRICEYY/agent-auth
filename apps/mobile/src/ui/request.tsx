@@ -1,11 +1,12 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useFocusEffect } from "expo-router";
-import { type ReactNode, useCallback, useRef, useState } from "react";
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { AccessibilityInfo, ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
+import { pageLine } from "@/fill/ask";
 import { codeFrom } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
@@ -22,12 +23,15 @@ export function ActionButton(props: {
   disabled?: boolean;
   small?: boolean;
   busy?: boolean;
+  /** How far the text may grow with the phone's text size, where the button has to share a small space. */
+  maxScale?: number;
 }) {
   const theme = useTheme();
   const text = props.outline ? props.color : theme.onFill;
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={props.label}
       accessibilityState={{ disabled: !!props.disabled, busy: !!props.busy }}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -38,7 +42,7 @@ export function ActionButton(props: {
         pressed ? rs.pressed : null,
       ]}
     >
-      {props.busy ? <ActivityIndicator color={text} /> : <Text style={[props.small ? rs.smallButtonText : rs.buttonText, { color: text }]}>{props.label}</Text>}
+      {props.busy ? <ActivityIndicator color={text} /> : <Text maxFontSizeMultiplier={props.maxScale} style={[props.small ? rs.smallButtonText : rs.buttonText, { color: text }]}>{props.label}</Text>}
     </Pressable>
   );
 }
@@ -115,6 +119,7 @@ export function SentView({ title, body, autoClose }: { title: string; body?: str
   // Uncovered again it has nothing left to say, and would read as if that
   // other request had been answered.
   const shown = useRef(false);
+  useAnnounce(body ? `${title}. ${body}` : title);
   useFocusEffect(
     useCallback(() => {
       if (!autoClose) return;
@@ -149,14 +154,22 @@ export function FromComputer({ pairing, agent }: { pairing: Pairing; agent?: { c
   const theme = useTheme();
   return (
     <Text style={[rs.small, { color: theme.muted }]}>
-      From {computerLabel(pairing)}
+      Computer: {computerLabel(pairing)}
       {agent ? ` · asked by ${agent.client}${agent.session ? `, session “${agent.session}”` : ""}` : ""}
     </Text>
   );
 }
 
+/** Has VoiceOver say what just appeared. iOS does not do that for the "alert" role. */
+export function useAnnounce(text: string | null) {
+  useEffect(() => {
+    if (text) AccessibilityInfo.announceForAccessibility(text);
+  }, [text]);
+}
+
 export function ErrorText({ text }: { text: string | null }) {
   const theme = useTheme();
+  useAnnounce(text);
   return text ? (
     <Text accessibilityRole="alert" style={[rs.body, { color: theme.deny }]}>
       {text}
@@ -168,9 +181,13 @@ export function ErrorText({ text }: { text: string | null }) {
 export function SendingLabel({ id }: { id: string }) {
   const theme = useTheme();
   const answer = useOutbox().find((a) => a.id === id && a.state === "sending");
-  return answer ? (
+  const text = answer
+    ? `Sending to ${answer.computer}. Not ${{ approve: "approved", deny: "denied", text: "asked for", pick: "chosen" }[answer.verdict]} yet, keep this open.`
+    : null;
+  useAnnounce(text);
+  return text ? (
     <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
-      Sending to {answer.computer}. Not {{ approve: "approved", deny: "denied", text: "asked for", pick: "chosen" }[answer.verdict]} yet, keep this open.
+      {text}
     </Text>
   ) : null;
 }
@@ -188,7 +205,7 @@ export function Card({ children, tone }: { children: ReactNode; tone?: "plain" |
  */
 export function ReasonCard({ reason, label = "The agent says (unverified)" }: { reason: string | undefined; label?: string }) {
   const theme = useTheme();
-  const said = reason?.trim();
+  const said = pageLine(reason);
   return (
     <Card tone="warn">
       <Text style={[rs.label, { color: theme.warnText }]}>{label}</Text>
@@ -223,6 +240,7 @@ export function OtpInput({ value, onChange }: { value: string; onChange: (v: str
         value={value}
         onChangeText={(t) => onChange(codeFrom(t))}
         keyboardType="number-pad"
+        returnKeyType="done"
         textContentType="oneTimeCode"
         autoComplete="sms-otp"
         placeholder="123456"

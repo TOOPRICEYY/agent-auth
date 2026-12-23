@@ -1,3 +1,4 @@
+import { wordsMakeSense } from "../fill/fill";
 import { verifyObject } from "../crypto/p256";
 import { type Random, type SealedBox, openBox, otpInfo, replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { utf8 } from "../protocol/base64url";
@@ -15,7 +16,7 @@ import type {
 } from "../protocol/types";
 
 /** Why a request is refused before the user ever sees it. */
-export type RequestProblem = "bad_signature" | "wrong_broker" | "expired" | "bad_version";
+export type RequestProblem = "bad_signature" | "wrong_broker" | "expired" | "bad_version" | "malformed";
 
 /**
  * Check a request came from the paired computer and is still live.
@@ -36,6 +37,7 @@ export function checkRequest(
   if (!verifyObject(broker.publicKey, request, signed.sig)) return "bad_signature";
   if (request.broker_id !== broker.id) return "wrong_broker";
   if (nowS >= request.expires_at) return "expired";
+  if (!wordsMakeSense(request)) return "malformed";
   return null;
 }
 

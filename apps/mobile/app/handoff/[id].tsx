@@ -60,6 +60,8 @@ interface Live {
  * The bar above the picture shows the origin the page is at right now, from
  * the computer's browser, on every picture. Check it before typing a password.
  */
+export { ErrorBoundary } from "@/ui/Broken";
+
 export default function HandoffScreen() {
   const theme = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();

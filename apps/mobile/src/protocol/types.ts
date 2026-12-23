@@ -303,6 +303,8 @@ export interface PageAsk {
   inputs?: { id: string; label: string; keyboard?: "number" | "text"; secret?: boolean; max_length?: number }[];
   /** A number to match in the site's own app. */
   show?: string;
+  /** The computer shortened the page's words. */
+  cut?: boolean;
 }
 
 export interface ChosenFields {

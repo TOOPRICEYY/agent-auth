@@ -24,7 +24,8 @@ export const LIMITS = {
   maxLength: 64,
 };
 
-const text = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+// Counted in characters, as the computer does: an emoji is one, though two units here.
+const text = (v: unknown, max: number): v is string => typeof v === "string" && (v.length <= max || [...v].length <= max);
 const id = (v: unknown): v is string => text(v, LIMITS.id) && v !== "";
 const list = (v: unknown, max: number): v is Record<string, unknown>[] =>
   Array.isArray(v) && v.length <= max && v.every((e) => typeof e === "object" && e !== null);
@@ -50,22 +51,30 @@ export function askMakesSense({ ask, fields }: FillRequest): boolean {
 const lengthOk = (v: unknown): boolean =>
   v === undefined || (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= LIMITS.maxLength);
 
-// Controls, and the invisible characters that reverse or hide text.
-const HIDDEN = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+// Controls, and characters that reverse text, hide it or draw nothing.
+const HIDDEN =
+  /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e0fff}]/gu;
 
 /** The page's words, over as many lines as it used but with no long gaps to push things out of sight. */
 export const pageText = (words: string | undefined): string =>
   (words ?? "")
     .replace(/\r\n?|[\u2028\u2029]/g, "\n")
-    .replace(/\t/g, " ")
+    .replace(/[\t\u2800]/g, " ")
     .replace(HIDDEN, "")
     .replace(/[^\S\n]+/g, " ")
     .replace(/ ?\n ?/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-/** The page's words where only one line belongs: a button, the name of a box. */
-export const pageLine = (words: string | undefined): string => pageText(words).replace(/\n+/g, " ");
+/**
+ * Words from outside where only one line belongs, to be put in quotation
+ * marks: a button, the name of a box, the agent's reason. Its own marks are
+ * made single, so that it cannot close the quotation and go on in this app's voice.
+ */
+export const pageLine = (words: string | undefined): string =>
+  pageText(words)
+    .replace(/\n+/g, " ")
+    .replace(/["\u201c-\u201f\u2033\u2036\u275d\u275e\u301d-\u301f\uff02\u00ab\u00bb]/g, "'");
 
 export const clip = (words: string, max: number): string => (words.length > max ? `${words.slice(0, max - 1).trimEnd()}…` : words);
 
@@ -74,25 +83,38 @@ export const newScreen = (request: FillRequest): boolean => request.ask !== unde
 
 /** Whether this phone can work out what the page's one box wants, so that nothing need be typed. */
 export const ownCodeFits = (request: FillRequest, deviceId: string): boolean =>
-  hasPhoneCode(request, deviceId) && (request.ask === undefined || request.ask.inputs?.length === 1);
+  hasPhoneCode(request, deviceId) && (request.ask === undefined || (request.ask.kind === "code" && request.ask.inputs?.length === 1));
+
+/** The page waits for something done in another app: nothing to pick or type, so nothing of the login is sent either. */
+export const waitsElsewhere = (request: FillRequest): boolean => !!request.ask && !request.ask.inputs?.length && !request.ask.choices?.length;
+
+/** A number to match, as sites show them: digits, or a letter or two with them. Anything else is just the page's words. */
+export const isMatchNumber = (show: string): boolean => /^(?=.*\d)[\dA-Z]{1,8}$/.test(show.replace(/[ -]/g, ""));
 
 /** The box is for a code: a whole message may be pasted into it, and iPhone may offer the code. */
-export const isCodeBox = (ask: PageAsk): boolean => ask.kind === "code" && ask.inputs?.length === 1 && ask.inputs[0].keyboard === "number";
+export const isCodeBox = (ask: PageAsk): boolean => ask.kind === "code" && ask.inputs?.length === 1 && ask.inputs[0].keyboard === "number" && (ask.inputs[0].max_length ?? 10) <= 10;
 
 export type Typed = Record<string, string>;
 
+/** Read by a name that came from outside, which could be one every object has ("constructor"). */
+export const own = <T>(from: Record<string, T>, name: string): T | undefined => (Object.prototype.hasOwnProperty.call(from, name) ? from[name] : undefined);
+
 /** Every box is needed: one sent empty would be the site's error to explain, on a screen the person cannot see. */
-export const allTyped = (ask: PageAsk, typed: Typed): boolean => (ask.inputs ?? []).every((i) => (typed[i.id] ?? "").trim() !== "");
+export const allTyped = (ask: PageAsk, typed: Typed): boolean => (ask.inputs ?? []).every((i) => (own(typed, i.id) ?? "").trim() !== "");
 
 export const answersOf = (ask: PageAsk, typed: Typed): { id: string; value: string }[] =>
   // Not trimmed when hidden from view: a space there may be part of it.
-  (ask.inputs ?? []).map((i) => ({ id: i.id, value: i.secret ? (typed[i.id] ?? "") : (typed[i.id] ?? "").trim() }));
+  (ask.inputs ?? []).map((i) => ({ id: i.id, value: i.secret ? (own(typed, i.id) ?? "") : (own(typed, i.id) ?? "").trim() }));
 
-/** Whether `next` is what the page showed after `asked` was answered by picking one of its ways. */
-export const continuesPick = (asked: FillRequest, next: FillRequest): boolean =>
+/**
+ * Whether `next` carries on the sign-in that `asked` was a step of, after a
+ * pick or "text me". The page may have moved to another address of the site,
+ * so what has to be the same is the login: who it is for and where it is saved.
+ */
+export const carriesOn = (asked: FillRequest, next: FillRequest): boolean =>
   next.id !== asked.id &&
   next.broker_id === asked.broker_id &&
-  next.origin === asked.origin &&
+  (next.login_origin ?? next.origin) === (asked.login_origin ?? asked.origin) &&
   next.account === asked.account &&
   next.created_at >= asked.created_at &&
-  (next.ask !== undefined || next.texted === true || next.follows === true);
+  (next.ask !== undefined || next.text_offer !== undefined || next.texted === true || next.follows === true);

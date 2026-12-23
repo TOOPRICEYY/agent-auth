@@ -4,7 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import type { Releaser } from "../approvals/decide";
 import { verifyObject } from "../crypto/p256";
 import { replyKeyInfo, seal, vaultKeyInfo } from "../crypto/sealed";
-import { type BrowserCard, FillMismatch } from "../fill/fill";
+import { type BrowserCard, FillMismatch, wordsMakeSense } from "../fill/fill";
 import { b64uDecode, b64uEncode } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
 import type { ReleasedKey, SessionDecision, SessionRequest, SignedSessionRequest, Verdict } from "../protocol/types";
@@ -37,6 +37,7 @@ export function checkSession(
   if (!verifyObject(broker.publicKey, request, signed.sig)) return "bad_signature";
   if (request.broker_id !== broker.id) return "wrong_broker";
   if (nowS >= request.expires_at) return "expired";
+  if (!wordsMakeSense(request)) return "malformed";
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !SIGN_IN_WITH.has(m))) return "malformed";
   if (b64uDecode(request.reply_key).length !== 65 || b64uDecode(request.sender_key).length !== 65) return "malformed";

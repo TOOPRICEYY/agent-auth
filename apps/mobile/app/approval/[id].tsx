@@ -55,6 +55,8 @@ async function planFor(request: ApprovalRequest, deviceId: string): Promise<Cere
   return planCeremony(request, deviceId, await listPasskeys());
 }
 
+export { ErrorBoundary } from "@/ui/Broken";
+
 export default function Screen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   // A request that replaces this one in place must start with an empty screen.

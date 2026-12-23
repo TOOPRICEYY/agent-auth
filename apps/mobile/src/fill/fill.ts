@@ -7,8 +7,8 @@ import { verifyObject } from "../crypto/p256";
 import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
-import { askMakesSense, newScreen, ownCodeFits } from "./ask";
 import type { FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
+import { askMakesSense, newScreen, ownCodeFits, waitsElsewhere } from "./ask";
 
 /**
  * Filling a login into the person's own Chrome. Twin of
@@ -72,9 +72,14 @@ export function checkFill(
   if (nowS >= request.expires_at) return "expired";
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
+  if (!wordsMakeSense(request)) return "malformed";
   if (!linkMakesSense(request) || !textMakesSense(request) || !askMakesSense(request)) return "malformed";
   return null;
 }
+
+/** Whatever the screens and the list draw as text is text: anything else would take the whole screen down. */
+export const wordsMakeSense = (request: { origin: unknown; account: unknown; reason?: unknown; tab_title?: unknown }): boolean =>
+  [request.origin, request.account, request.reason ?? "", request.tab_title ?? ""].every((v) => typeof v === "string");
 
 /**
  * A login saved for one address, asked for by a page on another. The computer
@@ -101,15 +106,6 @@ function textMakesSense(request: FillRequest): boolean {
   const { button, says } = text_offer ?? {};
   return typeof button === "string" && button.trim() !== "" && button.length <= 80 && typeof says === "string" && says.length <= 500;
 }
-
-/** Whether `next` carries on after `asked` was answered with "text me instead". */
-export const continuesTexting = (asked: FillRequest, next: FillRequest): boolean =>
-  next.id !== asked.id &&
-  next.broker_id === asked.broker_id &&
-  next.origin === asked.origin &&
-  next.account === asked.account &&
-  next.created_at >= asked.created_at &&
-  (next.texted === true || (next.text_offer !== undefined && asked.text_offer === undefined));
 
 /** How far an approval may link the two addresses. A password in the request needs the wider link. */
 export function linkChoices(request: FillRequest): LinkScope[] {
@@ -200,7 +196,9 @@ export function buildFillDecision(
   if (approve) {
     if (!pinned || !releaser) throw new Error("Scan the code in Chrome's agent-auth extension first.");
     if (!browserMatches(request, pinned)) throw new FillMismatch();
-    const choices = linkChoices(request);
+    // Done in another app: this only says "go on", so no key goes along and no addresses get linked.
+    const elsewhere = waitsElsewhere(request);
+    const choices = elsewhere ? [] : linkChoices(request);
     if (choices.length > 0 && (!link || !choices.includes(link))) throw new Error("Choose what the two addresses share first.");
     const inputs = request.ask?.inputs ?? [];
     const own = ownCodeFits(request, deviceId);
@@ -211,7 +209,7 @@ export function buildFillDecision(
     const wantsCode = request.wants_otp && (!request.ask || (own && !typed));
     const code = wantsCode ? otp?.trim() || (own ? phoneCode(request, deviceId, releaser, nowS) : "") : "";
     if (wantsCode && !code) throw new Error("Type the code first.");
-    for (const k of request.keys.filter((k) => k.device_id === deviceId)) {
+    for (const k of elsewhere ? [] : request.keys.filter((k) => k.device_id === deviceId)) {
       // Opened under the site and account on screen, as for any sign-in, so
       // a request that shows one site cannot carry another site's key. When
       // the login is saved for another address, that one is on screen too.
@@ -239,7 +237,7 @@ export function buildFillDecision(
       // are byte for byte what they were before the agent could ask.
       ...(askedByAgent(request) ? { asked_by: "agent" as const, never_for_agent: !approve && neverForAgent } : {}),
       ...(approve && request.login_origin !== undefined ? { login_origin: request.login_origin } : {}),
-      ...(approve && request.link === "ask" ? { link } : {}),
+      ...(approve && request.link === "ask" && !waitsElsewhere(request) ? { link } : {}),
       ...(answers ? { answers } : {}),
     },
     pinned,
