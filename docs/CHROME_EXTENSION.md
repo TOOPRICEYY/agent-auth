@@ -22,6 +22,11 @@ passkey (below); the passkey's private key stays with the broker.
    **Load unpacked** and pick the folder the command printed
    (`agent-auth chrome path` prints it again).
 
+   In separate-user mode that folder is `/opt/agent-auth/chrome-extension`.
+   agent-auth keeps it up to date, and the extension reloads itself after an
+   update ([UPDATES.md](UPDATES.md#the-chrome-extension)); the next paragraph
+   is for any other folder.
+
    **After every install or update of agent-auth**, press the extension's
    reload button on that page yourself. Until then Chrome may not start the
    extension at all, and the agent is told it is "not connected". Do not have

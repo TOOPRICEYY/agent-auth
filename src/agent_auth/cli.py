@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> None:
     cmd = args.cmd or "mcp"
 
     if cmd == "chrome":
-        from agent_auth import HOME, native_host
+        from agent_auth import HOME, native_host, updates
 
         if args.chrome_cmd == "guard":
             from agent_auth import chrome_guard
@@ -310,7 +310,11 @@ def main(argv: list[str] | None = None) -> None:
         print("Now, in the browser:")
         print("  1. Open chrome://extensions and switch on Developer mode.")
         print(f"  2. Load unpacked, and choose: {folder}")
-        print("     Already loaded? After an update, press its reload button there, by hand.")
+        if updates.managed_extension():
+            print("     Once is enough: agent-auth keeps the files in that folder up to date, and the extension")
+            print("     starts on the new ones by itself. Loaded from another folder before? Load this one instead.")
+        else:
+            print("     Already loaded? After an update, press its reload button there, by hand.")
         print("  3. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
         print()
         print("Every login used in this browser is approved on your phone first. For the agent to ask for one,")

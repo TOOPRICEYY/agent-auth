@@ -426,3 +426,11 @@ export function cookieToCopy(cookie) {
   if (!cookie.session && cookie.expirationDate) out.expirationDate = cookie.expirationDate;
   return out;
 }
+
+/**
+ * Whether the extension's files on this computer are of another version than
+ * the running ones. Both are what the updater wrote; "" is a copy that nobody
+ * keeps up to date, and says nothing.
+ */
+export const needsReload = (running, onDisk) =>
+  typeof running === "string" && typeof onDisk === "string" && running !== "" && onDisk !== "" && running !== onDisk;

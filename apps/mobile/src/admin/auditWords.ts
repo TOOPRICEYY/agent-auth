@@ -21,6 +21,8 @@ const WORDS: Record<string, string> = {
   "admin.policy.block_add": "Blocked a site for the agent",
   "admin.policy.block_remove": "Unblocked a site",
   "admin.prompts.set": "Changed how long requests wait",
+  "admin.updates.approve": "Handed over an approved update",
+  "update.approved": "Approved an update of agent-auth",
   "admin.vault.set_default": "Changed which login a site uses",
   "admin.requests.switch_account": "Asked again for another account",
   "account.default_changed": "A site's default login was changed",

@@ -1,0 +1,194 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+
+import { b64uDecode, b64uEncode } from "../protocol/base64url";
+
+/**
+ * Updating agent-auth on a computer, from this phone (docs/UPDATES.md).
+ *
+ * The computer installs a version only with an approval signed here, for
+ * exactly the bytes it has downloaded. The part of it that checks the
+ * signature runs as root, apart from the broker, and knows this phone's key.
+ * Pure functions only, apart from `askGitHub`.
+ */
+
+export interface Version {
+  commit: string;
+  at: number;
+}
+
+export interface Commit {
+  sha: string;
+  title: string;
+  by: string;
+  at: string;
+}
+
+export interface Offer {
+  commit: string;
+  from: string;
+  /** "newer": the installed version is part of this one's history. "unknown": the installed one was never published. */
+  ancestry: "newer" | "unknown";
+  commits: Commit[];
+  total: number;
+  files: number;
+  digest: string;
+  size: number;
+  changed: ("dependencies" | "installer" | "updater")[];
+  updater_changes: boolean;
+  min_phone_build: number;
+  checks: "passed" | "failed" | "running" | "none" | "unknown";
+}
+
+export interface UpdateStatus {
+  set_up: boolean;
+  possible: boolean;
+  your_code: string;
+  you_may?: boolean;
+  who_may?: string[];
+  repo?: string;
+  branch?: string;
+  /** Something is left for the updater that it has not taken up yet. */
+  waiting?: boolean;
+  phase?: "idle" | "checking" | "installing";
+  error?: string;
+  checked_at?: number;
+  installed?: Version;
+  previous?: Version | null;
+  offer?: Offer | null;
+  last?: { action: "install" | "rollback" | "refused"; ok: boolean; from: string; to: string; at: number; detail: string } | null;
+  extension?: { folder: string; browsers: { name: string; version: string; current: boolean; managed: boolean }[] };
+}
+
+export interface UpdateApproval {
+  v: 1;
+  kind: "update_approval";
+  id: string;
+  broker_id: string;
+  device_id: string;
+  action: "install" | "rollback";
+  repo: string;
+  from_commit: string;
+  to_commit: string;
+  digest: string;
+  updater_changes: boolean;
+  issued_at: number;
+  expires_at: number;
+}
+
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/** 16 letters for this phone's key: the first 80 bits of its SHA-256. Typed at the computer once, to name this phone. */
+export function keyCode(publicKey: string): string {
+  const bits = Array.from(sha256(b64uDecode(publicKey)).slice(0, 10), (b) => b.toString(2).padStart(8, "0")).join("");
+  const text = (bits.match(/.{5}/g) ?? []).map((five) => LETTERS[parseInt(five, 2)]).join("");
+  return (text.match(/.{4}/g) ?? []).join("-");
+}
+
+const COMMIT = /^[0-9a-f]{40}$/;
+const GOOD_FOR_S = 300;
+
+/** What gets signed: this computer, from this version, to these exact bytes. */
+export function buildApproval(input: {
+  action: "install" | "rollback";
+  status: UpdateStatus;
+  brokerId: string;
+  deviceId: string;
+  nowS: number;
+  random: (n: number) => Uint8Array;
+}): UpdateApproval {
+  const { action, status } = input;
+  const to = action === "install" ? status.offer : status.previous;
+  if (!to || !status.installed || !status.repo) throw new Error("There is no version to approve.");
+  if (!COMMIT.test(to.commit) && !(action === "rollback" && to.commit === "")) throw new Error("The computer did not name an exact version.");
+  const digest = action === "install" ? (status.offer?.digest ?? "") : "";
+  if (action === "install" && !/^[0-9a-f]{64}$/.test(digest)) throw new Error("The computer did not say which files it would install.");
+  return {
+    v: 1,
+    kind: "update_approval",
+    id: b64uEncode(input.random(18)),
+    broker_id: input.brokerId,
+    device_id: input.deviceId,
+    action,
+    repo: status.repo,
+    from_commit: status.installed.commit,
+    to_commit: to.commit,
+    digest,
+    updater_changes: action === "install" && status.offer?.updater_changes === true,
+    issued_at: input.nowS,
+    expires_at: input.nowS + GOOD_FOR_S,
+  };
+}
+
+/** What GitHub tells this phone itself about the offered version, not by way of the computer. */
+export type Checked = { state: "agrees"; commits?: Commit[]; total?: number } | { state: "differs"; why: string } | { state: "unreachable" };
+
+type Fetch = (url: string) => Promise<{ status: number; json(): Promise<unknown> }>;
+
+interface Compared {
+  status?: string;
+  total_commits?: number;
+  commits?: { sha: string; commit?: { message?: string; author?: { name?: string }; committer?: { date?: string } } }[];
+}
+
+/**
+ * Ask GitHub directly whether the offered version is on the branch, and what
+ * is in it. The computer's account of it came through the broker, so without
+ * this a broker that was taken over could describe one version and offer
+ * another.
+ */
+export async function askGitHub(status: UpdateStatus, get: Fetch = (url) => fetch(url)): Promise<Checked> {
+  const { offer, repo, branch } = status;
+  if (!offer || !repo || !branch || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !COMMIT.test(offer.commit)) return { state: "unreachable" };
+  const compare = `https://api.github.com/repos/${repo}/compare/`;
+  try {
+    const on = await get(`${compare}${offer.commit}...${encodeURIComponent(branch)}`);
+    if (on.status === 404) return { state: "differs", why: `GitHub does not know this version in ${repo}.` };
+    if (on.status !== 200) return { state: "unreachable" };
+    const where = ((await on.json()) as Compared).status;
+    if (where !== "identical" && where !== "ahead") return { state: "differs", why: `This version is not on the ${branch} branch of ${repo}.` };
+    if (!COMMIT.test(offer.from)) return { state: "agrees" };
+    const diff = await get(`${compare}${offer.from}...${offer.commit}`);
+    if (diff.status === 404) return { state: "agrees" };
+    if (diff.status !== 200) return { state: "unreachable" };
+    const body = (await diff.json()) as Compared;
+    if (body.status !== "ahead") return { state: "differs", why: "This version does not build on the one installed now." };
+    const commits = (body.commits ?? []).slice(-60).reverse();
+    return {
+      state: "agrees",
+      total: body.total_commits ?? commits.length,
+      commits: commits.map((c) => ({
+        sha: c.sha,
+        title: (c.commit?.message ?? "").split("\n")[0].slice(0, 140),
+        by: c.commit?.author?.name ?? "",
+        at: c.commit?.committer?.date ?? "",
+      })),
+    };
+  } catch {
+    return { state: "unreachable" };
+  }
+}
+
+/** Why this offer cannot be approved here, or null. */
+export function blocked(offer: Offer, checked: Checked | undefined, phoneBuild: number | null): string | null {
+  if (checked?.state === "differs") return `${checked.why} Do not install it: something between you and GitHub is not telling the truth.`;
+  if (phoneBuild !== null && offer.min_phone_build > phoneBuild) {
+    return `This version needs build ${offer.min_phone_build} of this app or newer, and this is build ${phoneBuild}. Update the app in TestFlight first, or this phone could no longer approve anything there.`;
+  }
+  return null;
+}
+
+/** What to look at twice before saying yes. */
+export function cautions(offer: Offer, checked: Checked | undefined): string[] {
+  const out: string[] = [];
+  if (offer.checks === "failed") out.push("Its tests failed on GitHub.");
+  else if (offer.checks === "running") out.push("Its tests are still running on GitHub.");
+  else if (offer.checks !== "passed") out.push("GitHub has no test result for it.");
+  if (offer.ancestry !== "newer") out.push("The version installed now was never published, so what changed cannot be listed.");
+  if (offer.updater_changes) out.push("It changes the updater, the part that runs with full rights over the computer.");
+  if (offer.changed.includes("dependencies")) out.push("It changes which outside packages are installed.");
+  if (offer.changed.includes("installer")) out.push("It changes the installer. That part only takes effect when the installer is run at the computer.");
+  if (checked?.state === "unreachable") out.push("This phone could not ask GitHub itself, so the list below is the computer's word.");
+  return out;
+}
+
+export const short = (commit: string | undefined): string => (commit ? commit.slice(0, 7) : "not published");
