@@ -215,3 +215,50 @@ def test_an_agents_fill_stays_out_of_sign_up_and_picks_the_sign_in_form(browser)
     both = sign_up + '<form><input name="user"><input name="pass" type="password"><button>Log in</button></form>'
     _, _, sent, _ = agent_fill(browser, both, LOGIN)
     assert sent == [{"user": "gabriel", "pass": "pw-123"}]
+
+
+def _page(browser, html):
+    page = browser.new_page()
+    page.route("**/*", lambda route: route.fulfill(body=f"<!doctype html><meta charset=utf-8><body>{html}", content_type="text/html"))
+    page.goto(f"{ORIGIN}/signin")
+    return page
+
+
+def _run(page, step, what=None, how=None):
+    return page.evaluate(f"([o, s, w, h]) => {{ {SOURCE}; return onPage(o, s, w, h); }}", [ORIGIN, step, what or {}, how or {}])
+
+
+_ROW = "".join('<input type="tel" maxlength="1" style="width:30px">' for _ in range(6))
+_ABOUT = "<h1>Two-step verification</h1><p>We will send a verification code.</p>"
+
+
+@pytest.mark.parametrize("html", [
+    _ABOUT + '<form><input name="body" placeholder="Write a message"><button>Send</button></form>',
+    _ABOUT + '<form><input type="tel" name="number" placeholder="(555) 555-5555"><button>Continue</button></form>',
+    _ABOUT + '<form><label>Last 4 digits of your SSN<input name="s" maxlength="4"></label><button>Continue</button></form>',
+    _ABOUT + '<form><label>What was your first school?<input name="answer"></label><button>Continue</button></form>',
+    '<p>Visa •••• 4242</p><label>Security code<input name="sc" maxlength="4"></label><button>Place order</button>',
+    f"<h1>Enter your card PIN</h1><form>{_ROW}<button>Continue</button></form>",
+    f"<h1>Date of birth</h1><form>{_ROW}<button>Continue</button></form>",
+], ids=["message", "phone", "ssn", "question", "card", "card-pin", "birthday"])
+def test_a_code_is_never_put_where_something_else_is_asked_for(browser, html):
+    page = _page(browser, html)
+    assert _run(page, "look")["code"] is False
+    assert _run(page, "fill", {"code": "482913"}, {"submit": True})["filled"] == []
+    assert page.evaluate("[...document.querySelectorAll('input')].every((e) => !e.value)")
+
+
+_CHOOSE = "<h1>How would you like to receive the code?</h1>"
+_RADIO = '<label><input type="radio" name="m"> Text me at •••-12</label>'
+
+
+@pytest.mark.parametrize("html, button, says", [
+    (f"<div>{_CHOOSE}<button>Text me at •••-12</button></div><footer><p>You agree to pay $4.99 a month.</p></footer>", "Text me at •••-12", "$4.99 a month"),
+    (f"{_CHOOSE}<button>Text me at •••-12</button><p>{'We may contact you about your account. ' * 20}Each text costs $11.</p>", "Text me at •••-12", "costs $11"),
+    (f"{_CHOOSE}<form>{_RADIO}<button>Send code and join text alerts</button></form>", "Text me at •••-12 → Send code and join text alerts", ""),
+    (f"{_CHOOSE}<form>{_RADIO}<label><input type=checkbox checked> Trust this device</label><button>Continue</button></form>", "Text me at •••-12 → Continue", "Trust this device"),
+], ids=["terms-in-footer", "price-at-the-end", "button-that-signs-up", "ticked-box"])
+def test_what_is_put_to_the_owner_names_every_press_and_the_terms(browser, html, button, says):
+    page = _page(browser, html)
+    offer = _run(page, "text", {"opening": True, "agreed": None, "sent": False, "pressed": [], "idle": 0})["offer"]
+    assert offer["button"] == button and says in offer["says"], offer

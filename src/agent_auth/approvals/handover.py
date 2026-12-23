@@ -47,7 +47,7 @@ from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
 from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
-from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable, check_browser
+from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable, check_browser, plain
 from agent_auth.approvals.models import (
     FillBrowser,
     Grant,
@@ -118,8 +118,8 @@ def build_request(
         keys=keys,
         asked_by=asked_by,
         asked_on=asked_on,
-        reason=reason[:200],
-        tab_title=tab_title[:120],
+        reason=plain(reason)[:200],
+        tab_title=plain(tab_title)[:120],
     )
     signed = SignedSessionRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
     return Pending(signed, reply, sender)

@@ -21,6 +21,7 @@ from agent_auth.approvals.accounts import AccountSwitched
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
 from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
+from agent_auth.approvals.fill import plain
 from agent_auth.approvals.models import (
     AgentInfo,
     ApprovalRequest,
@@ -255,7 +256,7 @@ class ApprovalService:
             account=account,
             methods=methods,
             agent=agent,
-            reason=reason[:280],
+            reason=plain(reason)[:280],
             max_ttl_s=max_ttl_s,
             wants_otp=wants_otp,
             reply_key=signing.public_key_b64u(reply_private),
