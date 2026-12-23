@@ -81,6 +81,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --no-deps -e . -e services/relay
       - run: sudo chmod go-w /opt
       - run: sudo env "PATH=$PATH" python tests/updates_e2e.py
 
