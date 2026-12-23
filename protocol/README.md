@@ -49,6 +49,11 @@ on the page: `parts`, each with `what` it is for and the `label` the page gives 
 (unverified), and `differs` where agent-auth would have used others. The approval
 carries `screen: 2` here too.
 
+`FillRequest.sends_to` is another origin that the page's own form sends the login
+or code to, read from the form by the extension. The phone names it in its own
+words; an approval echoes it as `sends_to`, and is refused without. Absent where the
+form stays on `origin`; what a page's script sends elsewhere cannot be seen.
+
 `ApprovalRequest` and `FillRequest` may carry `codes`: authenticator seeds only
 the named phone can open. It answers with the current code in `otp`. Items in a
 `TransferRequest` that are such seeds carry `code: true` and are sealed under

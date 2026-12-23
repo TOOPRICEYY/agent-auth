@@ -116,6 +116,8 @@ SIGN_IN = types.Tool(
         "yes in an app; the user is shown the page's words), 'passkey'. account: only when several are stored for the site and none is its default. "
         "fields: which boxes and buttons you mean; give it whenever you can tell from the page, except with session and passkey.\n\n"
         "If the answer is denied, off, refused, not_allowed or not_accepted, do not retry the same way: tell the user. "
+        "second_step_needed: the site took the login and wants something more, so it is not signed in: tell the user what "
+        "the page asks for. unconfirmed: look at the page to see whether it is signed in. "
         "filled means the login was sent and the page moved on: look at the page to see whether it is signed in."
     ),
     input_schema={

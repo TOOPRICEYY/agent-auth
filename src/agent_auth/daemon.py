@@ -1269,6 +1269,7 @@ class FillIn(BaseModel):
     tab_title: str = ""
     guard: str = ""  # set by the native host when it runs in a guarded Chrome
     fields: dict | None = None  # what the page calls the fields the agent pointed out
+    sends_to: str = ""  # the other address that the page's form sends to
 
 
 async def _hung_up(request: Request) -> None:
@@ -1348,6 +1349,13 @@ async def _until_moved_on(body: FillIn):
         if not work.done():
             work.cancel()
             await asyncio.gather(work, return_exceptions=True)
+
+
+def _other_origin(url: str, origin: str) -> str | None:
+    """Where a page's form sends to, as the extension read it, if that is not the page's own address."""
+    from agent_auth.policy.engine import origin_of
+
+    return (other if (other := origin_of(url)) != origin else None) if url else None
 
 
 async def _browser_fill(body: FillIn):
@@ -1458,6 +1466,7 @@ async def _browser_fill(body: FillIn):
             texted=bool(wish and wish.texted),
             again=bool(wish and wish.repeats),
             ask=PageAsk(**wish.ask) if wish and wish.ask else None,
+            sends_to=_other_origin(body.sends_to, origin) if wish and not wish.ask else None,
             fields=page_fields(body.fields) if wish and wish.fields and not wish.ask else None,
         )
         if wish is not None and wish.ask:
@@ -1566,7 +1575,7 @@ def _stored_nearby(origin: str) -> str:
             "fill_in_my_browser can use it: their phone then asks whether to link the two addresses")
 
 
-_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted", "text_me"}
+_AGENT_DONE = {"filled", "nothing_filled", "wrong_tab", "not_allowed", "failed", "signed_in", "not_accepted", "text_me", "second_step_needed", "unconfirmed"}
 
 
 class AgentFillIn(BaseModel):
@@ -1911,7 +1920,10 @@ async def _hand_over_after_look(
             saw = await _what_it_saw(page, origin, status)
             return ended("failed", f"agent-auth found no sign-in form at that address in its own browser{saw}. Give the "
                          "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form")
-        if outcome.status != "signed_in":
+        # In front of a second step there is a half-finished session, and it is handed over: the person can then
+        # finish in their own tab. It is not called signed in; the extension looks at the page and says what it asks.
+        half = outcome.second_step and any(step.endswith(":advanced") for step in outcome.steps)
+        if outcome.status != "signed_in" and not half:
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
             return ended("failed", f"agent-auth could not sign in in its own browser ({outcome.status}): {outcome.detail}")
         from agent_auth.policy.engine import origin_of
@@ -1936,13 +1948,14 @@ async def _hand_over_after_look(
         return ended("failed", f"the sign-in in agent-auth's own browser did not complete: {type(e).__name__}")
     finally:
         grant.keys.clear()
-    broker.audit.append("handover.sealed", request_id=grant.request_id, origin=origin, cookies=len(cookies))
+    broker.audit.append("handover.sealed", request_id=grant.request_id, origin=origin, cookies=len(cookies), second_step=half)
     # The agent hears the end from the extension, once the session is in Chrome.
     return {
         "status": "approved",
         "request": pending.signed.request.model_dump(mode="json"),
         "decision": decision.model_dump(mode="json"),
         "session": box.model_dump(),
+        "second_step": half,
     }
 
 

@@ -30,6 +30,7 @@
 import { ensureKeys } from "./keys.js";
 import { AnswerError, b64uEncode, cookieToSet, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
 import { armPasskey, disarmPasskey, frameOrigin, onPage, pressMarked, pressPasskeyButton, putStorage, settlePasskey, takePasskeyAsk } from "./page.js";
+import { standing } from "./standing.js";
 
 const HOST = "com.agentauth.fill";
 const HOLD_MS = 60_000;
@@ -461,11 +462,22 @@ async function look(tabId, origin) {
   }
 }
 
+/** What those documents say of whoever is looking at them: signed in, or before a second step (standing.js). */
+async function standingOf(tabId, documents) {
+  if (!documents.length) return [];
+  try {
+    const seen = await inPage({ target: { tabId, documentIds: documents.map((d) => d.documentId) }, func: standing });
+    return seen.map((s) => s.result).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /** Look until `enough(documents)` returns something, or time is up. */
 async function watch(tabId, origin, ms, enough) {
   const until = Date.now() + ms;
   for (;;) {
-    const found = enough(await look(tabId, origin));
+    const found = await enough(await look(tabId, origin));
     if (found || Date.now() >= until) return found || null;
     await pause(250);
   }
@@ -641,6 +653,8 @@ async function howItWent(tabId, origin, sentPassword) {
   return ["filled", "The page had not finished loading when this was written: look at it."];
 }
 
+const AWAY_SAID = "Nothing was filled: that form sends what is typed to another address, which the user has not been shown. Look at the page, and if it is still the right one, ask again: the phone then names that address.";
+
 /** What was wrong with the agent's names, for the agent. */
 const WRONG = {
   none: "nothing that can be seen on the page goes by that",
@@ -778,7 +792,7 @@ async function wentOn(tabId, found, ms, stop = () => false, answered = false) {
     if (gone >= 3) return true;
     // The same question, and the page says that it was wrong: no need to wait for more. A box that is only empty may
     // be a slow page at work, so that takes longer: a right answer given twice can lock an account.
-    const told = answered && !gone && asks.seen.words.some((w) => TURNED_DOWN.test(w) && !words.includes(w));
+    const told = answered && !gone && asks?.seen.words.some((w) => TURNED_DOWN.test(w) && !words.includes(w));
     back = told || (answered && !gone && tab?.status === "complete" && !asks.holds) ? back + 1 : 0;
     if (back >= (told ? 3 : EMPTIED_LOOKS)) return false;
     await pause(400);
@@ -903,8 +917,11 @@ async function askAndFill(wish, tab, site, done, before = "") {
     // Names are for the page they were given for; a code asked for after the login is another one.
     if (before && !wish.found && !wish.fields?.code) pointedOut.delete(tabId);
     const pointed = wish.fields && !wish.found && pointedOut.has(tabId) ? (await look(tabId, site.origin)).map((d) => d.pointed).find((x) => x?.any && x.parts.length) : null;
+    const [next] = (!wish.found && nextStep(await look(tabId, site.origin), wish.methods.includes("password") ? { username: "?", password: "?" } : { otp: "?" }, false)) || [];
+    const away = next?.away ?? "";
     const answer = await callHost({
       type: "fill",
+      ...(away ? { sends_to: away } : {}),
       ...(pointed ? { fields: { parts: pointed.parts, differs: pointed.differs } } : {}),
       url: site.url,
       account: wish.account,
@@ -1038,7 +1055,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
       const [doc, what] = step;
       let result = null;
       try {
-        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true, ...(pointed && !filled.length ? { pointed: pointed.parts } : {}) }] });
+        [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true, away, ...(pointed && !filled.length ? { pointed: pointed.parts } : {}) }] });
       } catch (e) {
         // Gone between the look and the fill: look again. Not answering: it may have been filled, so never again.
         if (/not answering/.test(String(e?.message))) throw e;
@@ -1067,6 +1084,8 @@ async function askAndFill(wish, tab, site, done, before = "") {
         ? "Nothing was filled: the page has no form and no sign-in button any more."
         : refused === "changed"
         ? "Nothing was filled: the fields you named are not the same any more as when the user was asked. Look at the page and ask again."
+        : refused === "away"
+        ? AWAY_SAID
         : refused === "no_name"
         ? "Nothing was filled: the page has a password field, but no field for the username was found."
         : "Approved, but there was no field for it on the page any more. Nothing was filled.";
@@ -1074,7 +1093,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
       said = `Filled the ${[...new Set(filled)].join(" and ")} and pressed on.`;
       if (values.password !== undefined) {
         status = "not_accepted";
-        said = "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. If it does show a password box, ask again and name that box and its button in `fields`. The password was not used and is no longer held.";
+        said = refused === "away" ? `Filled the username and sent it on. The password was not: ${AWAY_SAID.slice(AWAY_SAID.indexOf("that form"))}` : "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. If it does show a password box, ask again and name that box and its button in `fields`. The password was not used and is no longer held.";
       } else {
         const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
         status = ended;
@@ -1242,26 +1261,48 @@ async function agentSession(wish) {
       await done("failed", said);
       return;
     }
-    // Did the site take it? A page that asks to sign in, be it for the name only, did not. One that draws itself
-    // with JavaScript shows nothing at first, so "it does not ask" has to hold for a second, on a page with something on it.
+    // Did the site take it? A page that asks to sign in, be it for the name only, did not. One that asks for a code, or
+    // how to send one, took the login and is not done. And a page that asks for nothing is signed in only if something
+    // on it says so. Pages that draw themselves with JavaScript show nothing at first, so each has to hold for a second.
     let calm = 0;
+    let second = 0;
     let broken = false;
-    const stillAsking = !(await watch(tabId, site.origin, RESULT_MS, (documents) => {
+    let signedIn = false;
+    let sure = 0;
+    const settledOn = await watch(tabId, site.origin, RESULT_MS, async (documents) => {
       broken = documents.some((d) => d.broken);
-      calm = documents.some((d) => d.text > 0) && !documents.some((d) => d.signIn || d.code) ? calm + 1 : 0;
-      return calm >= 5;
-    }));
+      const at = await standingOf(tabId, documents);
+      signedIn = at.some((s) => s.signedIn) && !at.some((s) => s.second || s.shut); // one frame's "Log out" does not outvote another's doubt
+      sure = signedIn ? sure + 1 : 0;
+      const asks = documents.some((d) => d.signIn);
+      // Security settings read much like the question itself. On a page like that, it is only a question if the broker met one too.
+      const asked = at.some((s) => s.second && (!(s.leaves || s.full) || answer.second_step)) || documents.some((d) => d.code || (d.texts && !at.some((s) => s.leaves)));
+      second = !asks && asked ? second + 1 : 0;
+      calm = !asks && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
+      return second >= 5 || (sure >= 5 && !answer.second_step) || calm >= (broken ? 5 : 20); // the rest may still be on its way
+    });
+    const stillAsking = !settledOn && !calm && !second;
     if (stillAsking) {
       const said = "The site did not accept the handed-over session: the page still asks to sign in. Some sites tie a session to the browser that made it. Use fill_in_my_browser instead.";
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("not_accepted", said);
+    } else if (second || (answer.second_step && !broken && !signedIn)) {
+      const said = "Not signed in yet: the site took the login and now asks for a second step, such as a code it sends to the user. Tell the user. Do not choose how the code is sent, and do not enter one.";
+      Object.assign(mine, { status: "failed", detail: "The agent asked to sign this browser in. The site took the login and now asks for a second step." });
+      await done("second_step_needed", `${said} Once the user has chosen how to get the code, fill_in_my_browser with fill=phone_code asks their phone for it.`);
     } else if (broken) {
       const said = "The session was set, but the site then showed an error page, so whether it is signed in is not known. Look at the page and tell the user before asking again.";
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("failed", said);
+    } else if (!signedIn || answer.second_step) {
+      const said = answer.second_step
+        ? "The site took the login and then wanted a second step. The page now looks signed in, but that step was not seen to finish. Look at the page before going on."
+        : "The site took the session and no longer asks for a login, but the page does not clearly show that it is signed in. It may want something more. Look at the page before going on.";
+      Object.assign(mine, { status: "done", detail: `The agent asked to sign this browser in. ${said}` });
+      await done("unconfirmed", said);
     } else {
       Object.assign(mine, { status: "done", detail: "The agent asked, you approved, and this browser was signed in. No password was put into the page." });
-      await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page.");
+      await done("signed_in", "Chrome is signed in on that site, and the tab has moved on. No password was put into the page. Should the page still ask for something, the sign-in is not finished: tell the user what it asks.");
     }
   } catch (e) {
     const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);

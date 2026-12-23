@@ -364,7 +364,8 @@ the extension changes:
   button counts as the whole button, and what else could be pressed on the page
   is listed. A form that sends to another
   address is refused where the agent named it, and otherwise used only if the
-  page has no other. What is left: labels are the page's words. Where strangers can
+  page has no other; then the phone names that address, and an app too old to do
+  so cannot approve it. (What a page's own script sends elsewhere is not seen.) What is left: labels are the page's words. Where strangers can
   write *forms* into a site's pages, one with a password box and no better one
   beside it looks to the phone like the sign-in.
 - **The agent can change which account a site uses by default.** That is the

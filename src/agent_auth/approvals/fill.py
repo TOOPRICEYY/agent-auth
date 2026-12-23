@@ -111,7 +111,7 @@ def check_browser(browser: FillBrowser) -> None:
         raise FillRejected("the extension's key or nonce is malformed")
 
 
-_ONLY_IF_SENT = frozenset({"asked_by", "never_for_agent", "login_origin", "link", "instead", "picked", "answers", "screen"})
+_ONLY_IF_SENT = frozenset({"asked_by", "never_for_agent", "login_origin", "link", "instead", "picked", "answers", "screen", "sends_to"})
 
 
 def wire(decision: FillDecision) -> dict:
@@ -238,6 +238,7 @@ def build_request(
     again: bool = False,
     ask: PageAsk | None = None,
     fields: ChosenFields | None = None,
+    sends_to: str | None = None,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -266,6 +267,7 @@ def build_request(
         again=again or None,
         ask=ask,
         fields=fields,
+        sends_to=sends_to,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -318,6 +320,8 @@ def accept(
         raise FillRejected("the phone app is too old to show that the agent asked; update it")
     if decision.login_origin != request.login_origin:
         raise FillRejected("the phone app is too old to show that the login is stored for another address; update it")
+    if decision.sends_to != request.sends_to:
+        raise FillRejected("the page sends this to another address, and the phone app is too old to show that; update it")
     # A page that waits for something done elsewhere is only told to go on: nothing is released, and nothing linked.
     waits = request.ask is not None and not request.ask.inputs
     if request.link == "ask" and not waits:
@@ -421,6 +425,7 @@ class BrowserFills:
         again: bool = False,
         ask: PageAsk | None = None,
         fields: ChosenFields | None = None,
+        sends_to: str | None = None,
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -465,6 +470,7 @@ class BrowserFills:
             again=again,
             ask=ask,
             fields=fields,
+            sends_to=sends_to,
         )
         request = self._asking = signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at

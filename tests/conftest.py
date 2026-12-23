@@ -129,6 +129,7 @@ def phone_decide_fill(
         # is an app from before the agent could ask: it sends neither.
         **({"asked_by": "agent", "never_for_agent": never} if request.asked_by == "agent" and not old_app else {}),
         **({"login_origin": request.login_origin} if request.login_origin and not (old_app or unlinkable) else {}),
+        **({"sends_to": request.sends_to} if request.sends_to and not (old_app or unlinkable) else {}),
         **({"link": link or ("all" if "password" in request.methods else "code")} if request.link == "ask" and not (old_app or unlinkable) else {}),
         **({"screen": 2} if (request.ask or request.fields) and not old_app else {}),
     )

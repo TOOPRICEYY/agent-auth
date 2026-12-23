@@ -107,6 +107,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 body["agent_request"] = str(message["agent_request"])
                 body["tab_title"] = str(message.get("tab_title") or "")[:120]
                 body["fields"] = message.get("fields")
+                body["sends_to"] = str(message.get("sends_to") or "")[:300]
             r = http.post("/browser/fill", json=body, timeout=LONGEST_S)
         elif kind == "session":
             body = {

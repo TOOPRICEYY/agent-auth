@@ -80,7 +80,7 @@ async def test_a_form_that_stood_open_while_the_phone_was_asked_is_loaded_again(
     monkeypatch.setattr(o, "STALE_PAGE_S", -1)
     seen = iter([Challenge.PASSWORD, Challenge.PASSWORD, Challenge.NONE])
 
-    async def detect(_page):
+    async def detect(_page, **_):
         return next(seen)
 
     monkeypatch.setattr(o, "detect_settled", detect)

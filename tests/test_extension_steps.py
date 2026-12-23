@@ -87,6 +87,13 @@ def test_a_choice_that_does_nothing_is_not_called_done(rig):  # noqa: F811
     assert answer["status"] == "not_accepted" and "still shows the same" in answer["detail"], answer
 
 
+def test_the_next_page_may_take_its_time_to_load(rig):  # noqa: F811
+    answer, first = start(rig, "/text/then-slow")
+    rig.phone_answers_code(first, answer, answers={"i0": "Rex"})
+    until(lambda: answer, 60, "the agent's answer")
+    assert answer["status"] == "filled" and ("/text/still-loading", {"a": "Rex"}) in rig.codes.posts, answer
+
+
 def test_an_answer_never_goes_into_the_address(rig):  # noqa: F811
     answer, first = start(rig, "/text/in-address")
     rig.phone_answers_code(first, answer, answers={"i0": "Rex"})

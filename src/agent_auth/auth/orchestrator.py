@@ -40,6 +40,7 @@ from agent_auth.policy.engine import PolicyEngine, origin_of
 from agent_auth.vault.base import Account, Vault, VaultLocked
 
 MAX_STEPS = 6
+SECOND_STEP = "not signed in yet: the site now asks how to send the user a security code, and that is theirs to choose"
 STALE_PAGE_S = 120  # a sign-in form open for longer than this while the phone was asked is loaded again
 
 
@@ -63,6 +64,7 @@ class LoginOutcome:
     status: str  # "signed_in" | "needs_human" | "denied" | "no_answer" | "unavailable" | "failed"
     detail: str
     steps: tuple[str, ...] = ()
+    second_step: bool = False  # the site took what was entered and now asks how to send a code
 
     def as_dict(self) -> dict:
         return {"status": self.status, "detail": self.detail, "steps": list(self.steps)}
@@ -197,7 +199,7 @@ class Orchestrator:
         mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
         started = time.time()
 
-        def done(status: str, detail: str) -> LoginOutcome:
+        def done(status: str, detail: str, second_step: bool = False) -> LoginOutcome:
             self.audit.append(
                 "login." + status,
                 session=session,
@@ -206,12 +208,12 @@ class Orchestrator:
                 steps=steps,
                 seconds=int(time.time() - started),
             )
-            return LoginOutcome(status, detail, tuple(steps))
+            return LoginOutcome(status, detail, tuple(steps), second_step)
 
         interrupted, reopened = 0, False
         try:
             for _ in range(MAX_STEPS):
-                challenge = await detect_settled(page)
+                challenge = await detect_settled(page, entered=bool(steps))
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
 
@@ -222,6 +224,9 @@ class Orchestrator:
                     # origin. Until accounts can be linked to an identity provider,
                     # that is a human step rather than a guess.
                     return done("needs_human", f"login moved to {origin_of(page.url)}, which is not this account's origin")
+
+                if challenge is Challenge.SECOND_STEP:
+                    return done("needs_human", SECOND_STEP, second_step=True)
 
                 method = self._method_for(challenge, ctx)
                 if method is None:

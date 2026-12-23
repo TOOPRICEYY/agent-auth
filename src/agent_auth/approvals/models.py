@@ -443,13 +443,17 @@ class FillRequest(BaseModel):
     )
     ask: PageAsk | None = Field(default=None, description="What the page asks for at this step. An approval must carry `screen: 2`.")
     fields: ChosenFields | None = Field(default=None, description="An approval must carry `screen: 2`.")
+    sends_to: str | None = Field(
+        default=None,
+        description="The page's form sends the login or code to this other origin, read from the form by the extension. An approval must echo it.",
+    )
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
 
 
-_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "again", "codes", "ask", "fields"})
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "again", "codes", "ask", "fields", "sends_to"})
 
 
 class SignedFillRequest(BaseModel):
@@ -499,6 +503,10 @@ class FillDecision(BaseModel):
         default=None,
         description="Echo of request.login_origin: the phone's signed word that its screen showed both addresses. "
         "An approval without it is refused.",
+    )
+    sends_to: str | None = Field(
+        default=None,
+        description="Echo of request.sends_to: the phone's signed word that its screen named that address. An approval without it is refused.",
     )
     link: Literal["code", "all"] | None = Field(
         default=None, description="With an approval of link = ask: what the owner linked the two addresses for."

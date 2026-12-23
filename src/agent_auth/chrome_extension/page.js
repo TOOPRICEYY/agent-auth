@@ -116,13 +116,13 @@ export function onPage(origin, step, what = {}, how = {}) {
     if (el.hasAttribute("formaction") && leaves(null, el)) return 0;
     return (SIGN_IN.test(text) ? 4 : ONWARD.test(text) ? 3 : 0) + (el.type === "submit" || el.type === "image" ? 1 : 0);
   };
-  /** Does what is in the form go to another address when this button (or the form by itself) sends it? */
+  /** The other address that what is in the form goes to when this button (or the form by itself) sends it, or "". */
   const leaves = (form, button) => {
     const by = /^(submit|image)$/.test(button?.type) ? button.getAttribute("formaction") : null;
     const to = by || form?.getAttribute("action");
-    if (!to || !URL.canParse(to, document.baseURI)) return false;
+    if (!to || !URL.canParse(to, document.baseURI)) return "";
     const { protocol, origin: at } = new URL(to, document.baseURI);
-    return /^https?:$/.test(protocol) && at !== origin;
+    return /^https?:$/.test(protocol) && at !== origin ? at : "";
   };
   const best = (buttons, least = 1) => buttons.reduce((a, b) => (worth(b) >= least && worth(b) > (a ? worth(a) : 0) ? b : a), null);
   const isLink = (el) => el.matches("a, [role=link]") && shown(el) && SIGN_IN.test(says(el)) && !NOT_THIS.test(says(el));
@@ -1160,6 +1160,12 @@ export function onPage(origin, step, what = {}, how = {}) {
     return { wrong, parts, differs, any: ["username", "password", "code"].some((k) => k in given && !wrong[k]) };
   };
 
+  /** Where the login or code typed here would go, if that is another address: the owner is to know. */
+  const away = () => {
+    const main = password ?? (name?.sure ? name.el : null) ?? codeAt()?.at(-1);
+    return main ? leaves(main.form, theirs ?? around(main).button) : "";
+  };
+
   if (step === "look") {
     const code = codeAt();
     const sent = globalThis[MINE];
@@ -1177,6 +1183,7 @@ export function onPage(origin, step, what = {}, how = {}) {
       text: document.body?.innerText.trim().length ?? 0,
       sent: sent ? { ...sent } : null,
       pointed: pointedOut(),
+      away: away(),
     };
   }
 
@@ -1251,6 +1258,8 @@ export function onPage(origin, step, what = {}, how = {}) {
     const told = (parts) => parts.map((p) => `${p.what}: ${p.label}`).join("\n");
     if ((how.pointed && (!now || told(now.parts) !== told(how.pointed))) || (now && ["password", "code", "username", "button"].some((k) => now.wrong[k] && now.wrong[k] !== "none"))) return { filled: [], refused: "changed" };
   }
+  // Only to an address that the owner was shown.
+  if (how.submit && away() && away() !== how.away) return { filled: [], refused: "away" };
   if (what.password !== undefined && password) {
     if (how.submit && signUp) return { filled: [], refused: "sign_up" };
     if (how.submit && !chosen.place.form && !chosen.place.button) return { filled: [], refused: "no_way_on" };
