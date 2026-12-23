@@ -482,3 +482,41 @@ async def test_the_agents_tools_say_which_chrome(monkeypatch, tool):
     await call(url=ORIGIN)
     await call(url=ORIGIN, browser="Chrome Ab3d")
     assert sent == [None, "Agent", "Chrome Ab3d"]
+
+
+async def test_steps_in_the_pages_own_words_follow_one_another_in_one_request(rig):
+    """Which way, then the code, then a question: each is put to the phone, and the agent hears once, at the end."""
+    asking = rig.agent(fill="phone_code")
+    wish = await rig.collect()
+
+    async def step(**body):
+        return (await rig.http.post("/browser/agent-fill/step", json={"id": wish["id"], "url": f"{ORIGIN}/", **body})).json()
+
+    ways = {"kind": "ways", "choices": [{"id": "c0", "label": "Text •••12"}, {"id": "c1", "label": "E-Mail"}]}
+    assert await step(ask=ways) == {"status": "ok", "methods": ["otp"]}
+    rig.phone_says = {"pick": "c1"}
+    assert await rig.fill_for(wish) == {"status": "picked", "picked": "c1"}
+    assert await step(sent=True) == {"status": "ok", "methods": ["otp"]}
+    rig.phone_says = {"otp": "482913"}
+    assert (await rig.fill_for(wish))["status"] == "approved"
+    # Nothing opened the way for another plain question, but the page may still want something in its own words.
+    assert (await step())["status"] == "refused"
+    assert (await step(ask={"kind": "question", "inputs": [{"id": "i0", "label": "First pet?"}]}))["status"] == "ok"
+    rig.phone_says = {"answers": {"i0": "Rex"}}
+    out = await rig.fill_for(wish)
+    assert out["status"] == "approved" and out["request"]["ask"]["inputs"][0]["label"] == "First pet?"
+    rig.wishes.finish(wish["id"], "filled", "done")
+    assert (await asking).json()["status"] == "filled"
+
+
+async def test_a_page_that_goes_on_by_itself_takes_its_question_off_the_phone(rig):
+    asking = rig.agent(fill="phone_code")
+    wish = await rig.collect()
+    await rig.http.post("/browser/agent-fill/step", json={"id": wish["id"], "url": f"{ORIGIN}/", "ask": {"kind": "wait", "show": "47"}})
+    rig.channel.release.clear()
+    waiting = asyncio.create_task(rig.fill_for(wish))
+    await asyncio.sleep(0.2)
+    assert (await rig.http.post("/browser/agent-fill/moved", json={"id": wish["id"]})).json()["known"]
+    assert await asyncio.wait_for(waiting, 5) == {"status": "moved_on"}
+    rig.wishes.finish(wish["id"], "filled", "done")
+    assert (await asking).json()["status"] == "filled"

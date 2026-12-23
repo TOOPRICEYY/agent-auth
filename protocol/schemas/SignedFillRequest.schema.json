@@ -1,5 +1,139 @@
 {
   "$defs": {
+    "AskChoice": {
+      "additionalProperties": false,
+      "description": "One way the page offers to go on: a button, a round button, an entry of a list.",
+      "properties": {
+        "id": {
+          "maxLength": 16,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "says": {
+          "default": "",
+          "description": "What stands with it: a masked number, a price, a condition.",
+          "maxLength": 1000,
+          "title": "Says",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "AskChoice",
+      "type": "object"
+    },
+    "AskInput": {
+      "additionalProperties": false,
+      "description": "One box to be filled in.",
+      "properties": {
+        "id": {
+          "maxLength": 16,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "keyboard": {
+          "default": "text",
+          "enum": [
+            "number",
+            "text"
+          ],
+          "title": "Keyboard",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 120,
+          "title": "Label",
+          "type": "string"
+        },
+        "max_length": {
+          "default": 64,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "secret": {
+          "default": false,
+          "description": "true: not shown while it is typed.",
+          "title": "Secret",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "AskInput",
+      "type": "object"
+    },
+    "ChosenFields": {
+      "additionalProperties": false,
+      "description": "The agent, not agent-auth, said which boxes on the page to use.",
+      "properties": {
+        "by": {
+          "const": "agent",
+          "default": "agent",
+          "title": "By",
+          "type": "string"
+        },
+        "differs": {
+          "default": false,
+          "description": "true: agent-auth would have picked others.",
+          "title": "Differs",
+          "type": "boolean"
+        },
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/ChosenPart"
+          },
+          "maxItems": 8,
+          "title": "Parts",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "title": "ChosenFields",
+      "type": "object"
+    },
+    "ChosenPart": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "What the page calls it, read by agent-auth and not by the agent.",
+          "maxLength": 120,
+          "title": "Label",
+          "type": "string"
+        },
+        "what": {
+          "enum": [
+            "username",
+            "password",
+            "code",
+            "button"
+          ],
+          "title": "What",
+          "type": "string"
+        }
+      },
+      "required": [
+        "what",
+        "label"
+      ],
+      "title": "ChosenPart",
+      "type": "object"
+    },
     "FillBrowser": {
       "additionalProperties": false,
       "description": "The extension that asked, as it described itself to the broker.",
@@ -47,6 +181,18 @@
           "default": null,
           "description": "true: the page still asks after it was given a code. That one was mistyped or too old, or it wants a second one.",
           "title": "Again"
+        },
+        "ask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageAsk"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the page asks for at this step. An approval must carry `screen: 2`."
         },
         "asked_by": {
           "default": "person",
@@ -117,6 +263,18 @@
         "expires_at": {
           "title": "Expires At",
           "type": "integer"
+        },
+        "fields": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChosenFields"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An approval must carry `screen: 2`."
         },
         "follows": {
           "anyOf": [
@@ -269,6 +427,58 @@
       ],
       "title": "Method",
       "type": "string"
+    },
+    "PageAsk": {
+      "additionalProperties": false,
+      "description": "What the page asks for at this step of a sign-in, in its own words, unverified.\n\nWith inputs, an approval carries `answers`. With choices, a deny with\n`instead: pick` and `picked` has one of them pressed. With neither, the\npage waits for something done elsewhere, and an approval says go on.",
+      "properties": {
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/AskChoice"
+          },
+          "maxItems": 8,
+          "title": "Choices",
+          "type": "array"
+        },
+        "cut": {
+          "default": false,
+          "description": "true: the page says more than fits here.",
+          "title": "Cut",
+          "type": "boolean"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/AskInput"
+          },
+          "maxItems": 8,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "kind": {
+          "description": "ways, code, question, wait. More may come: show what is there.",
+          "maxLength": 24,
+          "title": "Kind",
+          "type": "string"
+        },
+        "says": {
+          "default": "",
+          "maxLength": 3000,
+          "title": "Says",
+          "type": "string"
+        },
+        "show": {
+          "default": "",
+          "description": "A number to match in the site's own app.",
+          "maxLength": 20,
+          "title": "Show",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "PageAsk",
+      "type": "object"
     },
     "SealedCode": {
       "additionalProperties": false,

@@ -223,6 +223,18 @@ export async function openAnswer(answer, asked, keys, nowS) {
   }
   if (asked.methods.includes("password") && !out.login) throw new AnswerError("no password came back");
   if (asked.methods.includes("totp") && !out.totp) throw new AnswerError("no authenticator seed came back");
+  // What the page asked for in its own words: one answer for each of its boxes. With no boxes there is nothing to open.
+  if (request.ask) {
+    const ids = request.ask.inputs.map((i) => i.id);
+    if (!sameSet(ids, asked.inputs ?? [])) throw new AnswerError("answer is for other boxes");
+    if (!ids.length) return out;
+    if (decision.answers) {
+      if (!sameSet(decision.answers.map((a) => a.id), ids)) throw new AnswerError("an answer is missing");
+      out.answers = {};
+      for (const { id, box } of decision.answers) out.answers[id] = dec.decode(await openBox(keys.privateKey, keys.publicPoint, box, fillOtpInfo(request.id)));
+      return out;
+    }
+  } else if (asked.inputs) throw new AnswerError("answer is for something else");
   if (asked.methods.includes("otp")) {
     if (!decision.otp) throw new AnswerError("no code came back");
     const code = dec.decode(await openBox(keys.privateKey, keys.publicPoint, decision.otp, fillOtpInfo(request.id)));
