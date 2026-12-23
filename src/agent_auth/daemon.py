@@ -1560,7 +1560,9 @@ async def _browser_fill(body: FillIn):
     except FillRejected as e:
         return ended("rejected", str(e))
     except FillError as e:
-        return ended("unavailable", str(e))
+        from agent_auth.policy.budget import cut_off
+
+        return ended("unavailable", cut_off(str(e)) if wish is not None and wish.follows else str(e))
     return {
         "status": "approved",
         "request": signed.request.model_dump(mode="json"),
@@ -2148,8 +2150,10 @@ async def _hand_over_after_look(
         # finish in their own tab. It is not called signed in; the extension looks at the page and says what it asks.
         if outcome.status in ("denied", "no_answer", "unavailable"):
             # The owner's answer to a later question of this sign-in, or none.
+            from agent_auth.policy.budget import cut_off
+
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
-            return ended(outcome.status, f"The site took the login and then wanted {'something more' if outcome.asked else 'a code'}, but {outcome.detail}. It is not signed in.")
+            return ended(outcome.status, f"The site took the login and then wanted {'something more' if outcome.asked else 'a code'}, but {cut_off(outcome.detail).rstrip('.')}. It is not signed in.")
         half = outcome.second_step and any(step.endswith(":advanced") for step in outcome.steps)
         if outcome.status != "signed_in" and not half:
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)

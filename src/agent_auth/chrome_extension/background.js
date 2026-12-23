@@ -1309,8 +1309,8 @@ const isOf = (site, host) => Boolean(site) && (host === site || host.endsWith(`.
  * took the login and is not done. And a page that asks for nothing is signed in only if something on it says so.
  * Pages that draw themselves with JavaScript show nothing at first, so each has to hold for a second.
  */
-/** "Signed in" is only said of a page that has looked so for about three seconds: a question may open over it a moment late. */
-const SURE_LOOKS = 12;
+/** "Signed in" is only said of a page that has looked so for about five seconds: a question may open over it a moment late. */
+const SURE_LOOKS = 20;
 
 async function judge(tabId, origin, site, secondStep, slow = SLOW_MS) {
   const most = Date.now() + slow;

@@ -176,7 +176,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
               : waits
                 ? `Go on with the sign-in to ${where}`
                 : mode === "fill"
-                  ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in Chrome on ${computerLabel(pairing)}${fill?.sends_to ? `, which sends it to ${fill.sends_to}` : ""}`
+                  ? `Fill ${fill?.login_origin ? `the login for ${fill.login_origin} into ` : ""}${request.origin} in ${fill?.own_browser ? "agent-auth's own browser" : "Chrome"} on ${computerLabel(pairing)}${fill?.sends_to ? `, which sends it to ${fill.sends_to}` : ""}`
                   : `Sign Chrome in to ${where}`;
       const now = Math.floor(Date.now() / 1000);
       const signed = await identity.key.unlock(prompt, (k) => {

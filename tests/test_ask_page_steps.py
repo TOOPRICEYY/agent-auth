@@ -192,3 +192,18 @@ def test_an_odd_form_with_nothing_named_is_not_told_as_a_wrong_password(rig):
     said = rig.told(page)
     assert "did nothing" in said and "name its boxes and the button" in said and "rejected" not in said, said
     assert not [p for p in rig.site.posts if p[0] == "/login"]
+
+
+def test_a_sign_in_cut_off_by_the_limit_on_questions_says_so(rig):
+    """The shared limit is reached between the login and the next question."""
+    rig.page.goto(f"{rig.site.origin}/login")
+    page = rig.press()
+    until(rig.pending_ids, 30, "the phone")
+    limit = rig.home / "prompts.json"
+    limit.write_text(json.dumps({"sent": [int(time.time())] * 50, "quiet": {}}))
+    rig.phone_answers_session()
+    said = rig.told(page)
+    limit.unlink()
+    for words in ("unavailable", "agent-auth's own limit", "it can ask again in", "cut off there and is not finished", "It is not signed in"):
+        assert words in said, said
+    assert ".." not in said and rig.pending_ids() == [] and rig.site.sent() == [], said

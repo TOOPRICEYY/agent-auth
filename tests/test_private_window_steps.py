@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import time
+
 import pytest
 
 from agent_auth.approvals.models import SignedFillRequest
@@ -71,5 +74,20 @@ def test_a_question_in_the_private_window_is_answered_on_the_phone(private):
     rig.text_me(asked, answers=answers)
     said = rig.told(page, 90)
     assert ": signed in." in said and "Rex" not in said, said
+    rig.nothing_left()
+    rig.done()
+
+
+def test_a_sign_in_cut_off_by_the_limit_in_the_private_window_says_so(private):
+    rig = private.fresh()
+    rig.page.goto(f"{rig.site.origin}/login")
+    page = rig.press()
+    first = rig.in_the_window()
+    limit = rig.home / "prompts.json"
+    limit.write_text(json.dumps({"sent": [int(time.time())] * 50, "quiet": {}}))
+    rig.fills(first)
+    said = rig.told(page, 90)
+    limit.unlink()
+    assert "agent-auth's own limit" in said and "cut off there and is not finished" in said and ": signed in." not in said, said
     rig.nothing_left()
     rig.done()
