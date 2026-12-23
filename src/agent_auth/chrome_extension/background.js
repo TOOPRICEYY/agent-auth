@@ -978,8 +978,8 @@ const isOf = (site, host) => Boolean(site) && (host === site || host.endsWith(`.
  * took the login and is not done. And a page that asks for nothing is signed in only if something on it says so.
  * Pages that draw themselves with JavaScript show nothing at first, so each has to hold for a second.
  */
-async function judge(tabId, origin, site, secondStep) {
-  const most = Date.now() + SLOW_MS;
+async function judge(tabId, origin, site, secondStep, slow = SLOW_MS) {
+  const most = Date.now() + slow;
   let until = Date.now() + RESULT_MS;
   const v = { at: null, asking: false, second: false, wants: "", broken: false, signedIn: false };
   let calm = 0;
@@ -1104,7 +1104,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
     if (own.lost || !["filled", "not_accepted"].includes(end.status)) {
       return await failed(PRIVATE_ENDS[end.status] ?? (/changed while the owner/.test(end.detail) ? "the page changed while the owner was asked, so nothing was filled" : "the sign-in did not finish"));
     }
-    const v = await judge(own.tabId, site.origin, begun.site, false);
+    const v = await judge(own.tabId, site.origin, begun.site, false, /not answered yet/.test(end.detail) ? RESULT_MS : SLOW_MS); // it has been waited for already
     if (own.lost || !v.at) return await failed("the site went on to another address, and whether it was signed in there is not known");
     if (v.silent) return await failed("the login was sent, but the site did not answer in time. The login may be right. Wait a few minutes before asking again, and tell the user");
     if (v.asking) return await failed(PRIVATE_ENDS.not_accepted);

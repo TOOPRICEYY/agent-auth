@@ -60,6 +60,7 @@ if (window.top === window) {
     } catch {
       // This extension was reloaded or removed after the page was opened.
       say("Load this page again: the agent-auth extension was updated.", "warn");
+      main.replaceChildren(); // the old buttons do nothing any more
     }
   }
 
