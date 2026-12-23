@@ -151,7 +151,6 @@ def test_a_linked_address_the_owner_closed_since_gets_no_code(rig, rule):
         policy.write_text(before)
 
 
-# These two last: a no makes agent-auth hold off that address for a while.
 def test_a_no_to_the_link_leaves_it_unlinked_and_the_code_unsent(rig):
     from agent_auth.approvals.models import Verdict
 

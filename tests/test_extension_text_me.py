@@ -200,7 +200,6 @@ def test_a_page_that_changes_while_the_owner_decides_is_asked_about_again(rig):
     assert answer["status"] == "filled" and len(rig.codes.texts) == 1, answer
 
 
-# Last: a no makes agent-auth hold off that login for a minute.
 def test_a_no_after_the_sites_words_has_nothing_texted(rig):
     answer, second = up_to_the_code(rig, "/text/ebay")
     rig.phone_answers_code(second, answer, verdict=Verdict.DENY)

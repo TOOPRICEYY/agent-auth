@@ -14,7 +14,9 @@ import sys
 from pathlib import Path
 
 # Tests that may skip themselves on GitHub's machines, and why. Any other skip there is a mistake in the setup.
-MAY_SKIP: dict[str, str] = {}
+MAY_SKIP = {
+    "tests/test_service_environment.py::test_the_service_account_ignores_HOME_from_its_caller": "needs root, which these jobs are not",
+}
 
 
 def pytest_addoption(parser):
@@ -31,7 +33,7 @@ def part_of(option: str) -> tuple[int, int]:
 
 def pytest_configure(config):
     config.pluginmanager.register(seen := Seen(config), "shards-seen")
-    if config.pluginmanager.hasplugin("dsession"):
+    if config.pluginmanager.hasplugin("xdist"):  # what defines the hook that FromWorkers has
         config.pluginmanager.register(FromWorkers(seen), "shards-from-workers")
 
 

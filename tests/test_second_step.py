@@ -271,7 +271,6 @@ def test_a_prompt_in_the_sites_own_app_is_waited_for(rig):
     assert answer["status"] == "signed_in" and rig.pending_ids() == [], answer
 
 
-# Last: a no quiets the site.
 def test_a_no_to_the_text_or_to_the_code_is_told_as_one(rig):
     answer, choice = up_to_the_choice(rig)
     reply(rig, choice, fill_answer(rig, choice, verdict=Verdict.DENY))

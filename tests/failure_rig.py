@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -17,27 +15,20 @@ from agent_auth.approvals.ask_page import PATH
 from agent_auth.approvals.models import SignedFillRequest, SignedRequest
 from conftest import phone_decide_fill
 from portal import CODE, HOME, WAYS, Portal
+from quick import daemons
 from test_extension_e2e import Rig, until
 
-NO_S = 3  # how long a "no" keeps things quiet; `after_a_no` waits that out
 # On top of quick.py: what is minutes long, and is not to be compared with anything.
-FAST = f'''
+FAST = '''
 if "serve" in sys.orig_argv:
     from agent_auth.policy import budget
     budget.MIN_ANSWER_WITHIN_S = 1
     budget.UNANSWERED_QUIET_S = 3
-    from agent_auth.approvals import agent_fill, ask_page, fill, handover, service
-    for m in (agent_fill, fill, handover, service): m.DENY_COOLDOWN_S = {NO_S}
-    ask_page.DENY_QUIET_S = {NO_S}
+    from agent_auth.approvals import ask_page
     ask_page.MAX_SHORT = 100
     from agent_auth.auth import push_2fa
     push_2fa.WAIT_S = 6.0
 '''
-
-
-def after_a_no() -> None:
-    """Wait out the pause that the "no" of another test left behind."""
-    time.sleep(NO_S + 1)
 
 
 def titled(title: str, body: str) -> str:
@@ -79,7 +70,7 @@ def read_post(h) -> None:
 
 
 class FailureRig(Rig):
-    daemon_waits = FAST
+    daemon_waits, no_s = FAST, 3
 
     def __init__(self, tmp: Path):
         super().__init__(tmp, site=Trouble())
@@ -235,21 +226,7 @@ class FailureRig(Rig):
         until(there, 20, "the extension to be back")
 
     def daemons(self) -> list[int]:
-        found = []
-        if sys.platform == "darwin":  # no /proc: "e" adds a process's environment to its command line
-            for line in subprocess.run(["ps", "-axwwE", "-o", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
-                pid, _, rest = line.strip().partition(" ")
-                words = rest.split(" ")
-                if "serve" in words and f"AGENT_AUTH_HOME={self.home}" in words:
-                    found.append(int(pid))
-            return found
-        for p in Path("/proc").glob("[0-9]*"):
-            try:
-                if b"serve" in (p / "cmdline").read_bytes().split(b"\0") and f"AGENT_AUTH_HOME={self.home}".encode() in (p / "environ").read_bytes().split(b"\0"):
-                    found.append(int(p.name))
-            except OSError:
-                pass
-        return found
+        return daemons(self.quick)
 
     def stop_daemon(self, how):
         for pid in self.daemons():
@@ -268,7 +245,7 @@ class FailureRig(Rig):
     def stop_restarted_daemons(self):
         """Those that the extension's helper started. On a Mac they keep Chrome's crash helpers up, and closing Chrome waits for those."""
         first = getattr(self, "_daemon", None)
-        for pid in self.daemons() if hasattr(self, "home") else []:
+        for pid in self.daemons() if hasattr(self, "quick") else []:
             if first is None or pid != first.pid:
                 os.kill(pid, 15)
 
@@ -301,4 +278,4 @@ class FailureRig(Rig):
         assert ": signed in." in said, said
 
 
-__all__ = ["CODE", "FailureRig", "HOME", "Trouble", "WAYS", "after_a_no", "read_post", "titled", "until"]
+__all__ = ["CODE", "FailureRig", "HOME", "Trouble", "WAYS", "read_post", "titled", "until"]

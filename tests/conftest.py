@@ -34,6 +34,7 @@ from agent_auth.approvals.models import (
     Verdict,
 )
 from agent_auth.audit.log import AuditLog
+from quick import No
 from shards import pytest_addoption, pytest_configure  # noqa: F401  (--shard and --seen)
 
 
@@ -275,6 +276,11 @@ def playwright_browsers_for(tmp: Path) -> dict[str, str]:
         if have and not (shim / f"{kind}-{rev}").exists():
             (shim / f"{kind}-{rev}").symlink_to(have[-1], target_is_directory=True)
     return {"PLAYWRIGHT_BROWSERS_PATH": str(shim)}
+@pytest.fixture(autouse=True)
+def _the_last_no_is_over():
+    No.wait_out()
+
+
 @pytest.fixture(autouse=True)
 def _no_installed_separate_user_mode(tmp_path, monkeypatch):
     """Tests must not pick up a real /etc/agent-auth on the machine running them."""

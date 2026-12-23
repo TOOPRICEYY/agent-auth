@@ -7,7 +7,8 @@ import time
 import pytest
 
 from agent_auth.approvals.models import Verdict
-from failure_rig import FailureRig, after_a_no, until
+from failure_rig import FailureRig, until
+from quick import No
 from test_extension_e2e import _SKIP
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -47,7 +48,7 @@ def test_no(rig, stage):
     rig.again(page)
     again = rig.told(page, 20)
     assert not rig.pending_ids() and "again in" in again, again
-    after_a_no()
+    No.wait_out()
     rig.again(page)
     until(lambda: rig.pending_ids() or not rig.said(page).startswith(("Asking", "Waiting")), 30, "the phone")
     assert rig.pending_ids(), rig.told(page)

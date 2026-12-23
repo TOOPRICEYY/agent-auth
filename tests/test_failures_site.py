@@ -8,8 +8,8 @@ import time
 import pytest
 
 from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdict
-from failure_rig import FailureRig, after_a_no, read_post, titled, until
-from quick import s
+from failure_rig import FailureRig, read_post, titled, until
+from quick import No, s
 from test_extension_e2e import _SKIP
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -75,7 +75,7 @@ def turned_down(rig) -> str:
 def said_no(rig, page, asked) -> str:
     rig.text_me(asked, verdict=Verdict.DENY)
     said = rig.told(page)
-    after_a_no()
+    No.wait_out()
     return said
 
 

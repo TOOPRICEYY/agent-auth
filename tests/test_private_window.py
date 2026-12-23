@@ -14,7 +14,7 @@ import pytest
 
 from agent_auth.approvals.models import SignedFillRequest, Verdict
 from fakesite import PASSWORD
-from failure_rig import FailureRig, after_a_no, titled, until
+from failure_rig import FailureRig, titled, until
 from test_extension_e2e import _SKIP, EXT, EXT_ID
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -181,7 +181,6 @@ def test_a_no_on_the_phone(rig):
 
 
 def test_a_no_to_the_code(rig):
-    after_a_no()
     page = rig.press()
     first = rig.in_the_window()
     rig.fills(first)
@@ -192,7 +191,6 @@ def test_a_no_to_the_code(rig):
 
 
 def test_no_answer(rig):
-    after_a_no()
     rig.answer_within(4)
     page = rig.press()
     rig.in_the_window()
@@ -266,7 +264,6 @@ def test_a_captcha_instead_of_a_code(rig):
 
 def test_a_session_tied_to_the_browser_that_made_it(rig):
     """The site lets agent-auth's own browser in, but takes no session of its from another browser."""
-    after_a_no()
     made = {}
 
     def tied(method, path, h):

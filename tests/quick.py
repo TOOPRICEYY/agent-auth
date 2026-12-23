@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import time
 from pathlib import Path
 
 PACE = float(os.environ.get("AGENT_AUTH_TEST_PACE") or 4)
@@ -91,9 +93,50 @@ if waits := {daemon!r} if "serve" in sys.orig_argv else {guard!r} if "guard" in 
 '''
 
 
+# A daemon is not for others of its account to look into (hardening.py), so its environment cannot be read to tell whose it is.
+NOTE_PID = '''
+if "serve" in sys.orig_argv:
+    import os
+    with open(os.path.join(os.path.dirname(__file__), "pids"), "a") as noted: noted.write(f"{os.getpid()}\\n")
+'''
+
+
 def quick_daemon(folder: Path, more: str = "") -> str:
     """A folder that, first on PYTHONPATH, has a daemon started with it wait less. `more`: lines for its sitecustomize that come
     before anything else is imported, as some modules copy a value when they are."""
     folder.mkdir(exist_ok=True)
-    (folder / "sitecustomize.py").write_text("import sys\n" + more + (SITECUSTOMIZE.format(daemon=DAEMON, guard=GUARD, pace=PACE) if PACE != 1 else ""))
+    (folder / "sitecustomize.py").write_text("import sys\n" + NOTE_PID + more + (SITECUSTOMIZE.format(daemon=DAEMON, guard=GUARD, pace=PACE) if PACE != 1 else ""))
     return str(folder)
+
+
+def daemons(folder: Path) -> list[int]:
+    """Those running that were started with this folder (quick_daemon), by whomever."""
+    noted = (folder / "pids").read_text().split() if (folder / "pids").exists() else []
+    ps = ["ps", "-ww", "-o", "command=", "-p"]
+    return [int(pid) for pid in noted if "agent_auth serve" in subprocess.run([*ps, pid], capture_output=True, text=True).stdout]
+
+
+class No:
+    """A "no" on the phone keeps things quiet for a while, also for the test that comes next, whichever that is."""
+
+    until = 0.0
+
+    @classmethod
+    def seen(cls, request, quiet_s: float) -> None:
+        """For the phone's httpx client: every answer it sends passes here."""
+        if request.url.path.endswith("/decision") and b'"deny"' in request.content:
+            cls.until = time.time() + quiet_s + 1
+
+    @classmethod
+    def wait_out(cls) -> None:
+        time.sleep(max(0.0, cls.until - time.time()))
+
+
+def no_for(seconds: float) -> str:
+    """Lines for `quick_daemon`: how long a "no" keeps it quiet, which is a minute or more in the product."""
+    return f'''
+if "serve" in sys.orig_argv:
+    from agent_auth.approvals import agent_fill, ask_page, fill, handover, service
+    for m in (agent_fill, fill, handover, service): m.DENY_COOLDOWN_S = {seconds}
+    ask_page.DENY_QUIET_S = {seconds}
+'''
