@@ -77,6 +77,20 @@ class AuthContext:
         where = origin_of(self.page.url)
         self.policy.check_fill(page_url=self.page.url, account_origin=where if where in self.code_origins else self.origin)
 
+    async def held(self, box: Any, *, code: bool = False) -> Any:
+        """The very element `box` (a locator) finds now, once its own document says that it is on an approved address.
+
+        A locator looks again each time it is used, so a page that swaps itself
+        for another site's between a check and the typing would get what is
+        typed there. This element stays with its document: if that goes, typing
+        fails.
+        """
+        element = await box.element_handle(timeout=5000)
+        where = await element.evaluate("(el) => el.ownerDocument.defaultView?.location.origin ?? ''")
+        if where != self.origin and not (code and where in self.code_origins):
+            raise PermissionError(f"the page moved to {where or 'another address'} before anything was typed, so nothing was")
+        return element
+
 
 class AuthMethod(Protocol):
     method: Method

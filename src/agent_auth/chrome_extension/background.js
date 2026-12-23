@@ -161,7 +161,11 @@ async function heldFor(tabId) {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (held?.tabId === tabId) dropHeld();
+  // Nobody should go on answering for a page that is gone.
+  if (job?.tabId === tabId && job.status === "waiting") job.closed?.();
 });
+
+const CLOSED = "The tab was closed before the sign-in was finished, so the request was taken back. It is not signed in. Open the site again, then ask again.";
 
 // What is held belongs to one visit to one site. When the tab starts loading
 // something, look where it is now; anywhere else (or somewhere this extension
@@ -715,7 +719,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
   const tabId = tab.id;
   const keys = await ensureKeys();
   const ask = newAsk();
-  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, closed: () => done("failed", CLOSED) };
   job = mine;
   badge(tabId, ask.code);
   let values = {};
@@ -929,7 +933,7 @@ async function agentSession(wish) {
   await awake(tab);
   const keys = await ensureKeys();
   const ask = newAsk();
-  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true, closed: () => done("failed", CLOSED) };
   job = mine;
   badge(tabId, ask.code);
   let applied = false;
@@ -1018,7 +1022,7 @@ async function agentSession(wish) {
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("not_accepted", said);
     } else if (second || (answer.second_step && !broken && !signedIn)) {
-      const said = `Not signed in yet: the site took the login and now wants ${wants || "something more"}. Tell the user. Do not choose how a code is sent, and do not enter one.`;
+      const said = `Not signed in yet: the site took the login and now wants ${answer.wants || wants || "something more"}. Tell the user. Do not choose how a code is sent, and do not enter one.`;
       Object.assign(mine, { status: "failed", detail: "The agent asked to sign this browser in. The site took the login and now asks for a second step." });
       await done("second_step_needed", `${said} Once the user has chosen how to get the code, fill_in_my_browser with fill=phone_code asks their phone for it.`);
     } else if (broken) {
@@ -1028,7 +1032,7 @@ async function agentSession(wish) {
     } else if (!signedIn || answer.second_step) {
       const said = answer.second_step
         ? "The site took the login and then wanted a second step. The page now looks signed in, but that step was not seen to finish. Look at the page before going on."
-        : "The site took the session and no longer asks for a login, but the page does not clearly show that it is signed in. It may want something more. Look at the page before going on.";
+        : "It is not known whether this is signed in: the page no longer asks for a login, but it does not clearly show that it is signed in. It may be refusing, or want something more. Look at the page before going on, and tell the user what it says if it is not signed in.";
       Object.assign(mine, { status: "done", detail: `The agent asked to sign this browser in. ${said}` });
       await done("unconfirmed", said);
     } else {
@@ -1107,7 +1111,7 @@ async function agentPasskey(wish) {
       return false; // the document that asked is gone
     }
   };
-  const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true, closed: () => done("failed", CLOSED) };
   job = mine;
   try {
     documentIds = await framesOf(tabId, site.origin);
@@ -1240,7 +1244,9 @@ chrome.runtime.onConnect.addListener((port) => {
     if (found.pages) return { status: "choose", pages: found.pages };
     const { name } = await ensureKeys();
     let shown = null;
+    const others = job?.status === "waiting" ? job : null; // somebody else's request: this one is about to be refused
     const show = () => {
+      if (others && job === others) return;
       const on = job?.agent && job.status === "waiting" && job.origin === origin ? job : { code: "", account };
       if (shown?.code === on.code && shown.account === on.account) return;
       shown = { code: on.code, account: on.account }; // another account, once the owner picked one on the phone

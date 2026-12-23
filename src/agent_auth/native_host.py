@@ -93,6 +93,10 @@ def write_message(stream: BinaryIO, message: dict) -> None:
     stream.flush()
 
 
+STOPPED = ("agent-auth on this computer stopped or restarted, so the request ended and nobody was signed in by it. "
+           "Wait a few seconds, load this page again and press again. If that fails too, tell the user.")
+
+
 def handle(message: dict, http: httpx.Client) -> dict:
     kind = message.get("type")
     try:
@@ -145,11 +149,13 @@ def handle(message: dict, http: httpx.Client) -> dict:
         else:
             return {"status": "error", "detail": "unknown message type"}
     except httpx.HTTPError:
-        return {"status": "error", "detail": "the agent-auth daemon could not be reached"}
+        return {"status": "error", "detail": STOPPED if kind == "page_ask" else "the agent-auth daemon could not be reached"}
     try:
         answer = r.json()
     except ValueError:
         answer = {}
+    if r.status_code >= 500 and kind == "page_ask":
+        return {"status": "error", "detail": STOPPED}
     if r.status_code != 200:
         return {"status": "error", "detail": str(answer.get("detail") or f"daemon answered {r.status_code}")}
     return {"status": "ok", **answer} if kind == "accounts" else answer

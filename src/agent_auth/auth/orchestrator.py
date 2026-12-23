@@ -42,6 +42,16 @@ from agent_auth.vault.base import Account, Vault, VaultLocked
 
 MAX_STEPS = 6
 SECOND_STEP = "not signed in yet: the site now asks how to send the user a security code, and that is theirs to choose"
+MOST_CODES = 3  # sent-out codes typed in one sign-in: the first, and two more if the site did not take it
+# What a site may still want once it took the login. Fixed words: they reach the agent and must not carry the page's.
+WANTS = {
+    Challenge.SECOND_STEP: "to know how to send the user a code, or another way to confirm it is them",
+    Challenge.OTP: "a code it sent to the user",
+    Challenge.TOTP: "a code from the user's authenticator app",
+    Challenge.PUSH_2FA: "the user to approve it in another app, perhaps with a number that its page shows",
+    Challenge.CAPTCHA: "a captcha solved, which only a person can do",
+    Challenge.UNKNOWN: "something agent-auth does not know how to answer",
+}
 STALE_PAGE_S = 120  # a sign-in form open for longer than this while the phone was asked is loaded again
 
 
@@ -65,7 +75,8 @@ class LoginOutcome:
     status: str  # "signed_in" | "needs_human" | "denied" | "no_answer" | "unavailable" | "failed"
     detail: str
     steps: tuple[str, ...] = ()
-    second_step: bool = False  # the site took what was entered and now asks how to send a code
+    second_step: bool = False  # the site took what was entered and now wants something more
+    wants: str = ""  # what that is, in our words (WANTS)
 
     def as_dict(self) -> dict:
         return {"status": self.status, "detail": self.detail, "steps": list(self.steps)}
@@ -207,7 +218,7 @@ class Orchestrator:
         mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
         started = time.time()
 
-        def done(status: str, detail: str, second_step: bool = False) -> LoginOutcome:
+        def done(status: str, detail: str, second_step: bool = False, wants: str = "") -> LoginOutcome:
             self.audit.append(
                 "login." + status,
                 session=session,
@@ -216,7 +227,7 @@ class Orchestrator:
                 steps=steps,
                 seconds=int(time.time() - started),
             )
-            return LoginOutcome(status, detail, tuple(steps), second_step)
+            return LoginOutcome(status, detail, tuple(steps), second_step, wants)
 
         interrupted, reopened, texted = 0, False, False
         try:
@@ -224,6 +235,9 @@ class Orchestrator:
                 challenge = await detect_settled(page, entered=bool(steps))
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
+
+                if page.url.startswith("chrome-error:"):
+                    return done("failed", "the site stopped answering in the middle of the sign-in")
 
                 # The code may be asked for on another address of the site, if the owner linked the two.
                 linked = bool(steps) and challenge in (Challenge.TOTP, Challenge.OTP) and origin_of(page.url) in ctx.code_origins
@@ -233,6 +247,7 @@ class Orchestrator:
                     # that is a human step rather than a guess.
                     return done("needs_human", f"login moved to {origin_of(page.url)}, which is not this account's origin")
 
+                entered = any(s.endswith(":advanced") for s in steps)
                 if challenge is Challenge.SECOND_STEP and steps and have_it_texted and not texted:
                     try:
                         texted = await have_it_texted(page)
@@ -241,15 +256,22 @@ class Orchestrator:
                     if texted:
                         steps.append("texted:advanced")
                         continue
-                if texted and challenge in (Challenge.UNKNOWN, Challenge.TOTP) and await asks_for_a_code(page):
-                    challenge = Challenge.OTP  # whatever the page calls it, it is the code that was just sent
+                if (
+                    (texted or (entered and have_it_texted))
+                    and (challenge is Challenge.UNKNOWN or (challenge is Challenge.TOTP and (texted or self._method_for(challenge, ctx) is None)))
+                    and await asks_for_a_code(page)
+                ):
+                    # Whatever the page calls it, it is a code: the one just sent, or one that only its owner can look up.
+                    challenge = Challenge.OTP
+                if challenge is Challenge.OTP and ctx.sent.get("otp_tries", 0) >= MOST_CODES:
+                    return done("needs_human", f"the site did not take {MOST_CODES} codes in a row, and no more were asked for", second_step=True, wants=WANTS[Challenge.OTP] + f", and it did not take the {MOST_CODES} it was given")
 
                 if challenge is Challenge.SECOND_STEP:
-                    return done("needs_human", SECOND_STEP, second_step=True)
+                    return done("needs_human", SECOND_STEP, second_step=True, wants=WANTS[challenge])
 
                 method = self._method_for(challenge, ctx)
                 if method is None:
-                    return done("needs_human", f"no permitted method for a {challenge.value} challenge")
+                    return done("needs_human", f"no permitted method for a {challenge.value} challenge", second_step=entered and challenge in WANTS, wants=WANTS.get(challenge, ""))
                 if linked and not self.policy.for_origin(origin_of(page.url)).allows(method.method):
                     return done("needs_human", f"policy does not allow a {method.method.value} on {origin_of(page.url)}")
 
@@ -273,7 +295,9 @@ class Orchestrator:
                 elif site.needs_approval(method.method):
                     asked = time.time()
                     try:
-                        ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP, mine)
+                        again = challenge is Challenge.OTP and "otp_tries" in ctx.sent
+                        why = f"[the site did not take the last code] {reason}" if again else reason
+                        ctx.grant = await self._grant(ctx, method.method, agent, why, challenge is Challenge.OTP, mine)
                     except ApprovalError as e:
                         return done(outcome_of(e), str(e))
                     if ctx.grant not in mine:
@@ -309,8 +333,8 @@ class Orchestrator:
 
                 if result.status is StepStatus.NEEDS_HUMAN:
                     # After the login was taken, whatever else the page wants is a second step that is not finished.
-                    after = any(s.endswith(":advanced") for s in steps) and challenge in (Challenge.PUSH_2FA, Challenge.UNKNOWN)
-                    return done("needs_human", result.detail, second_step=after)
+                    after = entered and challenge in WANTS
+                    return done("needs_human", result.detail, second_step=after, wants=(WANTS[challenge] + (", and it did not take the ones it was given" if challenge in (Challenge.TOTP, Challenge.OTP) else "")) if after else "")
                 if result.status is StepStatus.FAILED:
                     return done("failed", result.detail)
         except PlaywrightError as e:

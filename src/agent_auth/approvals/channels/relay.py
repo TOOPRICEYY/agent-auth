@@ -9,9 +9,11 @@ does not hold a paired device key.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -19,6 +21,7 @@ from pydantic import BaseModel
 
 from agent_auth.approvals.channels.base import ChannelUnavailable, MalformedAnswer
 from agent_auth.approvals.models import SignedDecision, SignedRequest
+from agent_auth.files import write_private
 
 
 log = logging.getLogger("agent_auth.relay")
@@ -50,7 +53,7 @@ class RelayChannel:
     signed = True
     skips_answers = True  # see base.wait_counted
 
-    def __init__(self, base_url: str, mailbox_id: str, broker_token: str, *, client: httpx.AsyncClient | None = None):
+    def __init__(self, base_url: str, mailbox_id: str, broker_token: str, *, client: httpx.AsyncClient | None = None, kept: Path | None = None):
         self._mailbox = mailbox_id
         self._http = client or httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
@@ -62,6 +65,8 @@ class RelayChannel:
         )
         # What was delivered and is still being waited for, to put back if the relay forgets it.
         self._posted: dict[str, dict] = {}
+        # Their ids, in a file: what a daemon that was killed left on the phone, the next one takes down.
+        self._kept = kept
 
     async def deliver(self, signed_request: SignedRequest) -> None:
         """Put the request in the mailbox, riding out a short outage. Raises ChannelUnavailable.
@@ -73,6 +78,7 @@ class RelayChannel:
             "expires_at": signed_request.request.expires_at,
             "envelope": signed_request.model_dump(mode="json"),
         }
+        self._keep(body["id"], body["expires_at"])  # first: a stop right after it was sent must not lose it
         deadline = time.monotonic() + DELIVER_FOR_S
         pause = RETRY_FIRST_S
         may_have_rung = False
@@ -87,6 +93,32 @@ class RelayChannel:
             e.may_have_rung = may_have_rung  # by an earlier try, whatever the last one said
             raise
         self._posted[body["id"]] = body
+
+    def _on_file(self) -> dict[str, float]:
+        try:
+            found = json.loads(self._kept.read_text()) if self._kept else {}
+            return {str(i): float(t) for i, t in found.items() if float(t) > time.time()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def _keep(self, request_id: str, expires_at: float | None) -> None:
+        """Note a request as being on the phone, or with None as no longer there."""
+        if self._kept is None:
+            return
+        now = self._on_file()
+        if expires_at is None:
+            now.pop(request_id, None)
+        else:
+            now[request_id] = expires_at
+        try:
+            write_private(self._kept, json.dumps(now))
+        except OSError as e:  # a full disk must not stop a sign-in
+            log.warning("could not note a request: %s", e)
+
+    async def cancel_kept(self) -> None:
+        for request_id in self._on_file():
+            if request_id not in self._posted:
+                await self.cancel(request_id)
 
     async def _post(self, body: dict) -> bool | None:
         """One try. True if the relay has it; raises if the relay said no.
@@ -192,6 +224,7 @@ class RelayChannel:
         self._posted.pop(request_id, None)
         try:
             await self._http.delete(f"/v1/mailboxes/{self._mailbox}/requests/{request_id}", timeout=3.0)
+            self._keep(request_id, None)
         except httpx.TransportError as e:
             log.warning("relay: %s while taking a request down", type(e).__name__)
 

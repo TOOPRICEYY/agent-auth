@@ -39,6 +39,12 @@ class PasswordMethod:
             # the same password twice, because a few wrong ones lock an account.
             if await settle.gone(page, detect.PASSWORD, SLOW_SITE_MS / 1000):
                 return StepResult(StepStatus.ADVANCED, "waited for the site")
+            if any(k in ctx.sent for k in ("otp_tries", "totp_tries", "phone_code_tries")):
+                return StepResult(
+                    StepStatus.NEEDS_HUMAN,
+                    "the site took the password, but after the code it went back to its login page. The code was most likely "
+                    "wrong or too late. The password was not sent again",
+                )
             return StepResult(
                 StepStatus.NEEDS_HUMAN,
                 "the site asked for the password again after it was entered, so it most likely rejected the "
@@ -65,10 +71,10 @@ class PasswordMethod:
                     "the page has a password field, but no field for the username was found, so nothing was entered",
                 )
         if has_user:
-            await settle.type_in(user_box, login.username)
+            await settle.type_in(await ctx.held(user_box), login.username)
         if has_pass:
             ctx.policy.check_fill(page_url=page.url, account_origin=ctx.origin)
-            await settle.type_in(pass_box, login.password.reveal())
+            await settle.type_in(await ctx.held(pass_box), login.password.reveal())
             # Again, now that typing took a moment: Enter is what sends it.
             ctx.policy.check_fill(page_url=page.url, account_origin=ctx.origin)
             ctx.sent["password"] = 1

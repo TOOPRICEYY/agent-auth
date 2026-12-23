@@ -33,7 +33,8 @@ class Way:
 
     pressed: list[str] = field(default_factory=list)
     sent: bool = False
-    agreed: bool = False  # the owner has seen the site's words
+    agreed: dict | None = None  # the offer the owner said yes to, whole: only that is pressed
+    idle: int = 0  # looks in a row that led to nothing
 
 
 @cache
@@ -49,7 +50,7 @@ async def _look(page: Any, origin: str, way: Way) -> list[dict]:
     for frame in page.frames:
         if origin_of(frame.url) != origin:
             continue
-        what = {"pressed": way.pressed, "sent": way.sent, "agreed": way.agreed}
+        what = {"pressed": way.pressed, "sent": way.sent, "agreed": way.agreed, "idle": way.idle}
         try:
             result = await frame.evaluate(f"([origin, what]) => {{ {_on_page()}; return onPage(origin, 'text', what); }}", [origin, what])
         except Exception:  # between two pages
@@ -72,6 +73,7 @@ async def work(page: Any, origin: str, way: Way) -> dict | None:
             return None  # two numbers to choose from
         if last.get("offer"):
             return last["offer"]
+        way.idle = 0 if last.get("did") else way.idle + 1
         if last.get("did"):
             way.pressed.append(last["did"])
             way.sent = way.sent or bool(last.get("sends"))
@@ -83,3 +85,11 @@ async def work(page: Any, origin: str, way: Way) -> dict | None:
             return {}
         await asyncio.sleep(0.3)
     return None
+
+
+async def broken(page: Any) -> bool:
+    """Whether the page is an error page, by the extension's own rule."""
+    try:
+        return bool((await page.evaluate(f"(o) => {{ {_on_page()}; return onPage(o, 'look'); }}", origin_of(page.url))).get("broken"))
+    except Exception:  # between two pages, or closed
+        return False

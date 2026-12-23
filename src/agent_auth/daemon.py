@@ -594,6 +594,8 @@ async def _startup():
 
     asyncio.get_running_loop().run_in_executor(None, start_if_linked, ensure_home())
     _start_admin_channel()
+    global _clearing
+    _clearing = asyncio.create_task(_clear_what_was_left())
     global _prefetch
     _prefetch = asyncio.create_task(_warm_browser())
     global _log_task
@@ -601,6 +603,20 @@ async def _startup():
 
 
 _prefetch: asyncio.Task | None = None
+_clearing: asyncio.Task | None = None
+
+
+async def _clear_what_was_left() -> None:
+    """After a stop or a crash in the middle of a sign-in: take its request off the phone, where an answer would reach
+    nobody, and throw away the profile it was made in, which may hold half a session."""
+    try:
+        if channel := _relay_channel():
+            await channel.cancel_kept()
+    except Exception as e:  # no relay, or a file with a mistake in it: the requests run out by themselves
+        log.warning("could not take old requests off the phone: %s", type(e).__name__)
+    for left in _profile("x").parent.glob("handover-*"):
+        if left.name not in live:
+            await asyncio.to_thread(shutil.rmtree, left, ignore_errors=True)
 _log_task: asyncio.Task | None = None
 
 
@@ -739,7 +755,7 @@ def _relay_channel():
     from agent_auth.approvals.channels.relay import RelayChannel
 
     relay = state.load_relay_config(HOME)
-    return RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"]) if relay else None
+    return RelayChannel(relay.get("local_url") or relay["base_url"], relay["mailbox_id"], relay["broker_token"], kept=HOME / "on-the-phone.json") if relay else None
 
 
 async def _start_handoff(name: str, body: SignInIn) -> dict:
@@ -1757,17 +1773,10 @@ REFUSALS = (401, 403, 429, 503)  # what sites answer a browser they do not want
 REFUSED = ("The site seems to turn agent-auth's own browser away, which it does not try to get around. Do not retry; use ")
 
 
-async def _what_it_saw(page, origin: str, status: int | None) -> str:
-    """The page agent-auth's own browser got, for an error message: its title and how the server answered."""
-    from agent_auth.policy.engine import origin_of
-
-    said = f"HTTP {status}" if status else ""
-    try:
-        title = " ".join("".join(c for c in await page.title() if c.isprintable()).split())[:80] if origin_of(page.url) == origin else ""
-    except Exception:  # closed, or on its way somewhere
-        title = ""
-    parts = [f"“{title}”" if title else "", said]
-    return f" (it was shown {', '.join(p for p in parts if p)})" if any(parts) else ""
+def _what_it_saw(status: int | None) -> str:
+    """How the server answered agent-auth's own browser, for an error message. Not the page's title: this is also shown
+    on agent-auth's own page, where an agent may take it for ours."""
+    return f" (the site answered HTTP {status})" if status else ""
 
 
 async def _throw_away(name: str, starting: asyncio.Task) -> None:
@@ -1821,7 +1830,7 @@ async def _look_at_sign_in(broker, origin: str, account, url: str, starting) -> 
         obstacle = await broker.orchestrator.obstacle(page, account)
         if obstacle is None:
             return _Look(ctx, page, url, status)
-        saw = await _what_it_saw(page, origin, status)
+        saw = _what_it_saw(status)
         broker.audit.append("handover.no_form", origin=origin, account=account.label, why=obstacle, http=status)
         advice = REFUSED if status in REFUSALS else "Give the address of the sign-in page itself, or use "
         return _Look(trouble=f"agent-auth cannot sign in at that address in its own browser: {obstacle}{saw}. {advice}"
@@ -1842,27 +1851,30 @@ async def _have_it_texted(broker, wish, origin: str, account, browser, tab_title
     from agent_auth.approvals.fill import FillDenied, FillError, FillTextInstead
     from agent_auth.approvals.models import Method, TextOffer
     from agent_auth.approvals.service import ApprovalDenied, ApprovalUnavailable
+    from agent_auth.approvals.agent_fill import MOST_OFFERS
     from agent_auth.auth import ask_for_text
 
     if not broker.policy.for_origin(origin).allows(Method.OTP):
         return False
     way = ask_for_text.Way()
-    offer = await ask_for_text.work(page, origin, way)
-    if not offer:
-        return False
-    try:
-        await broker.fills.fill(
-            origin=origin, account=account.label, methods=[Method.OTP], browser=browser, keys=[], asked_by="agent",
-            reason=wish.reason, tab_title=tab_title, follows=True, can_text=True,
-            text_offer=TextOffer(button=offer["button"][:80], says=offer["says"][:500]),
-        )
-    except FillTextInstead:
-        way.agreed = True
-    except FillDenied as e:
-        raise ApprovalDenied(str(e)) from e
-    except FillError as e:
-        raise ApprovalUnavailable(str(e)) from e
-    return way.agreed and await ask_for_text.work(page, origin, way) is not None
+    for _ in range(MOST_OFFERS):  # a page may want more than one thing pressed, and the owner sees each
+        offer = await ask_for_text.work(page, origin, way)
+        if not offer:
+            return offer is not None and way.sent
+        try:
+            await broker.fills.fill(
+                origin=origin, account=account.label, methods=[Method.OTP], browser=browser, keys=[], asked_by="agent",
+                reason=wish.reason, tab_title=tab_title, follows=True, can_text=True,
+                text_offer=TextOffer(button=offer["button"][:80], says=offer["says"][:500]),
+            )
+            return False  # answered with something else than "have it texted": there is no code yet
+        except FillTextInstead:
+            way.agreed = offer
+        except FillDenied as e:
+            raise ApprovalDenied(str(e)) from e
+        except FillError as e:
+            raise ApprovalUnavailable(str(e)) from e
+    return await ask_for_text.work(page, origin, way) == {}
 
 
 async def _hand_over_after_look(
@@ -1871,6 +1883,7 @@ async def _hand_over_after_look(
     from agent_auth.approvals import handover
     from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
     from agent_auth.approvals.models import AgentInfo
+    from agent_auth.auth import ask_for_text
 
     try:
         pending, decision, grant = await broker.handovers.approve(
@@ -1918,7 +1931,7 @@ async def _hand_over_after_look(
             # A profile made a moment ago is signed in nowhere. "Nothing asks for a login" means the
             # form was not found (in a frame, or at another address), and there is no session to give.
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="no_form")
-            saw = await _what_it_saw(page, origin, status)
+            saw = _what_it_saw(status)
             return ended("failed", f"agent-auth found no sign-in form at that address in its own browser{saw}. Give the "
                          "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form")
         # In front of a second step there is a half-finished session, and it is handed over: the person can then
@@ -1930,7 +1943,13 @@ async def _hand_over_after_look(
         half = outcome.second_step and any(step.endswith(":advanced") for step in outcome.steps)
         if outcome.status != "signed_in" and not half:
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
+            if outcome.wants:
+                return ended("failed", f"Not signed in: in agent-auth's own browser the site wants {outcome.wants}. Tell the user. Trying again will most likely end the same way")
             return ended("failed", f"agent-auth could not sign in in its own browser ({outcome.status}): {outcome.detail}")
+        if await ask_for_text.broken(page):
+            broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="error_page")
+            return ended("failed", "The login was sent, and the site then showed an error page, so it is most likely not signed in. "
+                         "The login itself may be right. Do not try again by yourself: tell the user, and ask")
         from agent_auth.policy.engine import origin_of
 
         landed = page.url if origin_of(page.url) == origin else origin + "/"
@@ -1961,6 +1980,7 @@ async def _hand_over_after_look(
         "decision": decision.model_dump(mode="json"),
         "session": box.model_dump(),
         "second_step": half,
+        "wants": outcome.wants if half else "",
     }
 
 
@@ -2267,7 +2287,12 @@ async def browser_agent_fill_done(body: AgentFillDone):
     """The extension saying how an agent's request ended. Words for the agent; nothing depends on them."""
     if body.status not in _AGENT_DONE:
         raise HTTPException(400, "unknown status")
-    return {"status": "ok", "known": _broker().agent_fills.finish(body.id, body.status, body.detail)}
+    fills = _broker().agent_fills
+    wish = fills.waiting(body.id)
+    known = fills.finish(body.id, body.status, body.detail)
+    if known and wish is not None:
+        wish.gone.set()  # whatever is still being asked or signed in for it stops, and comes off the phone
+    return {"status": "ok", "known": known}
 
 
 class EnrolIn(BaseModel):
