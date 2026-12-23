@@ -1,5 +1,5 @@
 import ApproverCore
-import CryptoKit
+import Combine
 import Foundation
 
 /// Seeing and changing a paired agent-auth from this Mac: the admin API
@@ -42,12 +42,22 @@ final class ControlModel: ObservableObject {
     let app: AppModel
 
     @Published var section: Section = .overview
-    @Published var pairingID: String?
+    @Published var pairingID: String? {
+        didSet { if pairingID != oldValue { forget() } }
+    }
+    /// The export being imported. Here and not in the card, so looking at another tab does not lose it.
+    let importer = ImportModel()
 
+    /// Sections whose data has arrived. Until then a list says so, instead of claiming to be empty.
+    @Published private(set) var loaded: Set<Section> = []
     @Published var status: JSON?
     @Published var health: JSON?
     @Published var accounts: [JSON] = []
+    /// Sites whose default login the agent chose (vault.defaults).
+    @Published var agentDefaults: [JSON] = []
     @Published var policy: JSON?
+    /// Sites with something stored, whether or not they have rules of their own.
+    @Published var storedSites: [String] = []
     @Published var devices: [JSON] = []
     @Published var grants: [JSON] = []
     @Published var agentSessions: [JSON] = []
@@ -60,16 +70,51 @@ final class ControlModel: ObservableObject {
     @Published var auditCheck: String?
     @Published var chrome: JSON?
     @Published var doctor = ""
-    @Published var pairingLink: String?
 
-    @Published var message = ""
-    @Published var busy = false
+    @Published var message = "" {
+        didSet { if !message.isEmpty, message != oldValue { app.onNotice(message) } }
+    }
+    /// Steps running now. Several can overlap; the window is busy until the last ends.
+    @Published private var running = 0
+    var busy: Bool { running > 0 }
 
-    private var readSessions: [String: Admin.ReadSession] = [:]
-    private var transportKeys: [String: String] = [:]
+    /// The computer everything above came from.
+    private var shownPairing: String?
+    private var loads = 0
 
     init(app: AppModel) {
         self.app = app
+        app.onPairingsChanged = { [weak self] in self?.pairingsChanged() }
+    }
+
+    private func pairingsChanged() {
+        objectWillChange.send()
+        if let shownPairing, !pairings.contains(where: { $0.id == shownPairing }) { forget() }
+    }
+
+    /// Drops everything one computer said, before another is shown. Its list
+    /// under another's name would send a Remove to the wrong vault.
+    private func forget() {
+        loads += 1
+        shownPairing = nil
+        loaded = []
+        status = nil
+        health = nil
+        accounts = []
+        agentDefaults = []
+        policy = nil
+        storedSites = []
+        devices = []
+        grants = []
+        agentSessions = []
+        waiting = []
+        handoffs = []
+        audit = []
+        auditNext = nil
+        auditCheck = nil
+        chrome = nil
+        message = ""
+        importer.reset()
     }
 
     var pairings: [Pairing] { app.settings.pairings }
@@ -78,173 +123,148 @@ final class ControlModel: ObservableObject {
         pairings.first { $0.id == pairingID } ?? pairings.first
     }
 
-    private func makeTransport(for pairing: Pairing) throws -> AdminTransport {
-        if pairing.isThisMac { return LocalAdminTransport(port: LocalInstall.port) }
-        guard let relay = RelayClient(relay: pairing.relay, mailbox: pairing.mailbox, token: pairing.deviceToken) else {
-            throw Admin.Problem.badInput("the pairing has a relay address this app will not use")
+    /// Whether this Mac may loosen rules on the computer shown. True until the
+    /// computer says otherwise: an older one never says, and it is the one that decides.
+    var mayLoosen: Bool {
+        guard let pairing else { return false }
+        switch app.standings[pairing.id] {
+        case .approver, .waiting: return false
+        default: return true
         }
-        return RelayAdminTransport(relay: relay)
     }
 
-    private static var now: Int64 { Int64(Date().timeIntervalSince1970) }
+    var ownerName: String {
+        devices.first { $0["is_owner"]?.boolValue == true }?["name"]?.stringValue ?? "the first approver paired with that computer"
+    }
+
+    /// Said wherever a control is switched off because this Mac is not the owner.
+    var ownerOnly: String { "Only the owner (\(ownerName)) can do this. This Mac can still make rules stricter, lock, and revoke." }
 
     // MARK: Calls
 
     /// A read, signed by the read session (opening one first, with Touch ID, if needed).
     func read(_ op: String, _ args: [String: JSON] = [:]) async throws -> JSON {
-        guard let pairing, let identity = app.identity else { throw Admin.Problem.badInput("pair this Mac with a computer first") }
-        for attempt in 0..<2 {
-            let session: Admin.ReadSession
-            if let held = readSessions[pairing.id], held.isUsable(now: Self.now) {
-                session = held
-            } else {
-                session = try await openSession(pairing)
-            }
-            let call = try Admin.prepare(
-                op: op, args: args, brokerID: pairing.brokerID, deviceID: identity.deviceID,
-                transportKey: session.transportKey, signer: session.signer, now: Self.now)
-            let answer = try await makeTransport(for: pairing).send(call.envelope, callID: call.id)
-            do {
-                return try Admin.open(answer, for: call, brokerID: pairing.brokerID, brokerPublicKey: pairing.brokerPublicKey)
-            } catch Admin.Problem.refused(let code, _) where attempt == 0 && ["session_expired", "bad_payload"].contains(code) {
-                // The broker restarted (sessions live in its memory) or has a new transport key.
-                readSessions[pairing.id] = nil
-                transportKeys[pairing.id] = nil
-                continue
-            }
+        guard let pairing else { throw Admin.Problem.badInput("pair this Mac with a computer first") }
+        let client = try app.client(for: pairing)
+        do {
+            let answer = try await client.read(op, args)
+            await app.learn(from: client, about: pairing)
+            return answer
+        } catch Admin.Problem.refused(code: "not_confirmed", let text) {
+            app.note(.waiting, for: pairing)
+            throw Admin.Problem.refused(code: "not_confirmed", message: text)
         }
-        throw Admin.Problem.unreadable
-    }
-
-    private func openSession(_ pairing: Pairing) async throws -> Admin.ReadSession {
-        guard let identity = app.identity else { throw Admin.Problem.badInput("this Mac has no identity yet") }
-        let readKey = Admin.newReadKey()
-        let raw = readKey.rawRepresentation
-        let transport = try makeTransport(for: pairing)
-        let deviceID = identity.deviceID
-        let session = try await app.withKeys(reason: "show agent-auth's settings on this Mac for 15 minutes") { unlocked in
-            let key = try P256.Signing.PrivateKey(rawRepresentation: raw)
-            return try await ControlModel.openSession(
-                with: unlocked, readKey: key, pairing: pairing, deviceID: deviceID, transport: transport)
-        }
-        readSessions[pairing.id] = session
-        transportKeys[pairing.id] = session.transportKey
-        return session
-    }
-
-    nonisolated private static func openSession(
-        with unlocked: UnlockedKeys, readKey: P256.Signing.PrivateKey, pairing: Pairing, deviceID: String, transport: AdminTransport
-    ) async throws -> Admin.ReadSession {
-        let call = try Admin.prepare(
-            op: "session.open",
-            args: ["read_key": .string(B64U.encode(readKey.publicKey.x963Representation)), "ttl_s": .int(900)],
-            brokerID: pairing.brokerID, deviceID: deviceID, transportKey: nil, signer: .device(unlocked),
-            now: Int64(Date().timeIntervalSince1970))
-        let answer = try await transport.send(call.envelope, callID: call.id)
-        let data = try Admin.open(answer, for: call, brokerID: pairing.brokerID, brokerPublicKey: pairing.brokerPublicKey)
-        return try Admin.session(from: data, key: readKey)
     }
 
     /// A change: signed by the device key on this very call, after Touch ID.
     /// `reason` is shown in the system's fingerprint prompt and must name the change.
     @discardableResult
     func write(_ op: String, _ args: [String: JSON] = [:], secrets: [String: Data] = [:], reason: String) async throws -> JSON {
-        guard let pairing, let identity = app.identity else { throw Admin.Problem.badInput("pair this Mac with a computer first") }
-        let transport = try makeTransport(for: pairing)
-        let deviceID = identity.deviceID
-        let known = transportKeys[pairing.id]
-        let freshRead = Admin.newReadKey().rawRepresentation
-        let (data, session) = try await app.withKeys(reason: reason) { unlocked -> (JSON, Admin.ReadSession?) in
-            var opened: Admin.ReadSession?
-            var transportKey = known
-            if transportKey == nil {
-                // Learn the transport key with the same touch, from an answer the pinned broker key signed.
-                let key = try P256.Signing.PrivateKey(rawRepresentation: freshRead)
-                let session = try await ControlModel.openSession(
-                    with: unlocked, readKey: key, pairing: pairing, deviceID: deviceID, transport: transport)
-                opened = session
-                transportKey = session.transportKey
-            }
-            let call = try Admin.prepare(
-                op: op, args: args, secrets: secrets, brokerID: pairing.brokerID, deviceID: deviceID,
-                transportKey: transportKey, signer: .device(unlocked), now: Int64(Date().timeIntervalSince1970))
-            let answer = try await transport.send(call.envelope, callID: call.id)
-            return (try Admin.open(answer, for: call, brokerID: pairing.brokerID, brokerPublicKey: pairing.brokerPublicKey), opened)
+        guard let pairing else { throw Admin.Problem.badInput("pair this Mac with a computer first") }
+        let client = try app.client(for: pairing)
+        do {
+            let answer = try await client.write(op, args, secrets: secrets, reason: reason)
+            await app.learn(from: client, about: pairing)
+            objectWillChange.send()
+            return answer
+        } catch {
+            await app.learn(from: client, about: pairing)
+            objectWillChange.send()
+            throw error
         }
-        if let session {
-            readSessions[pairing.id] = session
-            transportKeys[pairing.id] = session.transportKey
-        }
-        return data
     }
 
     /// Runs a step, turning failures into the line at the bottom of the window.
     func run(_ what: String, _ step: @escaping @MainActor () async throws -> Void) {
+        running += 1
         Task {
-            busy = true
-            defer { busy = false }
+            defer { running -= 1 }
             do {
                 try await step()
             } catch is KeyUseCancelled {
-                message = "Cancelled. Nothing was changed."
+                message = "Cancelled. \(what)."
             } catch {
-                message = "\(what): \(Self.describe(error))"
+                message = "\(what): \(Wording.sentence(AppModel.describe(error)))"
             }
-        }
-    }
-
-    static func describe(_ error: Error) -> String {
-        switch error {
-        case let problem as Admin.Problem:
-            switch problem {
-            case .notFromBroker: return "the answer was not signed by the paired computer, so it was ignored"
-            case .unreadable: return "the answer could not be read"
-            case .refused(_, let text): return text
-            case .badInput(let text): return text
-            }
-        case let failure as AdminTransportFailure:
-            if !failure.detail.isEmpty { return failure.detail }
-            return failure.status == 0 ? "the computer could not be reached" : "the computer answered \(failure.status)"
-        default:
-            return error.localizedDescription
         }
     }
 
     // MARK: Loading each section
 
-    func refresh() {
+    /// Loads the section on screen. `keeping`: leave the line at the bottom, which says what a change just did.
+    func refresh(keeping: Bool = false) {
+        guard let pairing else { return }
         let section = self.section
+        if shownPairing != pairing.id { forget() }
+        shownPairing = pairing.id
+        loads += 1
+        let mine = loads
         run("Could not load \(section.title)") { [self] in
-            message = ""
+            if !keeping { message = "" }
             switch section {
             case .overview:
-                status = try await read("status.get")
-                health = try await read("status.health")
+                let status = try await read("status.get")
+                guard isCurrent(mine) else { return }
+                self.status = status
+                loaded.insert(section)
+                // A computer from before this op still shows everything else.
+                let health = try? await read("status.health")
+                guard isCurrent(mine) else { return }
+                self.health = health
             case .vault:
-                accounts = try await read("vault.list")["accounts"]?.arrayValue ?? []
+                let accounts = try await Paged.accounts { try await self.read("vault.list", $0) }
+                guard isCurrent(mine) else { return }
+                self.accounts = accounts
+                // Only a computer that can change a default says which login is one.
+                guard accounts.contains(where: { $0["default"] != nil }) else {
+                    agentDefaults = []
+                    break
+                }
+                let defaults = try await read("vault.defaults")["defaults"]?.arrayValue ?? []
+                guard isCurrent(mine) else { return }
+                agentDefaults = defaults.filter { $0["by"]?.stringValue == "agent" }
             case .sites:
-                policy = try await read("policy.get")
+                // Only sites with rules of their own: all of them together do
+                // not fit through a relay once a few hundred logins are stored.
+                let policy = try await read("policy.get", ["custom_only": .bool(true)])
+                let stored = try await Paged.accounts(brief: true, limit: 400) { try await self.read("vault.list", $0) }
+                guard isCurrent(mine) else { return }
+                self.policy = policy
+                storedSites = Set(stored.compactMap { $0["origin"]?.stringValue }).sorted()
             case .devices:
-                devices = try await read("devices.list")["devices"]?.arrayValue ?? []
+                let devices = try await read("devices.list")["devices"]?.arrayValue ?? []
+                guard isCurrent(mine) else { return }
+                self.devices = devices
             case .activity:
                 let pending = try await read("requests.pending")
+                let sessions = try await read("sessions.list")["sessions"]?.arrayValue ?? []
+                let grants = try await read("grants.list")["grants"]?.arrayValue ?? []
+                guard isCurrent(mine) else { return }
                 waiting = pending["approvals"]?.arrayValue ?? []
                 handoffs = (pending["handoffs"]?.arrayValue ?? []).compactMap(\.stringValue)
-                agentSessions = try await read("sessions.list")["sessions"]?.arrayValue ?? []
-                grants = try await read("grants.list")["grants"]?.arrayValue ?? []
+                agentSessions = sessions
+                self.grants = grants
                 try await loadAudit(reset: true)
             case .chrome:
-                chrome = try await read("chrome.status")
+                let chrome = try await read("chrome.status")
+                guard isCurrent(mine) else { return }
+                self.chrome = chrome
             }
+            if isCurrent(mine) { loaded.insert(section) }
         }
     }
+
+    /// An answer that arrives after another section or computer was chosen is dropped.
+    private func isCurrent(_ load: Int) -> Bool { load == loads }
 
     func loadAudit(reset: Bool) async throws {
         var args: [String: JSON] = ["limit": .int(100)]
         if !auditEvent.isEmpty { args["event_prefix"] = .string(auditEvent) }
         if !auditOrigin.isEmpty { args["origin"] = .string(auditOrigin) }
         if !reset, let next = auditNext { args["before"] = .int(next) }
+        let mine = loads
         let page = try await read("audit.page", args)
+        guard isCurrent(mine) else { return }
         let entries = page["entries"]?.arrayValue ?? []
         audit = reset ? entries : audit + entries
         auditNext = page["more"]?.boolValue == true ? entries.last?["index"]?.intValue : nil
@@ -254,15 +274,17 @@ final class ControlModel: ObservableObject {
 
     func lock(hours: Int) {
         run("Not locked") { [self] in
-            try await write("security.lockout", ["hours": .int(Int64(hours))], reason: "stop the agent from signing in anywhere for \(hours) hours")
-            refresh()
+            try await write("security.lockout", ["hours": .int(Int64(hours))], reason: "stop the agent from signing in anywhere for \(hours) \(hours == 1 ? "hour" : "hours")")
+            message = "Locked. The agent cannot sign in or browse until the time is up."
+            refresh(keeping: true)
         }
     }
 
     func unlock() {
         run("Still locked") { [self] in
             try await write("security.unlock", reason: "let the agent ask for sign-ins again")
-            refresh()
+            message = "Unlocked."
+            refresh(keeping: true)
         }
     }
 
@@ -274,7 +296,13 @@ final class ControlModel: ObservableObject {
 
     // MARK: Vault
 
-    func saveLogin(url: String, label: String, username: String, password: String, totp: String) {
+    /// `stored` runs once the computer has it. Until then the form keeps what
+    /// was typed: a cancelled Touch ID must not cost the person a password.
+    func saveLogin(url: String, label: String, username: String, password: String, totp: String, stored: @escaping @MainActor () -> Void) {
+        guard let origin = SiteAddress.origin(from: url) else {
+            message = "That is not a site address. Enter one such as https://github.com."
+            return
+        }
         var secrets: [String: Data] = [:]
         if !password.isEmpty {
             guard !username.isEmpty else {
@@ -293,11 +321,23 @@ final class ControlModel: ObservableObject {
         let label = label.isEmpty ? "default" : label
         run("Not stored") { [self] in
             let out = try await write(
-                "vault.put", ["origin": .string(url), "label": .string(label)], secrets: secrets,
-                reason: "store a login for \(url) [\(label)] in agent-auth")
+                "vault.put", ["origin": .string(origin), "label": .string(label)], secrets: secrets,
+                reason: "store a login for \(origin) [\(label)] in agent-auth")
+            stored()
             let kinds = (out["stored"]?.arrayValue ?? []).compactMap(\.stringValue).joined(separator: " and ")
-            message = "Stored \(kinds) for \(out["origin"]?.stringValue ?? url). Only your approvers can unlock it."
-            refresh()
+            message = "Stored \(kinds) for \(out["origin"]?.stringValue ?? origin). Only your approvers can unlock it."
+            refresh(keeping: true)
+        }
+    }
+
+    /// `label` nil: the site has no default again.
+    func setDefault(origin: String, label: String?) {
+        run("Default not changed") { [self] in
+            try await write(
+                "vault.set_default", ["origin": .string(origin), "label": label.map(JSON.string) ?? .null],
+                reason: label.map { "use \($0) by default on \(origin)" } ?? "use no login by default on \(origin)")
+            message = label.map { "\(origin) now uses \($0) by default." } ?? "\(origin) has no default login now."
+            refresh(keeping: true)
         }
     }
 
@@ -308,7 +348,7 @@ final class ControlModel: ObservableObject {
         run("Not removed") { [self] in
             let out = try await write("vault.remove", args, reason: "delete \(what) \(origin) [\(label)] from agent-auth")
             message = "Removed \(out["removed"]?.intValue ?? 0) item(s)."
-            refresh()
+            refresh(keeping: true)
         }
     }
 
@@ -328,14 +368,15 @@ final class ControlModel: ObservableObject {
                     reason: "change agent-auth's default rules")
             }
             message = "Saved the rules for \(target)."
-            refresh()
+            refresh(keeping: true)
         }
     }
 
     func resetSite(_ origin: String) {
         run("Not reset") { [self] in
             try await write("policy.remove_site", ["origin": .string(origin)], reason: "return \(origin) to agent-auth's default rules")
-            refresh()
+            message = "\(origin) follows the defaults again."
+            refresh(keeping: true)
         }
     }
 
@@ -346,7 +387,8 @@ final class ControlModel: ObservableObject {
             } else {
                 try await write("policy.block_remove", ["origin": .string(origin)], reason: "let the agent ask for \(origin) again")
             }
-            refresh()
+            message = blocked ? "Blocked \(origin)." : "The agent may ask for \(origin) again."
+            refresh(keeping: true)
         }
     }
 
@@ -355,29 +397,31 @@ final class ControlModel: ObservableObject {
     func rename(_ deviceID: String, to name: String) {
         run("Not renamed") { [self] in
             try await write("devices.rename", ["device_id": .string(deviceID), "name": .string(name)], reason: "rename an approver to \(name)")
-            refresh()
+            message = "Renamed to \(name)."
+            refresh(keeping: true)
         }
     }
 
     func unpair(_ deviceID: String, name: String) {
         run("Not removed") { [self] in
             try await write("devices.unpair", ["device_id": .string(deviceID)], reason: "remove \(name) as an approver")
-            refresh()
+            message = "Removed \(name). If that device was lost, change the passwords it could unlock."
+            refresh(keeping: true)
         }
     }
 
     func grantKeys(_ deviceID: String, name: String) {
         run("Not started") { [self] in
-            let out = try await write(
+            try await write(
                 "devices.grant_keys", ["device_id": .string(deviceID)], reason: "give \(name) the vault keys, after a phone approves")
-            message = out["detail"]?.stringValue ?? "Started."
+            message = "Now open the request on a phone that already approves, and scan the code \(name) shows."
         }
     }
 
-    func startPairing() {
-        run("Pairing did not start") { [self] in
-            let out = try await write("devices.pair_start", reason: "start pairing a new approver with agent-auth")
-            pairingLink = out["link"]?.stringValue
+    /// Whether a phone that counts is there to hand the keys on. A Mac can receive them but not give them.
+    func canGiveKeys(to deviceID: String) -> Bool {
+        devices.contains {
+            $0["kind"]?.stringValue == "phone" && $0["pending"]?.boolValue != true && $0["device_id"]?.stringValue != deviceID
         }
     }
 
@@ -386,7 +430,8 @@ final class ControlModel: ObservableObject {
     func endSession(_ name: String) {
         run("Not closed") { [self] in
             try await write("sessions.revoke", ["name": .string(name)], reason: "sign the agent's browser session \(name) out")
-            refresh()
+            message = "Signed \(name) out."
+            refresh(keeping: true)
         }
     }
 
@@ -397,7 +442,8 @@ final class ControlModel: ObservableObject {
             } else {
                 try await write("grants.revoke_all", reason: "end every standing approval")
             }
-            refresh()
+            message = "Ended. The next sign-in will ask."
+            refresh(keeping: true)
         }
     }
 
@@ -437,9 +483,7 @@ enum LocalInstall {
     /// The program to ask, with the same rule as pairing: only a plain absolute path from the trusted config,
     /// else a same-user install in the usual places.
     static var binary: String? {
-        if let path = trustedConfig()?["binary"]?.stringValue, path.hasPrefix("/"), !path.contains(".."),
-            path.allSatisfy({ $0.isLetter || $0.isNumber || "_./-".contains($0) })
-        {
+        if let path = trustedConfig()?["binary"]?.stringValue, path.hasPrefix("/"), !path.contains(".."), LocalBroker.isPlain(path) {
             return path
         }
         let candidates = [NSHomeDirectory() + "/.local/bin/agent-auth", "/opt/homebrew/bin/agent-auth", "/usr/local/bin/agent-auth"]

@@ -81,6 +81,8 @@ def dumps(raw: dict) -> str:
     lines = ["# Written by agent-auth. Edit by hand or from the approver apps.", ""]
     if raw.get("default"):
         _table(lines, "[default]", raw["default"])
+    if raw.get("prompts"):
+        _table(lines, "[prompts]", raw["prompts"])
     for origin in sorted(raw.get("site", {})):
         _table(lines, f"[site.{json.dumps(origin)}]", raw["site"][origin])
     return "\n".join(lines)
@@ -147,6 +149,12 @@ class PolicyStore:
             sites[origin] = row
         self._write(raw)
         return origin
+
+    def set_prompts(self, **seconds: int) -> None:
+        """Change what is named (policy/engine.py, PROMPT_SETTINGS); the rest of [prompts] stays."""
+        raw = self.raw()
+        raw["prompts"] = {**raw.get("prompts", {}), **seconds}
+        self._write(raw)
 
     def remove_site(self, url: str) -> bool:
         origin = origin_of(url)

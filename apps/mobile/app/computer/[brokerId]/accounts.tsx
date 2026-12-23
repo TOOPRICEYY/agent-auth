@@ -4,8 +4,8 @@ import { Alert, FlatList, RefreshControl, ScrollView, Text, View } from "react-n
 
 import { AdminRefused } from "@/admin/client";
 import { explain, useComputer, useRead, useWrite } from "@/admin/hooks";
-import type { AccountList, AccountRow, DeviceRow } from "@/admin/types";
-import { Banner, Button, Field, Heading, LinkText, Row, styles } from "@/ui/controls";
+import type { AccountList, AccountRow, DefaultRow, DeviceRow, Status } from "@/admin/types";
+import { Banner, Button, Field, Heading, LinkText, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
 /** "github.com/login" or "https://github.com/login" → "https://github.com". Null when it is not an https site. */
@@ -46,6 +46,11 @@ export default function Accounts() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const devices = useRead<{ devices: DeviceRow[] }>(client, "devices.list");
+  // Only a computer that can change a site's default login lists the operation.
+  const status = useRead<Status>(client, "status.get");
+  const canDefault = !!status.data?.ops.includes("vault.set_default");
+  const defaults = useRead<{ defaults: DefaultRow[] }>(client, "vault.defaults", undefined, canDefault);
+  const byAgent = canDefault ? (defaults.data?.defaults ?? []).filter((d) => d.by === "agent") : [];
   const write = useWrite(client);
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -98,6 +103,15 @@ export default function Accounts() {
       setLoadingMore(false);
     }
   };
+
+  /** `label` null: the site has no default again. */
+  async function setDefault(origin: string, label: string | null) {
+    const words = label === null ? `Use no login by default on ${bare(origin)}` : `Use ${label} by default on ${bare(origin)}`;
+    const out = await write.run(words, "vault.set_default", { origin, label }, {
+      done: label === null ? `${bare(origin)} has no default login now.` : `${bare(origin)} now uses ${label} by default.`,
+    });
+    if (out) await Promise.all([accounts.reload(), defaults.reload()]);
+  }
 
   function remove(a: AccountRow) {
     Alert.alert(
@@ -167,6 +181,7 @@ export default function Accounts() {
           onRefresh={() => {
             void accounts.reload();
             void devices.reload();
+            void defaults.reload();
           }}
         />
       }
@@ -174,7 +189,30 @@ export default function Accounts() {
         <View style={{ gap: 8 }}>
           <Banner text={accounts.error ?? write.error} />
           <Banner text={write.done} tone="ok" />
+          {byAgent.map((d) => (
+            <View key={d.origin}>
+              <Banner
+                text={`Default changed by the agent, ${ago(d.at)}: ${bare(d.origin)} now uses ${d.label}${d.before ? `, not ${d.before}` : ""}. You still approve each sign-in.`}
+              />
+              <LinkText disabled={write.busy} onPress={() => void setDefault(d.origin, d.before)}>
+                {d.before ? `Go back to ${d.before}` : "Remove this default"}
+              </LinkText>
+              <LinkText disabled={write.busy} onPress={() => void setDefault(d.origin, d.label)}>
+                Keep {d.label}
+              </LinkText>
+            </View>
+          ))}
           <Button label="Add or replace an account…" onPress={() => setAdding(true)} disabled={write.busy} />
+          <Button
+            label="Import from a password manager…"
+            onPress={() => router.push({ pathname: "/import", params: { brokerId } })}
+            disabled={write.busy}
+          />
+          <Button
+            label="Import from an authenticator app…"
+            onPress={() => router.push({ pathname: "/codes", params: { brokerId } })}
+            disabled={write.busy}
+          />
           <Field value={typed} onChangeText={setTyped} placeholder="Search sites and account names" clearButtonMode="while-editing" returnKeyType="search" />
           <Heading>
             {accounts.data ? (query ? `${total} matching “${query}”` : `${total} saved account${total === 1 ? "" : "s"}`) : "Saved accounts"}
@@ -194,6 +232,7 @@ export default function Accounts() {
             <Row
               title={`${bare(a.origin)} · ${a.label}`}
               detail={[
+                canDefault && a.default ? "used by default" : "",
                 a.methods.map((m) => METHOD_WORDS[m] ?? m).join(", "),
                 me && !a.approvers.includes(me) ? "this phone cannot unlock it" : "",
                 a.blocked ? "the agent may not ask" : "",
@@ -205,6 +244,11 @@ export default function Accounts() {
             {open === key ? (
               <View style={{ paddingLeft: 12, paddingBottom: 8, gap: 4 }}>
                 <Text style={{ color: theme.muted }}>{unlockers ? `Unlocks on ${unlockers}.` : "No approver can unlock it."}</Text>
+                {canDefault ? (
+                  <LinkText disabled={write.busy} onPress={() => void setDefault(a.origin, a.default ? null : a.label)}>
+                    {a.default ? `Stop using this by default on ${bare(a.origin)}` : `Use this by default on ${bare(a.origin)}`}
+                  </LinkText>
+                ) : null}
                 <LinkText onPress={() => router.push({ pathname: "/computer/[brokerId]/sites", params: { brokerId, origin: a.origin } })}>
                   Rules for {bare(a.origin)} ›
                 </LinkText>
@@ -222,8 +266,7 @@ export default function Accounts() {
           {rows.length < total ? <Button label={`Show more (${total - rows.length} left)`} busy={loadingMore} onPress={showMore} /> : null}
           <Text style={{ color: theme.muted }}>
             Names only. Passwords, codes and keys never leave the computer&apos;s vault, and only an approver can unlock
-            them. To change a password, add the account again under the same name. Importing from a password manager
-            is done in the Mac app or with “agent-auth vault import” on the computer.
+            them. To change a password, add the account again under the same name.
           </Text>
         </View>
       }

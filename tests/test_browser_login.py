@@ -5,6 +5,7 @@ Skipped when no Chromium is available (set AGENT_AUTH_TEST_CHROMIUM).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -26,6 +27,7 @@ from agent_auth.vault.base import Account, PasswordLogin, Secret
 from agent_auth.vault.memory import MemoryVault
 from conftest import chromium_path
 from fakesite import PASSWORD, SEED, USERNAME, Site
+from realsites import RealSite
 from test_approvals import FakeChannel
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(chromium_path() is None, reason="no Chromium available")]
@@ -66,6 +68,58 @@ async def test_detection(site, page):
         assert await detect(page) is expected
 
 
+ZOOM = ('<form><input type=text name=account id=email autocomplete=off placeholder="Enter email, Zoom Mail or phone number">'
+        "<button>Next</button></form>")
+FRAME = '<div style="{wrap}"><iframe src="https://www.google.com/recaptcha/enterprise/{src}" style="width:{w}px;height:{h}px;border:0"></iframe></div>'
+BADGE = FRAME.format(wrap="position:fixed;right:-186px;bottom:14px;width:256px", src="anchor?k=x&size=invisible&cb=1", w=256, h=60)
+PUZZLE = {"src": "bframe?k=x", "w": 400, "h": 580}
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ("", Challenge.PASSWORD),
+    # Only watching: the badge, and the puzzle kept ready out of sight, in the ways it is hidden.
+    (BADGE + FRAME.format(wrap="visibility:hidden;position:absolute;top:-10000px", **PUZZLE), Challenge.PASSWORD),
+    (FRAME.format(wrap="opacity:0", **PUZZLE), Challenge.PASSWORD),
+    (FRAME.format(wrap="", src="bframe?k=x", w=0, h=0), Challenge.PASSWORD),
+    # Asking: a box to tick, and the puzzle itself, with the badge still there.
+    (FRAME.format(wrap="", src="anchor?k=x&size=normal", w=304, h=78), Challenge.CAPTCHA),
+    (BADGE + FRAME.format(wrap="position:absolute;top:10px", **PUZZLE), Challenge.CAPTCHA),
+])
+async def test_only_a_captcha_in_sight_needs_a_person(page, extra, expected):
+    await page.route("**/*", lambda r: r.fulfill(body="<!doctype html>" + (ZOOM + extra if "recaptcha" not in r.request.url else ""), content_type="text/html"))
+    await page.goto("https://zoom.example/signin")
+    assert await detect(page) is expected
+
+
+@pytest.mark.parametrize("kind", ["tel", "number", "hidden", "waking", "keys", "paste", "ebay"])
+async def test_a_code_goes_into_one_box_per_digit(page, devices, audit, phone, kind):
+    site = RealSite()
+    try:
+        _, _, orchestrator, _ = rig(site, devices, audit, lambda r: phone.decide(r))
+        await page.goto(f"{site.origin}/digits/{kind}")
+        assert await detect(page) is Challenge.TOTP
+        account = Account(origin=site.origin, label="work", has_password=True, has_totp=True)
+        outcome = await orchestrator.login(session="demo", page=page, account=account, agent=AGENT)
+        assert outcome.status == "signed_in", outcome
+        assert len(site.attempts()) == 1, site.posts
+    finally:
+        site.close()
+
+
+async def test_trusting_the_device_is_not_agreed_to_for_the_owner(page, devices, audit, phone):
+    site = RealSite()
+    try:
+        _, _, orchestrator, _ = rig(site, devices, audit, lambda r: phone.decide(r))
+        await page.goto(f"{site.origin}/trusting")
+        account = Account(origin=site.origin, label="work", has_password=True, has_totp=True)
+        outcome = await orchestrator.login(session="demo", page=page, account=account, agent=AGENT)
+        assert outcome.status == "signed_in", outcome
+        (_, form), = site.posts
+        assert "trust" not in form and form["terms"] == "yes"
+    finally:
+        site.close()
+
+
 async def test_password_then_totp_with_one_approval(site, page, devices, audit, phone):
     vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
     await page.goto(site.origin + "/login")
@@ -103,6 +157,22 @@ async def test_already_signed_in_asks_for_nothing(site, page, devices, audit, ph
     await page.goto(site.origin + "/home")
     outcome = await orchestrator.login(session="demo", page=page, account=vault.accounts()[0], agent=AGENT)
     assert outcome.status == "signed_in" and channel.delivered == []
+
+
+async def test_eight_sessions_signing_in_at_once(site, page, devices, audit, phone):
+    """Several agents on one computer, each at its own page of the same busy browser."""
+    vault, channel, orchestrator, _ = rig(site, devices, audit, lambda signed: phone.decide(signed))
+    account = vault.accounts()[0]
+
+    async def one(n: int):
+        context = await page.context.browser.new_context()
+        own = await context.new_page()
+        await own.goto(site.origin + "/login")
+        return await orchestrator.login(session=f"s{n}", page=own, account=account, agent=AGENT, reason="test")
+
+    outcomes = await asyncio.gather(*(one(n) for n in range(8)))
+    assert [o.status for o in outcomes] == ["signed_in"] * 8, outcomes
+    assert len(channel.delivered) == 8
 
 
 # -- passkeys -----------------------------------------------------------------

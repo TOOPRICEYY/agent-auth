@@ -38,17 +38,17 @@ import json
 import secrets
 import time
 from collections.abc import Callable
+from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer, wait_counted
+from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable, check_browser
 from agent_auth.approvals.models import (
-    SESSION_TTL_S,
     FillBrowser,
     Grant,
     GrantScope,
@@ -61,6 +61,7 @@ from agent_auth.approvals.models import (
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
 # What the broker may use to sign in on the way to a hand-over. A code relayed
 # from the phone is left out: it would be a second question on the same screen.
@@ -69,6 +70,7 @@ DENY_COOLDOWN_S = 60
 LOGIN_ROOM_S = 180  # how long the grant lives: the approval, then the sign-in itself
 MAX_COOKIES = 150
 MAX_SESSION_BYTES = 256 * 1024
+MAX_STORED = 64 * 1024  # one localStorage value; a session token is far smaller, a cached catalogue is not
 
 # Cookie fields the extension is given. Anything else a browser reports stays here.
 _COOKIE_FIELDS = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
@@ -96,6 +98,7 @@ def build_request(
     asked_by: str = "agent",
     reason: str = "",
     tab_title: str = "",
+    answer_within_s: int = ANSWER_WITHIN_S,
 ) -> Pending:
     now = int(time.time()) if now is None else now
     reply, sender = signing.generate_private_key(), signing.generate_private_key()
@@ -104,7 +107,7 @@ def build_request(
         id=secrets.token_urlsafe(16),
         broker_id=broker_id,
         created_at=now,
-        expires_at=now + SESSION_TTL_S,
+        expires_at=now + answer_within_s,
         origin=origin,
         account=account,
         methods=methods,
@@ -189,7 +192,13 @@ def pick_cookies(cookies: list[dict]) -> list[dict]:
     return out
 
 
-def seal_session(pending: Pending, cookies: list[dict], landed: str = "") -> sealed.SealedBox:
+def pick_storage(items: list) -> list[list[str]]:
+    """The site's localStorage, for sites that keep the session there and not in a cookie. Oversized values stay behind."""
+    pairs = [i for i in items if isinstance(i, list) and len(i) == 2 and all(isinstance(x, str) for x in i)]
+    return [p for p in pairs if len(p[0]) + len(p[1]) <= MAX_STORED]
+
+
+def seal_session(pending: Pending, cookies: list[dict], landed: str = "", storage: list[list[str]] | None = None) -> sealed.SealedBox:
     """Seal the session to the extension, from the sender key the phone's answer vouches for. Once."""
     request = pending.signed.request
     sender, pending.sender = pending.sender, None
@@ -198,9 +207,10 @@ def seal_session(pending: Pending, cookies: list[dict], landed: str = "") -> sea
     # `landed` is where the sign-in ended up, for the tab to go to. It travels
     # inside the box because where to send a signed-in tab is not something to
     # take from whoever carried the box.
-    body = json.dumps(
-        {"v": 1, "origin": request.origin, "landed": landed, "cookies": cookies}, separators=(",", ":")
-    ).encode()
+    session = {"v": 1, "origin": request.origin, "landed": landed, "cookies": cookies}
+    if storage:
+        session["storage"] = storage
+    body = json.dumps(session, separators=(",", ":")).encode()
     if len(cookies) > MAX_COOKIES or len(body) > MAX_SESSION_BYTES:
         raise FillRejected("the session is too large to hand over")
     return sealed.seal_from(sender, request.browser.enc_public_key, body, sealed.session_info(request.id, request.origin))
@@ -222,7 +232,9 @@ class Handovers:
         on_never: Callable[[str], None] | None = None,
         locked: Callable[[], bool] | None = None,
         budget=None,
+        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
     ):
+        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
         self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
         self._budget = budget  # how often the phone may be rung at all (agent_auth.policy.budget)
         self._broker_id = broker_id
@@ -234,6 +246,7 @@ class Handovers:
         self._clock = clock
         self._on_never = on_never
         self._busy = False
+        self._asking = None  # the request on the phone now
         self._used: set[str] = set()
         self._cooldown: dict[tuple[str, str], int] = {}
 
@@ -242,12 +255,20 @@ class Handovers:
         source = self._channel_source
         return [c for c in (source() if callable(source) else source) if c.signed]
 
-    def _counts(self, answer) -> bool:
-        """Signed by an approver that counts? An answer from anything else is passed over, not obeyed."""
+    def unanswered(self, request_id: str):
+        asking = self._asking
+        return asking if asking is not None and asking.id == request_id and request_id not in self._used else None
+
+    def _counts(self, request, answer) -> bool:
+        """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
         decision = answer.decision
         device = self._devices.get(decision.device_id)
         if device is not None and signing.verify(device.public_key, decision.model_dump(mode="json"), answer.sig):
-            return True
+            why = cannot_serve(request, decision, self._devices)
+            if why is None:
+                return True
+            self._audit.append("handover.ignored", request_id=decision.request_id, device=decision.device_id, why=why)
+            return False
         self._audit.append("handover.ignored", request_id=decision.request_id, device=decision.device_id,
                            why="not an approver" if device is None else "bad signature")
         return False
@@ -260,7 +281,7 @@ class Handovers:
         methods: list[Method],
         browser: FillBrowser,
         keys: list[WrappedKey],
-        timeout_s: float = SESSION_TTL_S,
+        timeout_s: float | None = None,
         asked_by: str = "agent",
         reason: str = "",
         tab_title: str = "",
@@ -286,16 +307,23 @@ class Handovers:
         pending = build_request(
             broker_id=self._broker_id, key=self._key, origin=origin, account=account, methods=methods,
             browser=browser, keys=keys, now=now, asked_by=asked_by, reason=reason, tab_title=tab_title,
+            answer_within_s=self._answer_within_s(),
         )
-        request = pending.signed.request
+        request = self._asking = pending.signed.request
+        timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "handover.requested", request_id=request.id, origin=origin, account=account,
             methods=[m.value for m in methods], asked_by=asked_by,
         )
         try:
-            await asyncio.gather(*(c.deliver(pending.signed) for c in channels))
+            try:
+                await asyncio.gather(*(c.deliver(pending.signed) for c in channels))
+            except ChannelUnavailable as e:
+                if self._budget is not None and not e.may_have_rung:
+                    self._budget.refund()  # nothing rang
+                raise
             waits = [
-                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedSessionDecision, admit=self._counts))
+                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedSessionDecision, admit=partial(self._counts, request)))
                 for c in channels
             ]
             try:
@@ -332,6 +360,9 @@ class Handovers:
             if self._budget is not None:
                 self._budget.unanswered(origin)
             raise FillUnavailable("nobody answered on the phone in time")
+        except ChannelUnavailable as e:
+            self._audit.append("handover.unavailable", request_id=request.id, why=str(e))
+            raise FillUnavailable(str(e)) from e
         except MalformedAnswer as e:
             self._audit.append("handover.rejected", request_id=request.id, why=str(e))
             raise FillRejected(str(e)) from e
@@ -339,7 +370,7 @@ class Handovers:
             self._audit.append("handover.rejected", request_id=request.id, why=str(e))
             raise
         finally:
-            self._busy = False
+            self._busy, self._asking = False, None
             for channel in channels:
                 try:
                     await channel.cancel(request.id)

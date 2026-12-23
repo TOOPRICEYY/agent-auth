@@ -22,6 +22,30 @@ export interface Status {
   you_are_owner?: boolean;
 }
 
+/**
+ * `prompts.get`: how long an agent must wait after a request nobody answered,
+ * and how long a request itself waits for an answer. The second is absent from
+ * a computer that cannot change it.
+ */
+export interface PromptRules {
+  unanswered_wait_s: number;
+  default_s: number;
+  min_s: number;
+  max_s: number;
+  answer_within_s?: number;
+  answer_default_s?: number;
+  answer_min_s?: number;
+  answer_max_s?: number;
+}
+
+/** `links.list`: an address where the login stored for another one may be used too. */
+export interface LinkRow {
+  login: string;
+  address: string;
+  scope: "code" | "all";
+  at: number;
+}
+
 export interface DeviceRow {
   device_id: string;
   name: string;
@@ -67,6 +91,21 @@ export interface AccountRow {
   methods: string[];
   approvers: string[];
   blocked?: boolean;
+  /** The login used on this site when none is named. Absent from an older computer. */
+  default?: boolean;
+}
+
+/** vault.defaults: which login a site uses when none is named, and who last chose it. */
+export interface DefaultRow {
+  origin: string;
+  label: string;
+  by: "agent" | "app" | "computer";
+  device_id: string | null;
+  /** The approver's name, when one chose it. */
+  device: string | null;
+  at: number;
+  /** The default before this change, if there was one. */
+  before: string | null;
 }
 
 /** vault.list. `total` counts the matches before paging; an older computer sends everything and no total. */

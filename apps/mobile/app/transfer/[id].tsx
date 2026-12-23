@@ -3,7 +3,7 @@ import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { ScrollView, Text } from "react-native";
 
-import { relayFor } from "@/approvals/inbox";
+import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { useRequest } from "@/approvals/useRequest";
 import type { Verdict } from "@/protocol/types";
 import { loadIdentity } from "@/storage/identity";
@@ -17,6 +17,7 @@ import {
   FromComputer,
   GoneView,
   Loading,
+  SendingLabel,
   ScanButton,
   ScannerView,
   SentView,
@@ -72,12 +73,14 @@ export default function TransferScreen() {
           signedEndorsement: built.endorsement ? { endorsement: built.endorsement, sig: k.sign(built.endorsement) } : undefined,
         };
       });
-      await relayFor(pairing).decide(request.id, {
+      await deliverAnswer(pairing, request, request.new_device.name, verdict, {
         decision: out.decision,
         sig: out.sig,
         ...(out.signedEndorsement ? { endorsement: out.signedEndorsement } : {}),
       });
-      result = { shared: out.decision.keys.length, skipped: out.skipped };
+      const released = new Set(out.decision.keys.map((k) => k.item));
+      const whole = transferSummary({ ...request, items: request.items.filter((i) => released.has(i.item)) }).logins;
+      result = { shared: whole, skipped: out.skipped };
     });
     if (ok) setSent({ verdict, ...result });
   }
@@ -88,7 +91,7 @@ export default function TransferScreen() {
         title="Confirmed"
         body={
           `It can now approve sign-ins, and unlock ${sent.shared} saved login${sent.shared === 1 ? "" : "s"}.` +
-          (sent.skipped > 0 ? ` ${sent.skipped} could not be opened and were left out.` : "")
+          (sent.skipped > 0 ? ` ${sent.skipped} saved item${sent.skipped === 1 ? "" : "s"} could not be opened and ${sent.skipped === 1 ? "was" : "were"} left out.` : "")
         }
       />
     ) : (
@@ -97,7 +100,7 @@ export default function TransferScreen() {
   }
   if (state.kind === "loading") return <Loading />;
   if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
-  if (state.kind === "gone") return <GoneView why={state.why} />;
+  if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
 
   const { request } = state;
   const summary = transferSummary(request);
@@ -119,7 +122,7 @@ export default function TransferScreen() {
 
       <Card>
         <Text style={[rs.body, rs.left, { color: theme.text }]}>
-          It will be able to approve sign-ins, and to unlock {summary.items} saved login{summary.items === 1 ? "" : "s"} on{" "}
+          It will be able to approve sign-ins, and to unlock {summary.logins} saved login{summary.logins === 1 ? "" : "s"} on{" "}
           {summary.sites.length} site{summary.sites.length === 1 ? "" : "s"}, the same as this phone.
         </Text>
         {summary.sites.slice(0, 8).map((site) => (
@@ -149,7 +152,8 @@ export default function TransferScreen() {
       )}
 
       <ErrorText text={error} />
-      <ExpiryLabel secondsLeft={secondsLeft} />
+      <SendingLabel id={id} />
+      <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
       {card && !mismatch ? (
         <ActionButton color={theme.approve} label="Make it an approver" busy={busy} disabled={busy} onPress={() => void answer("approve")} />
       ) : null}

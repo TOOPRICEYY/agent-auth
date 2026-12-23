@@ -198,7 +198,7 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
     total = len(details)
     if limit is not None:
         details = details[offset : offset + limit]
-    rows = []
+    rows, defaults = [], broker.defaults.all()
     for row in details:
         approvers = sorted({d for item in row["items"] for d in item["approvers"]})
         methods = sorted({item["kind"] for item in row["items"]})
@@ -208,6 +208,7 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
             "methods": methods,
             "approvers": approvers,
             "blocked": broker.policy.blocked(row["origin"]),
+            "default": defaults.get(row["origin"], {}).get("label") == row["label"],
         }
         if not brief:
             for item in row["items"]:
@@ -218,6 +219,35 @@ def vault_list(broker, args: dict, ctx: Ctx) -> dict:
             out["items"] = row["items"]
         rows.append(out)
     return {"accounts": rows, "total": total, "offset": offset if limit is not None else 0}
+
+
+def _default(broker, origin: str, row: dict) -> dict:
+    device = _devices(broker).get(row.get("device_id", ""))
+    return {"origin": origin, "label": row["label"], "by": row["by"], "device_id": row.get("device_id", ""),
+            "device": device.label if device else None, "at": row.get("at", 0), "before": row.get("before")}
+
+
+@op("vault.defaults", Scope.READ, summary="Which account each site uses when none is named, and who chose it")
+def vault_defaults(broker, args: dict, ctx: Ctx) -> dict:
+    stored = {(a.origin, a.label) for a in broker.vault.accounts()}
+    return {"defaults": [_default(broker, o, r) for o, r in sorted(broker.defaults.all().items()) if (o, r["label"]) in stored]}
+
+
+@op("vault.set_default", Scope.WRITE, summary="Choose the account a site uses when none is named, or none")
+def vault_set_default(broker, args: dict, ctx: Ctx) -> dict:
+    # Any approver may, as the agent may: each sign-in is still approved, with its account shown.
+    from agent_auth.approvals.accounts import UnknownAccount
+
+    origin = _origin(args)
+    if "label" not in args:
+        raise AdminError("bad_args", "label is required; null means no default")
+    label = None if args["label"] is None else _text(args, "label", limit=128)
+    try:
+        changed = broker.defaults.set(origin, label, by="app", device_id=ctx.device_id)
+    except UnknownAccount as e:
+        raise AdminError("not_found", str(e)) from e
+    row = broker.defaults.all().get(origin)
+    return {"origin": origin, "changed": changed, "default": _default(broker, origin, row) if row else None}
 
 
 @op("vault.put", Scope.WRITE, summary="Store or replace a login and/or an authenticator seed")
@@ -333,7 +363,15 @@ def vault_import(broker, args: dict, ctx: Ctx) -> dict:
     except NoDevice as e:
         raise AdminError("no_approver", str(e)) from e
     _sync(broker, ctx)
-    return {"imported": True, "counts": counts, "sites": sorted(chosen_origins)}
+    return {
+        "imported": True,
+        "counts": counts,
+        "sites": sorted(chosen_origins),
+        # So that the answer accounts for the whole file, not only for what went well.
+        "not_chosen": len({e.origin for e in parsed.entries} - chosen_origins),
+        "left_out": import_store.left_out(parsed),
+        "stored_logins": len(broker.vault.accounts()),
+    }
 
 
 # -- policy --------------------------------------------------------------------
@@ -500,6 +538,75 @@ def policy_block_remove(broker, args: dict, ctx: Ctx) -> dict:
     origin = _origin(args)
     _change(broker, ctx, lambda s: s.set_site(origin, unset=["blocked"]), "policy.unblocked", origin=origin)
     return {"origin": origin, "blocked": broker.policy.blocked(origin)}
+
+
+# -- addresses linked on the phone -------------------------------------------------
+
+
+def _links(broker):
+    if broker.links is None:
+        raise AdminError("unavailable", "this broker keeps no links")
+    return broker.links
+
+
+@op("links.list", Scope.READ, summary="Addresses where a login stored for another address of the site may be used too")
+def links_list(broker, args: dict, ctx: Ctx) -> dict:
+    return {"links": _links(broker).all()}
+
+
+@op("links.remove", Scope.WRITE, summary="Take a link back; the phone asks again the next time")
+def links_remove(broker, args: dict, ctx: Ctx) -> dict:
+    # Any approver may: it only takes something away. A link is made by approving a request that asks for it.
+    login, address = _origin(args, "login"), _origin(args, "address")
+    return {"login": login, "address": address, "removed": _links(broker).remove(login, address, by=ctx.device.device_id)}
+
+
+# -- how often the phone may ring -------------------------------------------------
+
+
+def _prompts(broker) -> dict:
+    from agent_auth.policy import budget, engine
+
+    return {
+        "unanswered_wait_s": broker.policy.unanswered_wait_s,
+        "default_s": budget.UNANSWERED_QUIET_S,
+        "min_s": 0,
+        "max_s": engine.MAX_UNANSWERED_WAIT_S,
+        "answer_within_s": broker.policy.answer_within_s,
+        "answer_default_s": budget.ANSWER_WITHIN_S,
+        "answer_min_s": budget.MIN_ANSWER_WITHIN_S,
+        "answer_max_s": budget.MAX_ANSWER_WITHIN_S,
+    }
+
+
+@op("prompts.get", Scope.READ, summary="How long a request waits for an answer, and a site after one nobody answered")
+def prompts_get(broker, args: dict, ctx: Ctx) -> dict:
+    return _prompts(broker)
+
+
+@op("prompts.set", Scope.WRITE, summary="Change how long a request waits for an answer, or a site after one nobody answered")
+def prompts_set(broker, args: dict, ctx: Ctx) -> dict:
+    from agent_auth.admin_api.core import require_owner
+    from agent_auth.policy.engine import PROMPT_SETTINGS
+
+    new = {k: args[k] for k in PROMPT_SETTINGS if args.get(k) is not None}
+    if not new:
+        raise AdminError("bad_args", f"give one or more of: {', '.join(PROMPT_SETTINGS)}")
+    for key, value in new.items():
+        _, least, most = PROMPT_SETTINGS[key]
+        if type(value) is not int or not least <= value <= most:
+            raise AdminError("bad_args", f"{key} must be a whole number of seconds from {least} to {most}")
+    before = {k: getattr(broker.policy, k) for k in new}
+    # Any approver may tighten: a longer wait after silence, or less time to answer. Loosening is the owner's.
+    sooner = new.get("unanswered_wait_s", 0) < before.get("unanswered_wait_s", 0)
+    if sooner:
+        require_owner(broker, ctx, "shorten the wait after an unanswered request")
+    if new.get("answer_within_s", 0) > before.get("answer_within_s", 0):
+        require_owner(broker, ctx, "let requests wait longer for an answer")
+    _change(broker, ctx, lambda s: s.set_prompts(**new), "prompts.changed", **new, before=before)
+    if sooner and broker.budget is not None:
+        broker.budget.cut_waits()
+    return _prompts(broker)
 
 
 # -- pairing and key transfer ---------------------------------------------------

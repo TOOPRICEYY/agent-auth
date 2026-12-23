@@ -219,8 +219,7 @@ async def test_a_denied_or_unanswered_hand_off_shows_nothing(relay, devices, pho
     assert await asyncio.wait_for(run, 5) == "denied"
     assert screen._on_frame is None  # never started
 
-    monkeypatch.setattr(handoff, "REQUEST_TTL_S", 1)
-    signed, broker_private = request()
+    signed, broker_private = request(answer_within_s=1)
     assert await handoff.run(
         signed=signed, stream_private=broker_private, channel=channel, devices=devices, screen=FakeScreen(), audit=audit
     ) == "timeout"
@@ -320,6 +319,9 @@ async def test_a_second_hand_off_cannot_start_while_the_first_is_still_opening_i
     class Page:
         url = "https://example.com/login"
 
+        def on(self, *a):
+            pass
+
         async def goto(self, *a, **kw):
             await page_may_open.wait()
 
@@ -366,3 +368,29 @@ async def test_a_second_hand_off_cannot_start_while_the_first_is_still_opening_i
     monkeypatch.setattr(daemon, "_ctx_for", broken_ctx)
     assert (await daemon._start_handoff("three", daemon.SignInIn(url="https://nowhere.example/")))["ok"] is False
     assert not daemon._handoff_starting
+
+
+@pytest.mark.parametrize("outcome, wait", [("timeout", 30), ("denied", 600), ("rejected", 600)])
+async def test_how_long_a_site_waits_after_a_hand_off(devices, audit, monkeypatch, tmp_path, outcome, wait):
+    from types import SimpleNamespace
+
+    from agent_auth import daemon
+    from agent_auth.policy.budget import PromptBudget
+    from agent_auth.policy.engine import PolicyEngine
+
+    async def run(**kw):
+        return outcome
+
+    budget = PromptBudget(tmp_path / "prompts.json")
+    broker = SimpleNamespace(
+        broker_id="brk_test", key=BROKER_KEY, devices=devices, policy=PolicyEngine(), audit=audit, budget=budget
+    )
+    monkeypatch.setattr(daemon, "_broker", lambda: broker)
+    monkeypatch.setattr(handoff, "run", run)
+    monkeypatch.setattr(daemon, "handoffs", {})
+    monkeypatch.setattr(daemon, "_handoff_quiet", {})
+    body = daemon.SignInIn(url="https://example.com/login")
+    assert daemon._run_handoff("one", body, "https://example.com", None, object())["ok"]
+    await daemon.handoffs["one"]
+    waits = {**budget._read()[1], **daemon._handoff_quiet}
+    assert waits["https://example.com"] - time.time() == pytest.approx(wait, abs=2)

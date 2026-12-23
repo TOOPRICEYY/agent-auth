@@ -27,6 +27,8 @@ public struct ApprovalRequest: Equatable, Sendable {
     public let id: String
     public let brokerID: String
     public let expiresAt: Int64
+    /// When the computer says it asked. For showing its age, nothing else.
+    public let createdAt: Int64
     public let origin: String
     public let account: String
     public let methods: [String]
@@ -55,6 +57,7 @@ public struct ApprovalRequest: Equatable, Sendable {
         self.id = id
         self.brokerID = brokerID
         self.expiresAt = expiresAt
+        self.createdAt = raw["created_at"]?.intValue ?? Int64(Date().timeIntervalSince1970)
         self.origin = origin
         self.account = account
         self.methods = try methods.map { method in
@@ -75,6 +78,23 @@ public struct ApprovalRequest: Equatable, Sendable {
             return WrappedKey(item: item, deviceID: deviceID, box: SealedBox(epk: epk, ct: ct))
         }
         self.webauthn = try raw["webauthn"].map { try CeremonyRequest(raw: $0) }
+    }
+
+    /// Whether this approver can hand over what the login needs.
+    public enum KeyStanding: Equatable, Sendable {
+        /// No stored secret is involved.
+        case notNeeded
+        case held
+        /// The login needs stored secrets and none of them is sealed to this
+        /// approver: the site does not accept it, or it was paired later and
+        /// has not been given the vault keys. The computer would refuse its yes.
+        case missing
+    }
+
+    public func keyStanding(deviceID: String) -> KeyStanding {
+        let needed = Set(keys.map(\.item))
+        if needed.isEmpty { return .notNeeded }
+        return needed.isSubset(of: Set(keys.filter { $0.deviceID == deviceID }.map(\.item))) ? .held : .missing
     }
 
     public func hash() throws -> String {

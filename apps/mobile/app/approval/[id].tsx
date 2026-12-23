@@ -3,12 +3,15 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { ScrollView, Text } from "react-native";
 
-import { buildDecision, grantChoices, type Choice } from "@/approvals/decide";
-import { relayFor } from "@/approvals/inbox";
+import { buildDecision, grantChoices, lacksKeys, type Choice } from "@/approvals/decide";
+import { deliverAnswer } from "@/approvals/deliverAnswer";
+import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
+import { hasPhoneCode } from "@/approvals/phoneCode";
 import { useRequest } from "@/approvals/useRequest";
 import { RelayRefused } from "@/relay/client";
 import { type CeremonyPlan, type CeremonyProblem, PROBLEM_TEXT, planCeremony } from "@/passkeys/ceremony";
-import { listPasskeys, perform } from "@/passkeys/enclave";
+import { asksOnce, create, listPasskeys, signInAndUnlock } from "@/passkeys/enclave";
+import type { UnlockedKey } from "@/crypto/deviceKey";
 import type { ApprovalRequest, Method, WebAuthnResult } from "@/protocol/types";
 import { loadIdentity } from "@/storage/identity";
 import { computerLabel } from "@/storage/pairingStore";
@@ -20,7 +23,9 @@ import {
   FromComputer,
   GoneView,
   Loading,
-  OtpInput,
+  NoKeysCard,
+  SendingLabel,
+  CodeCard,
   SentView,
   UnreachableView,
   isCode,
@@ -49,13 +54,21 @@ async function planFor(request: ApprovalRequest, deviceId: string): Promise<Cere
   return planCeremony(request, deviceId, await listPasskeys());
 }
 
-export default function ApprovalScreen() {
-  const theme = useTheme();
+export default function Screen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  // A request that replaces this one in place must start with an empty screen.
+  return <ApprovalScreen key={id} id={id} />;
+}
+
+function ApprovalScreen({ id }: { id: string }) {
+  const theme = useTheme();
   // A push carries only an id, so it lands here whatever kind of request it is, and this moves on to the right screen.
-  const { state, secondsLeft, busy, error, send, retry } = useRequest("approval", id, true);
+  const { state, secondsLeft, busy: sending, error, send, retry, settle } = useRequest("approval", id, true);
+  const other = useOtherAccount(settle);
+  const busy = sending || other.busy;
   const [ceremony, setCeremony] = useState<Ceremony | undefined>(undefined);
   const [otp, setOtp] = useState("");
+  const [typing, setTyping] = useState(false);
   const [sent, setSent] = useState<"approve" | "deny" | null>(null);
 
   const ready = state.kind === "ready" ? state : null;
@@ -77,39 +90,42 @@ export default function ApprovalScreen() {
         const key = (await loadIdentity())?.key;
         if (!key) throw new Error("This phone is no longer paired.");
         let webauthn: WebAuthnResult | undefined;
+        let signIn: Extract<CeremonyPlan, { op: "get" }> | undefined;
         if (choice.verdict === "approve" && request.webauthn) {
           // Planned again from what is stored now, not from what the screen
-          // computed earlier. The Enclave asks for Face ID itself.
+          // computed earlier.
           const plan = await planFor(request, pairing.deviceId);
           if (plan === null || typeof plan === "string") throw new Error(problemText(plan));
-          ({ result: webauthn, undo } = await perform(request, plan, pairing.brokerId));
+          if (plan.op === "get") signIn = plan;
+          else ({ result: webauthn, undo } = await create(request, plan, pairing.brokerId));
         }
         // The system's Face ID sheet names the same thing the screen does, so the two can be compared.
         const where = `${request.origin} on ${computerLabel(pairing)}`;
         const prompt = choice.verdict === "approve" ? `Approve sign-in to ${where}` : `Deny sign-in to ${where}`;
         // One biometric check covers both steps: releasing the vault keys this
         // login needs and signing the answer.
-        const signed = await key.unlock(prompt, (k) => {
+        const sign = (k: UnlockedKey, passkey: WebAuthnResult | undefined) => {
           const decision = buildDecision(
             request,
             pairing.deviceId,
             choice,
             Math.floor(Date.now() / 1000),
             { open: k.open, random: Crypto.getRandomBytes },
-            webauthn,
+            passkey,
           );
           return { decision, sig: k.sign(decision) };
-        });
-        const sending = undo;
+        };
+        const signed = signIn ? await signInAndUnlock(key, signIn, prompt, sign) : await key.unlock(prompt, (k) => sign(k, webauthn));
+        const undoKey = undo;
         // From here a new key may already be on its way to the site. Delete it
         // only if the relay plainly refused the answer: a dropped connection
         // can come after the relay passed it on, and the site would then hold
         // a passkey whose private key no longer exists.
         undo = async () => {};
         try {
-          await relayFor(pairing).decide(request.id, signed);
+          await deliverAnswer(pairing, request, request.origin, choice.verdict, signed);
         } catch (e) {
-          if (e instanceof RelayRefused && e.status >= 400 && e.status < 500) await sending().catch(() => {});
+          if (e instanceof RelayRefused && e.status >= 400 && e.status < 500) await undoKey().catch(() => {});
           throw e;
         }
       } catch (e) {
@@ -120,6 +136,7 @@ export default function ApprovalScreen() {
     if (ok) setSent(choice.verdict);
   }
 
+  if (other.switched) return <AfterSwitch {...other.switched} />;
   if (sent) {
     return sent === "approve" ? (
       <SentView title="Approved" autoClose />
@@ -129,14 +146,17 @@ export default function ApprovalScreen() {
   }
   if (state.kind === "loading") return <Loading />;
   if (state.kind === "unreachable") return <UnreachableView computers={state.computers} onRetry={retry} />;
-  if (state.kind === "gone") return <GoneView why={state.why} />;
+  if (state.kind === "gone") return <GoneView id={id} why={state.why} />;
 
   const { request } = state;
-  const needsCode = request.wants_otp && !isCode(otp);
+  const ownCode = hasPhoneCode(request, state.pairing.deviceId);
+  const needsCode = request.wants_otp && !(ownCode && !typing) && !isCode(otp);
   // A passkey request this phone cannot carry out can only be denied. Until
   // the plan is known, approving waits for it.
   const planning = !!request.webauthn && ceremony === undefined;
   const blocked = typeof ceremony === "string";
+  // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
+  const keyless = lacksKeys(request, state.pairing.deviceId);
 
   return (
     <ScrollView contentContainerStyle={rs.scroll} keyboardShouldPersistTaps="handled">
@@ -154,7 +174,7 @@ export default function ApprovalScreen() {
         <Text style={[rs.label, { color: theme.muted }]}>If you approve, it will</Text>
         {request.methods.map((m) => (
           <Text key={m} style={[rs.body, rs.left, { color: theme.text }]}>
-            • {METHOD_TEXT[m] ?? m}
+            • {m === "otp" && ownCode && !typing ? "enter one authenticator code from this phone" : (METHOD_TEXT[m] ?? m)}
           </Text>
         ))}
         <Text style={[rs.small, { color: theme.muted }]}>
@@ -183,23 +203,26 @@ export default function ApprovalScreen() {
           ) : ceremony ? (
             <Text style={[rs.body, rs.left, { color: theme.text }]}>
               Sign in to <Text style={rs.bold}>{ceremony.rpId}</Text> with the agent&apos;s passkey from this
-              iPhone&apos;s Secure Enclave. The signature works for this one sign-in only. Face ID asks twice: once
-              for the passkey, once for your approval.
+              iPhone&apos;s Secure Enclave. The signature works for this one sign-in only.
+              {asksOnce() ? "" : " Face ID asks twice: once for the passkey, once for your approval."}
             </Text>
           ) : null}
         </Card>
       ) : null}
 
-      {request.wants_otp ? <OtpInput value={otp} onChange={setOtp} /> : null}
+      {keyless ? <NoKeysCard /> : null}
+
+      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} /> : null}
 
       <ErrorText text={error} />
-      <ExpiryLabel secondsLeft={secondsLeft} />
+      <SendingLabel id={id} />
+      <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
 
       <ActionButton
         color={theme.approve}
         label="Approve once"
-        busy={busy}
-        disabled={busy || needsCode || blocked || planning}
+        busy={sending}
+        disabled={busy || needsCode || blocked || planning || keyless}
         onPress={() => void answer({ verdict: "approve", scope: "once", otp })}
       />
       {/* A code is single-use, so a timed grant makes no sense alongside one. */}
@@ -211,10 +234,11 @@ export default function ApprovalScreen() {
               color={theme.accent}
               outline
               label={`Approve for ${c.label}`}
-              disabled={busy}
+              disabled={busy || keyless}
               onPress={() => void answer({ verdict: "approve", scope: "timed", ttlS: c.ttlS })}
             />
           ))}
+      <OtherAccount other={other} pairing={state.pairing} asked={request} disabled={busy} />
       <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer({ verdict: "deny" })} />
     </ScrollView>
   );

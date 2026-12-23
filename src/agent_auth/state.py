@@ -27,6 +27,8 @@ from agent_auth.approvals.devices import DeviceRegistry
 from agent_auth.approvals.agent_fill import AgentFills
 from agent_auth.approvals.fill import BrowserFills
 from agent_auth.approvals.handover import Handovers
+from agent_auth.approvals.accounts import DefaultAccounts
+from agent_auth.approvals.links import Links
 from agent_auth.approvals.service import ApprovalService
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.orchestrator import Orchestrator
@@ -53,6 +55,8 @@ class Broker:
     home: Path | None = None
     lockout: Lockout | None = None
     budget: PromptBudget | None = None
+    links: Links | None = None
+    defaults: DefaultAccounts | None = None
 
 
 def _private(path: Path, data: bytes) -> None:
@@ -62,7 +66,17 @@ def _private(path: Path, data: bytes) -> None:
 
 
 def load_identity(home: Path) -> tuple[str, ec.EllipticCurvePrivateKey]:
+    from agent_auth.files import locked
+
     id_path, key_path = home / "broker.json", home / "broker_key.pem"
+    # Under a lock: the daemon and `agent-auth pair` can both be first. Each
+    # would make an identity, and a phone paired with one of them would refuse
+    # everything the other signs.
+    with locked(id_path):
+        return _identity(id_path, key_path)
+
+
+def _identity(id_path: Path, key_path: Path) -> tuple[str, ec.EllipticCurvePrivateKey]:
     if id_path.exists() and key_path.exists():
         return json.loads(id_path.read_text())["broker_id"], signing.private_key_from_pem(key_path.read_bytes())
     broker_id = "brk_" + secrets.token_urlsafe(9)
@@ -78,12 +92,15 @@ def load_transport_key(home: Path) -> ec.EllipticCurvePrivateKey:
     Separate from the signing key in broker_key.pem, for the same reason the
     phone has two keys: one key, one job.
     """
+    from agent_auth.files import locked
+
     path = home / "broker_transport_key.pem"
-    if path.exists():
-        return signing.private_key_from_pem(path.read_bytes())
-    key = signing.generate_private_key()
-    _private(path, signing.private_key_to_pem(key))
-    return key
+    with locked(path):
+        if path.exists():
+            return signing.private_key_from_pem(path.read_bytes())
+        key = signing.generate_private_key()
+        _private(path, signing.private_key_to_pem(key))
+        return key
 
 
 def load_relay_config(home: Path) -> dict | None:
@@ -134,7 +151,8 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
     channels = _CurrentRelay(home)
 
     lockout = Lockout(home / "lockout.json")
-    budget = PromptBudget(home / "prompts.json")
+    budget = PromptBudget(home / "prompts.json", quiet_s=lambda: policy.unanswered_wait_s)
+    answer_within_s = lambda: policy.answer_within_s  # noqa: E731 (asked each time: the owner can change it)
     approvals = ApprovalService(
         broker_id=broker_id,
         key=key,
@@ -144,9 +162,11 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         may_approve=policy.may_approve,
         locked=lockout.locked,
         budget=budget,
+        answer_within_s=answer_within_s,
     )
-    orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit)
-    agent_fills = AgentFills(home / "agent-fill-blocked.json", audit)
+    links = Links(home / "links.json", audit)
+    orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit, links=links)
+    agent_fills = AgentFills(home / "agent-fill-blocked.json", audit, answer_within_s=answer_within_s)
     fills = BrowserFills(
         broker_id=broker_id,
         key=key,
@@ -157,6 +177,7 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         on_never=agent_fills.block,
         locked=lockout.locked,
         budget=budget,
+        answer_within_s=answer_within_s,
     )
     handovers = Handovers(
         broker_id=broker_id,
@@ -168,8 +189,10 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         on_never=agent_fills.block,
         locked=lockout.locked,
         budget=budget,
+        answer_within_s=answer_within_s,
     )
-    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout, budget)
+    return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout, budget, links,
+                  DefaultAccounts(home / "default-accounts.json", vault.accounts, audit))
 
 
 __all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_transport_key", "load_relay_config", "save_relay_config"]

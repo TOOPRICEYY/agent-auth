@@ -53,6 +53,14 @@ export function explain(e: unknown): string {
 const answers = new Map<string, unknown>();
 const cacheKey = (client: AdminClient, op: string, args: string) => `${client.pairing.brokerId}\n${op}\n${args}`;
 
+/** Every answer still remembered for one read on one computer, with the arguments it was asked with. */
+export function remembered<T>(brokerId: string, op: string): { args: Record<string, unknown>; answer: T }[] {
+  const start = `${brokerId}\n${op}\n`;
+  return [...answers]
+    .filter(([key]) => key.startsWith(start))
+    .map(([key, answer]) => ({ args: JSON.parse(key.slice(start.length)) as Record<string, unknown>, answer: answer as T }));
+}
+
 /** Drop what is remembered about one computer (after unpairing it). */
 export function forgetAnswers(brokerId: string): void {
   for (const key of answers.keys()) if (key.startsWith(`${brokerId}\n`)) answers.delete(key);
@@ -64,6 +72,8 @@ export function useRead<T>(client: AdminClient | undefined, op: string, args?: R
   const slot = client ? cacheKey(client, op, key) : "";
   const [data, setDataState] = useState<T | undefined>(() => (slot ? (answers.get(slot) as T | undefined) : undefined));
   const [error, setError] = useState<string | null>(null);
+  // The computer's own word for a refusal, for a screen that has more to offer than the text.
+  const [code, setCode] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const latest = useRef(0);
 
@@ -99,8 +109,11 @@ export function useRead<T>(client: AdminClient | undefined, op: string, args?: R
         answers.set(cacheKey(client, op, key), next);
         setDataState(next);
         setError(null);
+        setCode(null);
       } catch (e) {
-        if (mine === latest.current) setError(explain(e));
+        if (mine !== latest.current) return;
+        setError(explain(e));
+        setCode(e instanceof AdminRefused ? e.code : null);
       } finally {
         if (mine === latest.current) setLoading(false);
       }
@@ -112,7 +125,7 @@ export function useRead<T>(client: AdminClient | undefined, op: string, args?: R
       void reload(false);
     }, [reload]),
   );
-  return { data, error, loading, reload, setData };
+  return { data, error, code, loading, reload, setData };
 }
 
 /**

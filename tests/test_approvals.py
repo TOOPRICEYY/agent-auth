@@ -151,7 +151,7 @@ def test_late_decision_is_rejected(devices, audit, phone):
     svc = service(devices, audit, clock=clock)
     signed = build(svc)
     decision = phone.decide(signed)
-    clock.now += 121
+    clock.now = signed.request.expires_at
     with pytest.raises(ApprovalRejected, match="expired"):
         svc.accept(signed, decision)
 

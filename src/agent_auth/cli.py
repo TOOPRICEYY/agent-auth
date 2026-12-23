@@ -33,6 +33,55 @@ def _hand_over_export(given: list[str], path: str) -> list[str]:
     return given
 
 
+STANDBY_CHECK_S = 2.0
+
+
+def _serve(app, port: int, *, wait: bool = False) -> int:
+    """Run the daemon, once per computer.
+
+    The port is taken before anything else starts. Two agents starting up
+    together each start a daemon; without this the second one would launch a
+    browser driver and answer the phone's calls for a moment before finding
+    the port in use.
+
+    `wait` is for the boot service. An agent's tools may have started a daemon
+    before it, and launchd starts its own again each time it exits, for ever.
+    So that one stands by, and takes over when the other goes.
+    """
+    import errno
+    import socket
+    import time
+
+    import uvicorn
+
+    from agent_auth.ensure import ALREADY_RUNNING
+
+    said = False
+    while True:
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+            sock.listen(128)  # now, not when the app is ready: on Linux only a listening socket keeps a second one off
+            break
+        except OSError as e:
+            sock.close()
+            if e.errno != errno.EADDRINUSE:
+                raise
+        if not said:
+            print(f"Port {port} is in use: another agent-auth daemon is running or starting.", file=sys.stderr, flush=True)
+            said = True
+        if not wait:
+            return ALREADY_RUNNING
+        time.sleep(STANDBY_CHECK_S)
+    # A stop must not wait for long polls and for logins waiting on a phone,
+    # which can be minutes; launchd kills what takes over twenty seconds, and
+    # a killed daemon cannot close its browsers.
+    config = uvicorn.Config(app, log_level="info", timeout_graceful_shutdown=3)
+    uvicorn.Server(config).run(sockets=[sock])
+    return 0
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["native-host"]:
@@ -47,7 +96,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("mcp", help="stdio MCP server (default; starts the daemon if needed)")
-    sub.add_parser("serve", help="run the daemon in the foreground")
+    serve = sub.add_parser("serve", help="run the daemon in the foreground")
+    serve.add_argument("--wait", action="store_true", help="if another daemon is running, stand by and take over when it stops")
     sub.add_parser("status", help="start the daemon if needed, then show its health")
     pair = sub.add_parser("pair", help="pair a phone for approvals (shows a QR code)")
     pair.add_argument("--relay", default=None, help="URL of a relay elsewhere (default: the relay installed on this computer)")
@@ -81,6 +131,10 @@ def main(argv: list[str] | None = None) -> None:
     vadd.add_argument("--totp", action="store_true", help="also store an authenticator seed")
     vadd.add_argument("--totp-only", action="store_true", help="store only an authenticator seed")
     vsub.add_parser("list", help="show stored accounts (labels only)")
+    vdef = vsub.add_parser("default", help="which account a site uses when none is named; without --label, show it")
+    vdef.add_argument("url")
+    vdef.add_argument("--label", default=None, help="make this account the default")
+    vdef.add_argument("--none", action="store_true", help="have no default: the agent has to name one")
     vrm = vsub.add_parser("remove", help="delete stored secrets for an account")
     vrm.add_argument("url")
     vrm.add_argument("--label", default="default")
@@ -144,6 +198,20 @@ def main(argv: list[str] | None = None) -> None:
     csub.add_parser("path", help="print the folder to choose under chrome://extensions, Load unpacked")
     cagent = csub.add_parser("agent", help="sites where you told the agent, from your phone, never to ask for a fill")
     cagent.add_argument("--allow", metavar="SITE", help="let the agent ask on this site again, e.g. https://example.com")
+    cguard = csub.add_parser("guard", help="MCP server: a Chrome for the agent alone, which it cannot see into while a login is filled")
+    cguard.add_argument("--profile", type=Path, default=None, help="folder this Chrome keeps its data in (default ~/.agent-auth-chrome)")
+    cguard.add_argument("--chrome", default=None, metavar="PATH", help="the browser to start (default: Google Chrome)")
+    cguard.add_argument("--allow", action="append", metavar="SITE", help="only let it open these sites, e.g. https://example.com (repeatable)")
+    cguard.add_argument("--headless", action="store_true", help="without a window")
+    cguard.add_argument("--chrome-arg", action="append", metavar="ARG", help="one more argument for Chrome (repeatable, as --chrome-arg=--name)")
+    cguard.add_argument("--server", default=None, metavar="PATH", help="an installed chrome-devtools-mcp.js, instead of fetching it with npx")
+    csub.add_parser("list", help="the linked Chromes heard from in the last week, by name")
+    cforget = csub.add_parser("forget", help="remove a Chrome you no longer use, so that the agent is not asked which one it means")
+    cforget.add_argument("name", help="its name, or the start of it, as `agent-auth chrome list` shows it")
+    csub.add_parser("links", help="addresses you linked on your phone, where a login of another address may be used too")
+    cunlink = csub.add_parser("unlink", help="take such a link back; your phone asks again the next time")
+    cunlink.add_argument("login", help="the address the login is stored for, e.g. https://signin.example.com")
+    cunlink.add_argument("address", help="the other address, as `agent-auth chrome links` shows it")
     relay = sub.add_parser("relay", help="the relay on this computer: install it as a service, or check it")
     relay_sub = relay.add_subparsers(dest="relay_cmd", required=True)
     relay_install = relay_sub.add_parser("install", help="run the relay at login, with HTTPS through Tailscale")
@@ -167,17 +235,62 @@ def main(argv: list[str] | None = None) -> None:
     if cmd == "chrome":
         from agent_auth import HOME, native_host
 
+        if args.chrome_cmd == "guard":
+            from agent_auth import chrome_guard
+
+            try:
+                chrome_guard.run(
+                    (args.profile or Path.home() / ".agent-auth-chrome").expanduser().resolve(),
+                    chrome=args.chrome, allow=args.allow, headless=args.headless, chrome_args=args.chrome_arg,
+                    server=["node", args.server] if args.server else None,
+                )
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                sys.exit(2)
+            return
         folder = native_host.extension_dir()
         if args.chrome_cmd == "path":
             print(folder)
             return
-        if args.chrome_cmd == "agent":
+        if args.chrome_cmd in ("agent", "list", "forget", "links", "unlink"):
+            from agent_auth import separate
+
+            installed = separate.load()
+            if installed and not installed.is_service_process():
+                # These lists are the broker's, not files of yours.
+                command = installed.sudo(*(sys.argv[1:] if argv is None else argv))
+                print(f"This runs as {installed.service_user}: {' '.join(command)}", file=sys.stderr)
+                os.execvp("sudo", command)
             from agent_auth import ensure_home
             from agent_auth.approvals.agent_fill import AgentFills
             from agent_auth.audit.log import AuditLog
 
             home = ensure_home()
             desk = AgentFills(home / "agent-fill-blocked.json", AuditLog(home / "audit.jsonl"))
+            if args.chrome_cmd in ("links", "unlink"):
+                from agent_auth.approvals.links import Links
+
+                links = Links(home / "links.json", AuditLog(home / "audit.jsonl"))
+                if args.chrome_cmd == "unlink":
+                    gone = links.remove(args.login.rstrip("/"), args.address.rstrip("/"), by="this computer")
+                    print("Unlinked." if gone else "Those two are not linked. `agent-auth chrome links` shows what is.")
+                    sys.exit(0 if gone else 1)
+                rows = links.all()
+                print("A login stored for one address may be used on the other:" if rows else "No addresses are linked.")
+                for r in rows:
+                    print(f"  {r['login']} -> {r['address']}    ({'codes only' if r['scope'] == 'code' else 'password and codes'})")
+                return
+            if args.chrome_cmd == "list":
+                names = [name for name, _ in desk.browsers()]
+                print("\n".join(names) if names else "No linked Chrome has been heard from in the last week.")
+                return
+            if args.chrome_cmd == "forget":
+                gone = desk.forget(args.name)
+                if gone is None:
+                    print(f"No one Chrome is called “{args.name}”. `agent-auth chrome list` shows them.")
+                    sys.exit(1)
+                print(f"Forgot “{gone}”. If it is still in use it comes back within a minute.")
+                return
             if args.allow:
                 site = args.allow.rstrip("/")
                 print(f"The agent may ask on {site} again." if desk.unblock(site) else f"{site} was not on the list.")
@@ -197,15 +310,14 @@ def main(argv: list[str] | None = None) -> None:
         print("Now, in the browser:")
         print("  1. Open chrome://extensions and switch on Developer mode.")
         print(f"  2. Load unpacked, and choose: {folder}")
+        print("     Already loaded? After an update, press its reload button there, by hand.")
         print("  3. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
         print()
-        print("Filling is off for every site until you allow it. In the policy file, for each site:")
+        print("Every login used in this browser is approved on your phone first. For the agent to ask for one,")
+        print("switch on 'Let the agent ask' on the extension's options page, for the sites you choose or for")
+        print("every site. To keep a site out of this browser, in the policy file or the phone app:")
         print('  [site."https://example.com"]')
-        print("  fill_in_browser = true")
-        print()
-        print("On those sites the agent may also ask for a fill (you approve each on your phone, which says")
-        print("the agent asked). To stop that for a site, add agent_fill = false beside it. For it to work at")
-        print("all, switch on 'Let the agent ask' on the extension's options page.")
+        print("  fill_in_browser = false")
         return
     if cmd == "relay":
         from agent_auth import ensure_home, relay_service, separate
@@ -252,7 +364,6 @@ def main(argv: list[str] | None = None) -> None:
             os.execvp("sudo", command)
 
     if cmd == "serve":
-        import uvicorn
         from agent_auth import PORT, separate
         from agent_auth.daemon import app
 
@@ -267,8 +378,7 @@ def main(argv: list[str] | None = None) -> None:
             os.dup2(fd, 2)
             os.close(fd)
 
-        uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="info")
-        return
+        sys.exit(_serve(app, PORT, wait=args.wait))
 
     if cmd == "status":
         from agent_auth import BASE, auth_headers
@@ -343,6 +453,8 @@ def main(argv: list[str] | None = None) -> None:
                     )
                 if args.vault_cmd == "list":
                     sys.exit(admin.vault_list())
+                if args.vault_cmd == "default":
+                    sys.exit(admin.vault_default(args.url, args.label, clear=args.none))
                 sys.exit(admin.vault_remove(args.url, args.label, args.kind))
             if cmd == "pair":
                 sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))

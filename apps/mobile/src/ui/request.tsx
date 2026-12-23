@@ -1,10 +1,15 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
+import { useOutbox } from "@/approvals/deliverAnswer";
+import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
+import { codeFrom } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
+import { ago } from "./controls";
 import { useTheme } from "./theme";
 
 /** The parts every request screen is built from, so the five look and behave the same. */
@@ -53,12 +58,31 @@ export function Loading() {
 
 const GONE_TEXT: Record<Gone, { title: string; body: string }> = {
   expired: { title: "Too late", body: "This request ran out of time. If the agent still needs it, it will ask again." },
-  answered: { title: "Already answered", body: "This request was answered on another device, or the computer withdrew it." },
+  answered: { title: "No longer waiting", body: "This request was answered on another device, or the agent stopped waiting for it." },
   missing: { title: "Nothing to answer", body: "This request has expired or was withdrawn." },
+  unsure: { title: "Not confirmed", body: "The request closed before this phone heard back. Check on the computer whether it went through." },
 };
 
-export function GoneView({ why }: { why: Gone }) {
+export function GoneView({ id, why }: { id: string; why: Gone }) {
   const theme = useTheme();
+  // Answered here, and the answer did not make it: that is the news, not that time ran out since.
+  const lost = useOutbox().find((a) => a.id === id && a.state !== "sending");
+  if (lost) {
+    return (
+      <Centered>
+        <Text style={[rs.title, { color: theme.deny }]}>{lost.state === "unsure" ? "Not confirmed" : "Your answer did not arrive"}</Text>
+        <Text style={[rs.body, { color: theme.text }]}>{outcomeText({ ...lost, expiresAt: 0 }, 1)}</Text>
+        <ActionButton
+          color={theme.accent}
+          label="Back to requests"
+          onPress={() => {
+            dismissAnswer(id);
+            goHome();
+          }}
+        />
+      </Centered>
+    );
+  }
   return (
     <Centered>
       <Text style={[rs.title, { color: theme.text }]}>{GONE_TEXT[why].title}</Text>
@@ -86,11 +110,19 @@ export function UnreachableView({ computers, onRetry }: { computers: string[]; o
 /** The screen after an answer went out. Good news closes itself; anything to read waits for Done. */
 export function SentView({ title, body, autoClose }: { title: string; body?: string; autoClose?: boolean }) {
   const theme = useTheme();
-  useEffect(() => {
-    if (!autoClose) return;
-    const timer = setTimeout(goHome, 1500);
-    return () => clearTimeout(timer);
-  }, [autoClose]);
+  // Only while it is the screen in front: closing goes back to the list, and
+  // would take a request that has just been opened on top of this one with it.
+  // Uncovered again it has nothing left to say, and would read as if that
+  // other request had been answered.
+  const shown = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (!autoClose) return;
+      const timer = setTimeout(goHome, shown.current ? 0 : 1500);
+      shown.current = true;
+      return () => clearTimeout(timer);
+    }, [autoClose]),
+  );
   return (
     <Centered>
       <Text style={[rs.title, { color: theme.text }]}>{title}</Text>
@@ -102,11 +134,12 @@ export function SentView({ title, body, autoClose }: { title: string; body?: str
 
 export const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-export function ExpiryLabel({ secondsLeft }: { secondsLeft: number }) {
+/** How long is left, and how long ago it was asked: with minutes to answer, an old request may no longer be wanted. */
+export function ExpiryLabel({ secondsLeft, askedAt }: { secondsLeft: number; askedAt: number }) {
   const theme = useTheme();
   return (
     <Text style={[rs.small, { color: secondsLeft <= 30 ? theme.deny : theme.muted, textAlign: "center" }]}>
-      Expires in {clock(secondsLeft)}
+      Asked {ago(askedAt)} · expires in {clock(secondsLeft)}
     </Text>
   );
 }
@@ -124,13 +157,41 @@ export function FromComputer({ pairing, agent }: { pairing: Pairing; agent?: { c
 
 export function ErrorText({ text }: { text: string | null }) {
   const theme = useTheme();
-  return text ? <Text style={[rs.body, { color: theme.deny }]}>{text}</Text> : null;
+  return text ? (
+    <Text accessibilityRole="alert" style={[rs.body, { color: theme.deny }]}>
+      {text}
+    </Text>
+  ) : null;
+}
+
+/** After Face ID, until the relay has the answer. Without it the spinner reads as "done, closing". */
+export function SendingLabel({ id }: { id: string }) {
+  const theme = useTheme();
+  const answer = useOutbox().find((a) => a.id === id && a.state === "sending");
+  return answer ? (
+    <Text accessibilityRole="alert" style={[rs.body, { color: theme.text }]}>
+      Sending to {answer.computer}. Not {{ approve: "approved", deny: "denied", text: "asked for" }[answer.verdict]} yet, keep this open.
+    </Text>
+  ) : null;
 }
 
 export function Card({ children, tone }: { children: ReactNode; tone?: "plain" | "accent" | "warn" | "ok" }) {
   const theme = useTheme();
   const border = tone === "accent" ? theme.accent : tone === "warn" ? theme.deny : tone === "ok" ? theme.approve : theme.border;
   return <View style={[rs.card, { backgroundColor: tone === "warn" ? theme.warnBg : theme.card, borderColor: border }]}>{children}</View>;
+}
+
+/** In place of Approve, on a phone that holds no key for this login (approvals/decide.ts, lacksKeys). */
+export function NoKeysCard() {
+  const theme = useTheme();
+  return (
+    <Card tone="warn">
+      <Text style={[rs.body, rs.left, { color: theme.warnText }]}>
+        This phone cannot unlock this login, so it cannot approve it. Answer on the device that can. To let this phone
+        do it too, confirm it there: open the computer, then Devices, and choose this phone.
+      </Text>
+    </Card>
+  );
 }
 
 export const isCode = (otp: string) => /^\d{4,10}$/.test(otp);
@@ -142,16 +203,35 @@ export function OtpInput({ value, onChange }: { value: string; onChange: (v: str
       <Text style={[rs.label, { color: theme.muted }]}>Code the site sent you</Text>
       <TextInput
         value={value}
-        onChangeText={(t) => onChange(t.replace(/\D/g, ""))}
+        onChangeText={(t) => onChange(codeFrom(t))}
         keyboardType="number-pad"
         textContentType="oneTimeCode"
         autoComplete="sms-otp"
-        maxLength={10}
         placeholder="123456"
         placeholderTextColor={theme.muted}
         accessibilityLabel="Code the site sent you"
         style={[rs.otp, { color: theme.text, borderColor: theme.border }]}
       />
+      <Text style={[rs.small, { color: theme.muted }]}>
+        If the keyboard does not offer it, copy the whole message and paste it here. iPhone keeps some codes for the site&apos;s own page.
+      </Text>
+    </Card>
+  );
+}
+
+/** The code a request asks for: worked out by this phone if it holds the login's seed, with typing one as the way out. */
+export function CodeCard(props: { own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void }) {
+  const theme = useTheme();
+  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} />;
+  return (
+    <Card>
+      <Text style={[rs.label, { color: theme.muted }]}>Authenticator code</Text>
+      <Text style={[rs.body, rs.left, { color: theme.text }]}>
+        This phone works out the code when you approve, and sends that one code. What makes the codes stays here.
+      </Text>
+      <Pressable accessibilityRole="button" onPress={props.onType} hitSlop={10}>
+        <Text style={[rs.small, { color: theme.accent }]}>Type a code instead</Text>
+      </Pressable>
     </Card>
   );
 }

@@ -32,25 +32,28 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer, wait_counted
+from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
-    FILL_TTL_S,
     FillBrowser,
     FillDecision,
     FillRequest,
     Method,
+    SealedCode,
     SignedFillDecision,
     SignedFillRequest,
+    TextOffer,
     Verdict,
     WrappedKey,
 )
 from agent_auth.audit.log import AuditLog
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
 FILL_METHODS = frozenset({Method.PASSWORD, Method.TOTP, Method.OTP})
 # Shorter than the agent's ten minutes: here the person is the one asking, and
@@ -74,6 +77,10 @@ class FillDenied(FillError):
     pass
 
 
+class FillTextInstead(FillError):
+    """Not this code: the owner wants the site to text one, and will then type that."""
+
+
 class FillUnavailable(FillError):
     pass
 
@@ -92,17 +99,17 @@ def check_browser(browser: FillBrowser) -> None:
         raise FillRejected("the extension's key or nonce is malformed")
 
 
-_AGENT_ONLY = frozenset({"asked_by", "never_for_agent"})
+_ONLY_IF_SENT = frozenset({"asked_by", "never_for_agent", "login_origin", "link", "instead"})
 
 
 def wire(decision: FillDecision) -> dict:
     """The decision as the phone sent it, which is what it signed and MACed.
 
-    The two agent-only fields are on the wire only when the phone put them
+    The later fields are on the wire only when the phone put them
     there; filling in their defaults would change the bytes under the
     signature of every phone that did not.
     """
-    return decision.model_dump(mode="json", exclude=set(_AGENT_ONLY - decision.model_fields_set))
+    return decision.model_dump(mode="json", exclude=set(_ONLY_IF_SENT - decision.model_fields_set))
 
 
 def mac_input(decision: FillDecision | dict) -> bytes:
@@ -125,6 +132,15 @@ def build_request(
     asked_by: str = "person",
     reason: str = "",
     tab_title: str = "",
+    answer_within_s: int = ANSWER_WITHIN_S,
+    login_origin: str | None = None,
+    link: str | None = None,
+    code_origins: list[str] | None = None,
+    follows: bool = False,
+    codes: list[SealedCode] | None = None,
+    can_text: bool = False,
+    text_offer: TextOffer | None = None,
+    texted: bool = False,
 ) -> SignedFillRequest:
     now = int(time.time()) if now is None else now
     request = FillRequest(
@@ -132,7 +148,7 @@ def build_request(
         id=secrets.token_urlsafe(16),
         broker_id=broker_id,
         created_at=now,
-        expires_at=now + FILL_TTL_S,
+        expires_at=now + answer_within_s,
         origin=origin,
         account=account,
         methods=methods,
@@ -142,6 +158,14 @@ def build_request(
         asked_by=asked_by,
         reason=reason[:200],
         tab_title=tab_title[:120],
+        login_origin=login_origin,
+        link=link,
+        code_origins=code_origins or None,
+        follows=follows or None,
+        codes=(codes or None) if Method.OTP in methods and text_offer is None and not texted else None,
+        can_text=can_text or None,
+        text_offer=text_offer,
+        texted=texted or None,
     )
     return SignedFillRequest(request=request, sig=signing.sign(key, request.model_dump(mode="json")))
 
@@ -166,7 +190,7 @@ def accept(
         raise FillRejected("answer from an unknown device")
     if not signing.verify(device.public_key, wire(decision), signed_decision.sig):
         raise FillRejected("bad signature")
-    if not may_approve(device, request.origin):
+    if not may_approve(device, request.origin) or (request.login_origin and not may_approve(device, request.login_origin)):
         raise FillRejected("policy does not accept this approver for this site")
     if decision.request_id != request.id:
         raise FillRejected("answer is for a different request")
@@ -174,12 +198,23 @@ def accept(
         raise FillRejected("answer does not match the request contents")
     if now >= request.expires_at:
         raise FillRejected("answer arrived after the request expired")
+    if decision.verdict is Verdict.DENY and decision.instead == "text" and request.can_text:
+        raise FillTextInstead("the owner wants the site to text a code")
     if decision.verdict is Verdict.DENY:
         raise FillDenied("the fill was denied on the phone")
+    if request.text_offer is not None:
+        raise FillRejected("the site has not sent a code yet, so there was nothing to approve")
     if decision.asked_by != request.asked_by:
         # A phone that approved an agent's request without saying it knew the
         # agent asked showed its owner the wrong screen.
         raise FillRejected("the phone app is too old to show that the agent asked; update it")
+    if decision.login_origin != request.login_origin:
+        raise FillRejected("the phone app is too old to show that the login is stored for another address; update it")
+    if request.link == "ask":
+        if decision.link is None or (Method.PASSWORD in request.methods and decision.link != "all"):
+            raise FillRejected("the phone did not say what to link the two addresses for")
+        if device.device_id != devices.owner_id():
+            raise FillRejected("only the first approver paired with this computer can link addresses; approve it there")
     needed = {k.item for k in request.keys if k.device_id == device.device_id}
     if needed - {k.item for k in decision.keys}:
         raise FillRejected("the phone did not release every key this fill needs")
@@ -206,7 +241,9 @@ class BrowserFills:
         on_never: Callable[[str], None] | None = None,
         locked: Callable[[], bool] | None = None,
         budget=None,
+        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
     ):
+        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
         self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
         self._budget = budget  # how often the phone may be rung at all (agent_auth.policy.budget)
         self._on_never = on_never  # the owner said: the agent may not ask on this site again
@@ -219,6 +256,7 @@ class BrowserFills:
         self._may_approve = may_approve
         self._clock = clock
         self._busy = False
+        self._asking = None  # the request on the phone now
         self._used: set[str] = set()
         self._cooldown: dict[tuple[str, str], int] = {}
 
@@ -226,12 +264,20 @@ class BrowserFills:
     def _channels(self) -> list[ApprovalChannel]:
         return [c for c in self._channel_source() if c.signed]
 
-    def _counts(self, answer) -> bool:
-        """Signed by an approver that counts? An answer from anything else is passed over, not obeyed."""
+    def unanswered(self, request_id: str):
+        asking = self._asking
+        return asking if asking is not None and asking.id == request_id and request_id not in self._used else None
+
+    def _counts(self, request, answer) -> bool:
+        """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
         decision = answer.decision
         device = self._devices.get(decision.device_id)
         if device is not None and signing.verify(device.public_key, wire(decision), answer.sig):
-            return True
+            why = cannot_serve(request, decision, self._devices)
+            if why is None:
+                return True
+            self._audit.append("fill.ignored", request_id=decision.request_id, device=decision.device_id, why=why)
+            return False
         self._audit.append("fill.ignored", request_id=decision.request_id, device=decision.device_id,
                            why="not an approver" if device is None else "bad signature")
         return False
@@ -244,10 +290,18 @@ class BrowserFills:
         methods: list[Method],
         browser: FillBrowser,
         keys: list[WrappedKey],
-        timeout_s: float = FILL_TTL_S,
+        timeout_s: float | None = None,
         asked_by: str = "person",
         reason: str = "",
         tab_title: str = "",
+        login_origin: str | None = None,
+        link: str | None = None,
+        code_origins: list[str] | None = None,
+        follows: bool = False,
+        codes: list[SealedCode] | None = None,
+        can_text: bool = False,
+        text_offer: TextOffer | None = None,
+        texted: bool = False,
     ) -> tuple[SignedFillRequest, FillDecision]:
         if not self._channels:
             raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
@@ -280,8 +334,18 @@ class BrowserFills:
             asked_by=asked_by,
             reason=reason,
             tab_title=tab_title,
+            answer_within_s=self._answer_within_s(),
+            login_origin=login_origin,
+            link=link,
+            code_origins=code_origins,
+            follows=follows,
+            codes=codes,
+            can_text=can_text,
+            text_offer=text_offer,
+            texted=texted,
         )
-        request = signed.request
+        request = self._asking = signed.request
+        timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "fill.requested",
             request_id=request.id,
@@ -291,9 +355,14 @@ class BrowserFills:
             asked_by=asked_by,
         )
         try:
-            await asyncio.gather(*(c.deliver(signed) for c in self._channels))
+            try:
+                await asyncio.gather(*(c.deliver(signed) for c in self._channels))
+            except ChannelUnavailable as e:
+                if self._budget is not None and not e.may_have_rung:
+                    self._budget.refund()  # nothing rang
+                raise
             waits = [
-                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedFillDecision, admit=self._counts))
+                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedFillDecision, admit=partial(self._counts, request)))
                 for c in self._channels
             ]
             try:
@@ -306,6 +375,9 @@ class BrowserFills:
                     self._used.add(request.id)
                     try:
                         decision = accept(signed, answer, self._devices, self._may_approve, int(self._clock()))
+                    except FillTextInstead:
+                        self._audit.append("fill.text_instead", request_id=request.id, origin=origin)
+                        raise  # a choice, not a no: nothing has to cool down
                     except FillDenied:
                         self._cooldown[(origin, account)] = int(self._clock()) + DENY_COOLDOWN_S
                         # accept() checked the signature before it looked at the
@@ -335,6 +407,9 @@ class BrowserFills:
             if self._budget is not None:
                 self._budget.unanswered(origin)
             raise FillUnavailable("nobody answered on the phone in time")
+        except ChannelUnavailable as e:
+            self._audit.append("fill.unavailable", request_id=request.id, why=str(e))
+            raise FillUnavailable(str(e)) from e
         except MalformedAnswer as e:
             self._audit.append("fill.rejected", request_id=request.id, why=str(e))
             raise FillRejected(str(e)) from e
@@ -342,7 +417,7 @@ class BrowserFills:
             self._audit.append("fill.rejected", request_id=request.id, why=str(e))
             raise
         finally:
-            self._busy = False
+            self._busy, self._asking = False, None
             for channel in self._channels:
                 try:
                     await channel.cancel(request.id)

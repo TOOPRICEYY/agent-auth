@@ -1,0 +1,58 @@
+name: ios
+
+# Compiles the iPhone app's native code: the Swift modules, the app extension
+# and the config plugin that adds it. macOS runners are billed at a higher
+# rate, so this runs only when one of those changes.
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - "apps/mobile/modules/**"
+      - "apps/mobile/plugins/**"
+      - "apps/mobile/app.json"
+      - "apps/mobile/package-lock.json"
+      - ".github/workflows/ios.yml"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26 # Xcode 26.6; Expo SDK 58 needs 26.4 or later
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - run: npm ci
+      - run: npx expo prebuild -p ios --no-install
+      - run: pod install
+        working-directory: apps/mobile/ios
+      # Unsigned, for the simulator, debug: this checks that it compiles and
+      # that the extension ends up inside the app.
+      - name: Build
+        working-directory: apps/mobile/ios
+        run: |
+          set -o pipefail
+          workspace=$(ls -d *.xcworkspace)
+          xcodebuild -workspace "$workspace" -scheme "${workspace%.xcworkspace}" -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO > build.log 2>&1 \
+            || { grep -E "error:|\*\* BUILD" build.log | sort -u | head -60; tail -40 build.log; exit 1; }
+          app=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app)
+          plutil -p "$app/Info.plist" | grep '"ASCredentialExchangeActivity"'
+          plutil -p "$app/Info.plist" | grep '"ASCredentialExchangeActivityType"'
+          plutil -p "$app"/PlugIns/CredentialExchangeExtension.appex/Info.plist | grep -A3 SupportsCredentialExchange
+          # App Store Connect wants the same version and build number in both.
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            test "$(plutil -extract $key raw "$app/Info.plist")" = "$(plutil -extract $key raw "$app/PlugIns/CredentialExchangeExtension.appex/Info.plist")"
+          done

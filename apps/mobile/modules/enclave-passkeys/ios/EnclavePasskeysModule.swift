@@ -47,6 +47,23 @@ public final class EnclavePasskeysModule: Module {
       }
     }
 
+    // `sign`, and in the same Face ID an entry of expo-secure-store that is
+    // behind one too: the approver keys that sign the answer (OnePrompt.swift).
+    AsyncFunction("signReading") {
+      (credentialId: String, message: String, reason: String, item: String) async throws -> [String: String] in
+      guard let blob = Self.read(credentialId) else { throw NoKeyException() }
+      guard let data = Self.unb64u(message) else { throw BadInputException() }
+      do {
+        let out = try await OnePrompt.sign(blob: blob, message: data, readingItem: item, reason: reason)
+        var answer = ["signature": Self.b64u(out.signature)]
+        answer["secret"] = out.secret
+        return answer
+      } catch {
+        if Self.cancelled(error) { throw CancelledException() }
+        throw NotSharedException()
+      }
+    }
+
     AsyncFunction("remove") { (credentialId: String) in
       SecItemDelete(Self.query(credentialId) as CFDictionary)
     }
@@ -114,6 +131,10 @@ public final class EnclavePasskeysModule: Module {
 
 final class CancelledException: Exception {
   override var reason: String { "cancelled" }
+}
+
+final class NotSharedException: Exception {
+  override var reason: String { "one Face ID could not cover both" }
 }
 
 final class NoEnclaveException: Exception {

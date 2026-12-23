@@ -117,6 +117,11 @@ final class CoreTests: XCTestCase {
         let box = SealedBox(epk: sealed["epk"]!.stringValue!, ct: sealed["ct"]!.stringValue!)
         XCTAssertEqual(try Sealed.open(box, info: try Sealed.otpInfo(requestID: "req_1"), keys: reply), Data("482913".utf8))
         XCTAssertEqual(asked["decision"]!["scope"]!.stringValue, "once", "policy allowed no timed grant")
+        let spaced = try Decide.signedDecision(
+            for: try request(wantsOTP: true), deviceID: "d", choice: Choice(verdict: .approve, otp: " 482 913\n"), now: 5, keys: keys)
+        let code = SealedBox(
+            epk: spaced["decision"]!["otp"]!["epk"]!.stringValue!, ct: spaced["decision"]!["otp"]!["ct"]!.stringValue!)
+        XCTAssertEqual(try Sealed.open(code, info: try Sealed.otpInfo(requestID: "req_1"), keys: reply), Data("482913".utf8))
         let unasked = try Decide.signedDecision(for: try request(wantsOTP: false), deviceID: "d", choice: choice, now: 5, keys: keys)
         XCTAssertEqual(unasked["decision"]!["otp"], .null)
     }

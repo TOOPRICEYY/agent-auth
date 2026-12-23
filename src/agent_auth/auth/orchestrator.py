@@ -11,7 +11,9 @@ Order of checks for every step, and the reason for the order:
   5. audit       every outcome is written down, without secrets.
 
 One approval covers the whole login (password, then TOTP), because asking twice
-in ten seconds trains people to tap Approve without reading.
+in ten seconds trains people to tap Approve without reading. The exception is
+a code computed on the phone (auth/totp.py, PhoneCodeMethod): it is asked for
+when the site wants it, which is what keeps its seed off this computer.
 """
 
 from __future__ import annotations
@@ -19,6 +21,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 from typing import Any
+
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from agent_auth.approvals.models import AgentInfo, Grant, Method
 from agent_auth.approvals.service import ApprovalError, ApprovalService, outcome_of
@@ -30,15 +35,27 @@ from agent_auth.auth.otp import OtpMethod
 from agent_auth.auth.passkey import PasskeyMethod
 from agent_auth.auth.password import PasswordMethod
 from agent_auth.auth.push_2fa import Push2faMethod
-from agent_auth.auth.totp import TotpMethod
+from agent_auth.auth.totp import PhoneCodeMethod, TotpMethod
 from agent_auth.policy.engine import PolicyEngine, origin_of
 from agent_auth.vault.base import Account, Vault, VaultLocked
 
 MAX_STEPS = 6
+STALE_PAGE_S = 120  # a sign-in form open for longer than this while the phone was asked is loaded again
+
+
+def _moved_under_us(e: PlaywrightError) -> bool:
+    said = e.message.lower()
+    return "context was destroyed" in said or "because of a navigation" in said or "frame was detached" in said
+
+
+def _browser_trouble(e: PlaywrightError) -> str:
+    if isinstance(e, PlaywrightTimeout):
+        return "the page stopped responding during the sign-in. It can be tried again"
+    return "agent-auth's browser closed or crashed during the sign-in. It can be tried again"
 
 
 def default_methods() -> list[AuthMethod]:
-    return [PasskeyMethod(), PasswordMethod(), TotpMethod(), OtpMethod(), Push2faMethod(), HumanMethod()]
+    return [PasskeyMethod(), PasswordMethod(), TotpMethod(), PhoneCodeMethod(), OtpMethod(), Push2faMethod(), HumanMethod()]
 
 
 @dataclass(frozen=True)
@@ -60,7 +77,9 @@ class Orchestrator:
         approvals: ApprovalService,
         audit: AuditLog,
         methods: list[AuthMethod] | None = None,
+        links=None,  # approvals/links.py: other addresses the owner linked
     ):
+        self.links = links
         self.vault = vault
         self.policy = policy
         self.approvals = approvals
@@ -137,6 +156,26 @@ class Orchestrator:
             keys=self.vault.key_requests(ctx.origin, ctx.account.label, methods),
         )
 
+    async def obstacle(self, page: Any, account: Account) -> str | None:
+        """Why a sign-in for this account cannot start on the page as it is, or None if it can. Types nothing."""
+        ctx = AuthContext(
+            session="", page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
+        )
+        try:
+            challenge = await detect_settled(page)
+        except PlaywrightError as e:
+            return _browser_trouble(e)
+        if origin_of(page.url) != account.origin:
+            return f"it was sent on to {origin_of(page.url)}, which is not this account's address"
+        if challenge is Challenge.NONE:
+            return "it found no sign-in form there"
+        if challenge is Challenge.CAPTCHA:
+            return "that page wants a captcha solved first"
+        method = self._method_for(challenge, ctx)
+        if method is None or method.method in (Method.HUMAN, Method.PUSH_2FA):
+            return "it found nothing there that it can fill in for this account"
+        return None
+
     async def login(
         self,
         *,
@@ -151,6 +190,8 @@ class Orchestrator:
         ctx = AuthContext(
             session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
         )
+        linked_to = self.links.code_addresses(account.origin) if self.links else []
+        ctx.code_origins = tuple(o for o in linked_to if not self.policy.for_origin(o).blocked)
         site = self.policy.for_origin(ctx.origin)
         steps: list[str] = []
         mine: list[Grant] = list(grants or [])  # grants obtained by or for this login; they die with it
@@ -167,61 +208,85 @@ class Orchestrator:
             )
             return LoginOutcome(status, detail, tuple(steps))
 
-        for _ in range(MAX_STEPS):
-            challenge = await detect_settled(page)
-            if challenge is Challenge.NONE:
-                return done("signed_in", "signed in" if steps else "already signed in")
+        interrupted, reopened = 0, False
+        try:
+            for _ in range(MAX_STEPS):
+                challenge = await detect_settled(page)
+                if challenge is Challenge.NONE:
+                    return done("signed_in", "signed in" if steps else "already signed in")
 
-            if origin_of(page.url) != ctx.origin:
-                # Federated logins (Google, Okta) legitimately move to another
-                # origin. Until accounts can be linked to an identity provider,
-                # that is a human step rather than a guess.
-                return done("needs_human", f"login moved to {origin_of(page.url)}, which is not this account's origin")
+                # The code may be asked for on another address of the site, if the owner linked the two.
+                linked = bool(steps) and challenge in (Challenge.TOTP, Challenge.OTP) and origin_of(page.url) in ctx.code_origins
+                if origin_of(page.url) != ctx.origin and not linked:
+                    # Federated logins (Google, Okta) legitimately move to another
+                    # origin. Until accounts can be linked to an identity provider,
+                    # that is a human step rather than a guess.
+                    return done("needs_human", f"login moved to {origin_of(page.url)}, which is not this account's origin")
 
-            method = self._method_for(challenge, ctx)
-            if method is None:
-                return done("needs_human", f"no permitted method for a {challenge.value} challenge")
+                method = self._method_for(challenge, ctx)
+                if method is None:
+                    return done("needs_human", f"no permitted method for a {challenge.value} challenge")
+                if linked and not self.policy.for_origin(origin_of(page.url)).allows(method.method):
+                    return done("needs_human", f"policy does not allow a {method.method.value} on {origin_of(page.url)}")
 
-            if method.method is Method.PASSKEY and "passkey:advanced" in steps:
-                # The passkey was presented and the site still shows a login.
-                # Signing again would not change its mind, and each signature
-                # is a use of the key, so stop rather than repeat.
-                return done(
-                    "needs_human",
-                    "the site did not complete the passkey sign-in. If it reports a problem with the passkey "
-                    "(a signature counter that went backwards reads as a cloned key), remove the agent's "
-                    "passkey on the site and enrol it again with `agent-auth passkey add`",
-                )
+                if method.method is Method.PASSKEY and "passkey:advanced" in steps:
+                    # The passkey was presented and the site still shows a login.
+                    # Signing again would not change its mind, and each signature
+                    # is a use of the key, so stop rather than repeat.
+                    return done(
+                        "needs_human",
+                        "the site did not complete the passkey sign-in. If it reports a problem with the passkey "
+                        "(a signature counter that went backwards reads as a cloned key), remove the agent's "
+                        "passkey on the site and enrol it again with `agent-auth passkey add`",
+                    )
 
-            if asks_own_approval(method, ctx):
-                # Asked inside perform(), always, whatever the site's policy
-                # says: the approver must sign, so the approver must be asked.
-                ctx.approvals, ctx.agent, ctx.reason = self.approvals, agent, reason
-            elif site.needs_approval(method.method):
+                if asks_own_approval(method, ctx):
+                    # Asked inside perform(), always, whatever the site's policy
+                    # says: the approver must sign, so the approver must be asked.
+                    ctx.approvals, ctx.agent, ctx.reason = self.approvals, agent, reason
+                elif site.needs_approval(method.method):
+                    asked = time.time()
+                    try:
+                        ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP, mine)
+                    except ApprovalError as e:
+                        return done(outcome_of(e), str(e))
+                    if ctx.grant not in mine:
+                        mine.append(ctx.grant)
+                        if not steps and not ctx.grant.otp and time.time() - asked > STALE_PAGE_S and not reopened:
+                            # The form has been open while the phone was asked, and many sites refuse one that is
+                            # old. Nothing was entered yet, so take a new one; the approval still counts for it.
+                            reopened = True
+                            await page.reload(wait_until="domcontentloaded")
+                            continue
+                    try:
+                        ctx.secrets = self.vault.unlock(ctx.origin, account.label, [method.method], ctx.grant.keys)
+                    except VaultLocked as e:
+                        return done("failed", str(e))
+
                 try:
-                    ctx.grant = await self._grant(ctx, method.method, agent, reason, challenge is Challenge.OTP, mine)
+                    result = await method.perform(ctx, challenge)
+                except PermissionError as e:
+                    return done("failed", str(e))
                 except ApprovalError as e:
                     return done(outcome_of(e), str(e))
-                if ctx.grant not in mine:
-                    mine.append(ctx.grant)
-                try:
-                    ctx.secrets = self.vault.unlock(ctx.origin, account.label, [method.method], ctx.grant.keys)
-                except VaultLocked as e:
-                    return done("failed", str(e))
+                except NotImplementedError as e:
+                    return done("needs_human", str(e))
+                except PlaywrightError as e:
+                    if interrupted < 2 and _moved_under_us(e):
+                        # The page went somewhere while it was being read.
+                        # Look again; what was already sent is in ctx.sent and
+                        # is not sent twice.
+                        interrupted += 1
+                        continue
+                    raise
+                steps.append(f"{method.method.value}:{result.status.value}")
 
-            try:
-                result = await method.perform(ctx, challenge)
-            except PermissionError as e:
-                return done("failed", str(e))
-            except ApprovalError as e:
-                return done(outcome_of(e), str(e))
-            except NotImplementedError as e:
-                return done("needs_human", str(e))
-            steps.append(f"{method.method.value}:{result.status.value}")
-
-            if result.status is StepStatus.NEEDS_HUMAN:
-                return done("needs_human", result.detail)
-            if result.status is StepStatus.FAILED:
-                return done("failed", result.detail)
-
+                if result.status is StepStatus.NEEDS_HUMAN:
+                    return done("needs_human", result.detail)
+                if result.status is StepStatus.FAILED:
+                    return done("failed", result.detail)
+        except PlaywrightError as e:
+            # The browser went away or the page would not answer. The words are
+            # ours: Playwright's own can quote what was being typed.
+            return done("failed", _browser_trouble(e))
         return done("failed", "login did not finish within the step limit")

@@ -39,10 +39,15 @@ function derive(secretKey: Uint8Array, theirPoint: Uint8Array, epk: Uint8Array, 
   return hkdf(sha256, shared, salt, info, 32);
 }
 
-export function seal(recipientPub: string, plaintext: Uint8Array, info: Uint8Array, random: Random): SealedBox {
-  const recipient = b64uDecode(recipientPub);
+function newScalar(random: Random): Uint8Array {
   let esk = random(32);
   while (!p256.utils.isValidSecretKey(esk)) esk = random(32);
+  return esk;
+}
+
+export function seal(recipientPub: string, plaintext: Uint8Array, info: Uint8Array, random: Random): SealedBox {
+  const recipient = b64uDecode(recipientPub);
+  const esk = newScalar(random);
   const epk = p256.getPublicKey(esk, false);
   const key = derive(esk, recipient, epk, recipient, info);
   const nonce = random(12);
@@ -53,6 +58,37 @@ export function seal(recipientPub: string, plaintext: Uint8Array, info: Uint8Arr
   esk.fill(0);
   key.fill(0);
   return { epk: b64uEncode(epk), ct: b64uEncode(ct) };
+}
+
+/**
+ * Seals many boxes to one recipient with one ephemeral key, for an import of
+ * hundreds of items: the two curve operations then happen once, not once per
+ * box, which on a phone is the difference between a moment and minutes.
+ *
+ * Safe because each box still gets its own key. HKDF mixes in `info`, and the
+ * callers' `info` names the item, so no two boxes share a key; the nonce is
+ * fresh besides. Each call must be given a different `info`. On the wire
+ * these are ordinary boxes, and `openBox` cannot tell them apart.
+ */
+export function boxesFor(recipientPub: string, random: Random): (plaintext: Uint8Array, info: Uint8Array) => SealedBox {
+  const recipient = b64uDecode(recipientPub);
+  const esk = newScalar(random);
+  const epk = p256.getPublicKey(esk, false);
+  const shared = p256.getSharedSecret(esk, recipient, true).slice(1);
+  esk.fill(0);
+  const salt = new Uint8Array(epk.length + recipient.length);
+  salt.set(epk);
+  salt.set(recipient, epk.length);
+  return (plaintext, info) => {
+    const key = hkdf(sha256, shared, salt, info, 32);
+    const nonce = random(12);
+    const body = gcm(key, nonce, info).encrypt(plaintext);
+    const ct = new Uint8Array(12 + body.length);
+    ct.set(nonce);
+    ct.set(body, 12);
+    key.fill(0);
+    return { epk: b64uEncode(epk), ct: b64uEncode(ct) };
+  };
 }
 
 export function openBox(secretKey: Uint8Array, box: SealedBox, info: Uint8Array): Uint8Array {
@@ -74,6 +110,14 @@ export function openBox(secretKey: Uint8Array, box: SealedBox, info: Uint8Array)
 
 export const vaultKeyInfo = (origin: string, account: string, item: string): Uint8Array =>
   canonicalBytes({ purpose: "agent-auth/vault-key/v1", origin, account, item });
+
+/** For the key of a seed that only phones may use. A purpose of its own, so it cannot be asked for as a vault key. */
+export const codeKeyInfo = (origin: string, account: string, item: string): Uint8Array =>
+  canonicalBytes({ purpose: "agent-auth/phone-code-key/v1", origin, account, item });
+
+/** What the item's own ciphertext is bound to, so items cannot be swapped between accounts. */
+export const itemInfo = (origin: string, account: string, item: string): Uint8Array =>
+  canonicalBytes({ purpose: "agent-auth/vault-item/v1", origin, account, item });
 
 export const replyKeyInfo = (requestId: string, item: string): Uint8Array =>
   canonicalBytes({ purpose: "agent-auth/reply-key/v1", request_id: requestId, item });

@@ -32,6 +32,8 @@ export interface ApprovalRequest {
   keys: WrappedKey[];
   /** Enclave mode only: a passkey ceremony this approver performs itself. Absent otherwise, never null. */
   webauthn?: WebAuthnRequest;
+  /** With wants_otp: seeds this phone can compute the code from. */
+  codes?: SealedCode[];
 }
 
 /** A passkey ceremony for the approver holding the key. See passkeys/ceremony.ts for the checks. */
@@ -63,6 +65,12 @@ export interface WrappedKey {
   device_id: string;
   epk: string;
   ct: string;
+}
+
+/** An authenticator seed only this phone can open. Answered with a code, never with the key. See approvals/phoneCode.ts. */
+export interface SealedCode extends WrappedKey {
+  /** base64url nonce || ciphertext of the seed, as the vault stores it. */
+  data: string;
 }
 
 /** The same key on its way back, re-sealed to the request's reply key. */
@@ -125,6 +133,8 @@ export interface TransferItem {
   account: string;
   epk: string;
   ct: string;
+  /** An authenticator seed that stays on phones: opened and sealed under `codeKeyInfo`, and never for a Mac. */
+  code?: boolean;
 }
 
 export interface TransferRequest {
@@ -259,7 +269,29 @@ export interface FillRequest {
   reason?: string;
   /** The tab's title as Chrome reports it. Written by the web page: show it as such. */
   tab_title?: string;
+  /**
+   * Where the login is saved, when the page asking is on another address.
+   * Vault keys are bound to this one. Always comes with `link`.
+   */
+  login_origin?: string;
+  /** "ask": the two addresses are not linked yet, and approving links them. Otherwise how far they are linked. */
+  link?: "ask" | LinkScope;
+  /** Other linked addresses where the code from this approval may also be used. */
+  code_origins?: string[];
+  /** With wants_otp: seeds this phone can compute the code from. Bound to the login's address. */
+  codes?: SealedCode[];
+  /** The next step of a sign-in this phone just approved. */
+  follows?: boolean;
+  /** The site can text a code instead. A deny with `instead: "text"` asks for that. */
+  can_text?: boolean;
+  /** The site's own button for that, and what it says beside it. Written by the web page: show it as such. Nothing to type yet. */
+  text_offer?: { button: string; says: string };
+  /** The site has been told to text the code this request asks for. */
+  texted?: boolean;
 }
+
+/** What a linked address may get from a login: only its codes, or the password too. */
+export type LinkScope = "code" | "all";
 
 export interface SignedFillRequest {
   request: FillRequest;
@@ -284,6 +316,12 @@ export interface FillDecision {
   asked_by?: "agent";
   /** With a deny of an agent's request: the agent may not ask on this site again. */
   never_for_agent?: boolean;
+  /** With a deny of a request that has `can_text`: have the site text a code. */
+  instead?: "text";
+  /** With an approval: this phone's signed word that its screen named the address the login is saved for. */
+  login_origin?: string;
+  /** With an approval of a "ask" link: how far to link the two addresses. */
+  link?: LinkScope;
 }
 
 export interface SignedFillDecision {

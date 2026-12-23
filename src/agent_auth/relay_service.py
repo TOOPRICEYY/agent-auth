@@ -519,6 +519,28 @@ def _answers(address: str, port: int) -> bool:
         return False
 
 
+def push_trouble(config: LocalRelay) -> str | None:
+    """What keeps the relay from waking a phone although it was set up to, in words; None if nothing is known to."""
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{config.local_url}/healthz", timeout=3) as r:
+            said = json.load(r)
+        on, failed = set(said.get("push", [])), set(said.get("push_failed", []))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None  # not answering is reported on its own
+    # A relay from before push_failed says only what is on. The installer's
+    # record of the key says what should be.
+    if (separate.CONFIG_DIR / "relay-apns").exists() and "apns" not in on:
+        failed.add("apns")
+    if "apns" in failed:
+        return (
+            "push through Apple is set up but off: the relay could not load its APNs key, so no phone rings. "
+            "Install the key again (--relay-apns-key, or `agent-auth relay install --apns-key`)"
+        )
+    if failed:
+        return f"push is set up but off ({', '.join(sorted(failed))}), so no phone rings; the relay's log says why"
+    return None
+
+
 def check(config: LocalRelay) -> tuple[list[str], list[str]]:
     """(what is fine, what is wrong), each a list of sentences."""
     notes: list[str] = []
@@ -527,6 +549,9 @@ def check(config: LocalRelay) -> tuple[list[str], list[str]]:
         notes.append(f"the relay is running on {config.local_url}")
     else:
         problems.append(f"the relay does not answer on {config.local_url}; the phone cannot be asked anything")
+    push_problem = push_trouble(config)
+    if push_problem:
+        problems.append(push_problem)
     lan = _lan_address()
     if lan and _answers(lan, config.port):
         problems.append(

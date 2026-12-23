@@ -1,9 +1,9 @@
 import { useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
-import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { Alert, RefreshControl, ScrollView, Text, View } from "react-native";
 
 import { OWNER_ONLY, explain, mayLoosen, useComputer, useRead, useWrite } from "@/admin/hooks";
-import type { PolicyView, SitePolicyRow, SiteView } from "@/admin/types";
+import type { LinkRow, PolicyView, SitePolicyRow, SiteView, Status } from "@/admin/types";
 import { Banner, Button, Field, Heading, LinkText, Row, Toggle, duration, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -18,7 +18,7 @@ const METHOD_WORDS: Record<(typeof METHODS)[number], string> = {
   human: "Signing in by hand",
 };
 const FLAGS: { key: "fill_in_browser" | "agent_fill" | "agent_session" | "same_machine"; title: string; detail: string }[] = [
-  { key: "fill_in_browser", title: "Fill in Chrome", detail: "Approved logins may be filled into your own Chrome" },
+  { key: "fill_in_browser", title: "Use in Chrome", detail: "Your own Chrome may be signed in here, each time after your approval" },
   { key: "agent_fill", title: "Agent may ask for a fill", detail: "The agent can ask to fill the tab it is on" },
   { key: "agent_session", title: "Agent may ask to sign Chrome in", detail: "The agent can ask for a signed-in session in your Chrome" },
   { key: "same_machine", title: "Approve on the same computer", detail: "Accept the Mac app on the computer the agent runs on" },
@@ -44,6 +44,9 @@ export default function Sites() {
   // Only the sites with rules of their own. Every other site follows the
   // defaults; one of those is looked up when it is asked for by address.
   const policy = useRead<PolicyView>(client, "policy.get", { custom_only: true });
+  // Only a computer that can link addresses lists the operation.
+  const status = useRead<Status>(client, "status.get");
+  const links = useRead<{ links: LinkRow[] }>(client, "links.list", undefined, !!status.data?.ops.includes("links.list"));
   const write = useWrite(client);
   const owner = mayLoosen(client);
   const [open, setOpen] = useState<SiteView | null>(null);
@@ -105,6 +108,19 @@ export default function Sites() {
     }
   }
 
+  function unlink({ login, address }: LinkRow) {
+    const words = `Stop using the login for ${bare(login)} on ${bare(address)}`;
+    Alert.alert("Remove this link?", `The login saved for ${bare(login)} is then no longer used on ${bare(address)}. Your phone asks again the next time it is wanted there.`, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Remove",
+        style: "destructive",
+        onPress: () =>
+          void write.run(words, "links.remove", { login, address }, { done: `${bare(login)} and ${bare(address)} are no longer linked.` }).then((out) => out && links.reload()),
+      },
+    ]);
+  }
+
   async function reset(origin: string) {
     if (await write.run(`Reset ${bare(origin)} to the defaults`, "policy.remove_site", { origin }, { done: `${bare(origin)} now follows the defaults.` })) {
       setOpen(null);
@@ -129,13 +145,14 @@ export default function Sites() {
         <Row
           title="Never let the agent ask"
           detail={site.blocked ? "On: every request for this site is refused" : "Off"}
-          right={<Toggle value={site.blocked} disabled={busy || (site.blocked && !owner)} onChange={(v) => void (v ? block(open.origin) : unblock(open.origin))} />}
+          right={<Toggle label="Never let the agent ask" value={site.blocked} disabled={busy || (site.blocked && !owner)} onChange={(v) => void (v ? block(open.origin) : unblock(open.origin))} />}
         />
         <Row
           title="Ask every time"
           detail={timed ? `Off: one approval may last up to ${duration(site.max_grant_ttl_s)}` : "On"}
           right={
             <Toggle
+              label="Ask every time"
               value={!timed}
               disabled={busy || (!timed && !owner)}
               onChange={(v) => void change(v ? { approval: "always" } : { approval: "grant", max_grant_ttl: "1h" }, v ? "Ask every time" : "Allow approvals of up to 1 hour")}
@@ -150,6 +167,7 @@ export default function Sites() {
             detail={f.detail}
             right={
               <Toggle
+                label={f.title}
                 value={!!site[f.key]}
                 disabled={busy || (!site[f.key] && !owner)}
                 onChange={(v) => void change({ [f.key]: v }, `${v ? "Turn on" : "Turn off"} “${f.title}”`)}
@@ -162,6 +180,7 @@ export default function Sites() {
           detail="Refuse approvals from a Mac for this site"
           right={
             <Toggle
+              label="Phone only"
               value={site.approvers.length === 1 && site.approvers[0] === "phone"}
               disabled={busy || !owner}
               onChange={(v) => void change({ approvers: v ? ["phone"] : ["phone", "mac"] }, v ? "Require a phone" : "Allow a Mac to approve")}
@@ -178,6 +197,7 @@ export default function Sites() {
               title={METHOD_WORDS[m]}
               right={
                 <Toggle
+                  label={METHOD_WORDS[m]}
                   value={on}
                   disabled={busy || (!on && !owner)}
                   onChange={(v) => void change({ methods: v ? [...site.methods, m] : site.methods.filter((x) => x !== m) }, `${v ? "Allow" : "Stop"} “${METHOD_WORDS[m]}”`)}
@@ -224,6 +244,24 @@ export default function Sites() {
         <Row key={s.origin} title={bare(s.origin)} detail={summary(s.effective)} onPress={() => void show(s.origin)} />
       ))}
 
+      {links.data || links.error ? (
+        <>
+          <Heading>Linked addresses</Heading>
+          <Banner text={links.error} />
+          <Text style={{ color: theme.muted }}>
+            {links.data?.links.length ? "Where a login saved for one address may be used too. Tap one to remove it." : "None. Your phone asks before a login saved for one address is used on another."}
+          </Text>
+          {(links.data?.links ?? []).map((l) => (
+            <Row
+              key={`${l.login} ${l.address}`}
+              title={bare(l.address)}
+              detail={`Gets ${l.scope === "all" ? "the password and codes" : "codes"} of the login saved for ${bare(l.login)}`}
+              onPress={busy ? undefined : () => unlink(l)}
+            />
+          ))}
+        </>
+      ) : null}
+
       <Heading>Every other site</Heading>
       {policy.data ? <Text style={{ color: theme.muted }}>{summary(policy.data.default.effective)}. The defaults are changed in the Mac app or the policy file on the computer.</Text> : null}
     </ScrollView>
@@ -234,7 +272,7 @@ function summary(s: SitePolicyRow): string {
   const ask = s.approval === "never" ? "No approval needed" : s.approval === "grant" ? `Asks, and may allow ${duration(s.max_grant_ttl_s)}` : "Asks every time";
   return [
     ask,
-    s.fill_in_browser ? "fills in Chrome" : "",
+    s.fill_in_browser === false ? "not in your own Chrome" : "",
     s.methods.length < METHODS.length ? `${s.methods.length} of ${METHODS.length} ways to sign in` : "",
     s.approvers.length === 1 ? `${s.approvers[0]} only` : "",
   ]

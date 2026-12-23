@@ -52,6 +52,51 @@
         "browser": {
           "$ref": "#/$defs/FillBrowser"
         },
+        "can_text": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: the phone may answer `instead: text`, to have the site text a code to its owner first.",
+          "title": "Can Text"
+        },
+        "code_origins": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Linked addresses where the authenticator code of this approval may be filled as well.",
+          "title": "Code Origins"
+        },
+        "codes": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SealedCode"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With wants_otp: seeds the phone can compute the code from itself. Bound to the login's address.",
+          "title": "Codes"
+        },
         "created_at": {
           "title": "Created At",
           "type": "integer"
@@ -59,6 +104,19 @@
         "expires_at": {
           "title": "Expires At",
           "type": "integer"
+        },
+        "follows": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: the next step of a sign-in whose password was just approved.",
+          "title": "Follows"
         },
         "id": {
           "title": "Id",
@@ -75,6 +133,37 @@
           "const": "browser_fill",
           "title": "Kind",
           "type": "string"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "enum": [
+                "ask",
+                "code",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With login_origin. ask: the two addresses are not linked for this yet, and approving links them. code, all: they are, for codes only or for the password too.",
+          "title": "Link"
+        },
+        "login_origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the login is stored, when that is not `origin`. The vault keys are bound to it.",
+          "title": "Login Origin"
         },
         "methods": {
           "description": "password, totp or otp; nothing else is filled.",
@@ -102,6 +191,31 @@
           "maxLength": 120,
           "title": "Tab Title",
           "type": "string"
+        },
+        "text_offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With can_text: the site is one press away from texting a code. No code is asked for yet; `instead: text` has the button pressed."
+        },
+        "texted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "true: the site has just been told to text the code this asks for.",
+          "title": "Texted"
         },
         "v": {
           "const": 1,
@@ -142,6 +256,67 @@
       ],
       "title": "Method",
       "type": "string"
+    },
+    "SealedCode": {
+      "additionalProperties": false,
+      "description": "An authenticator seed only this phone can open. It answers with the current code, in `otp`, and never with the key.\n\nAn app from before this existed ignores it and shows its field for typing a code.",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "data": {
+          "description": "base64url nonce || ciphertext of the seed, as the vault stores it.",
+          "title": "Data",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "epk": {
+          "description": "With ct: the seed's key, sealed to the phone under sealed.code_key_info.",
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "device_id",
+        "epk",
+        "ct",
+        "data"
+      ],
+      "title": "SealedCode",
+      "type": "object"
+    },
+    "TextOffer": {
+      "additionalProperties": false,
+      "description": "What the page shows where it can text a code. The site's own words, unverified.",
+      "properties": {
+        "button": {
+          "description": "The button that has the text sent.",
+          "maxLength": 80,
+          "title": "Button",
+          "type": "string"
+        },
+        "says": {
+          "default": "",
+          "description": "What stands beside it: the masked number, what pressing it agrees to.",
+          "maxLength": 500,
+          "title": "Says",
+          "type": "string"
+        }
+      },
+      "required": [
+        "button"
+      ],
+      "title": "TextOffer",
+      "type": "object"
     },
     "WrappedKey": {
       "additionalProperties": false,

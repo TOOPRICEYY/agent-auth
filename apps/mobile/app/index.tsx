@@ -4,16 +4,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, FlatList, Linking, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { type Found, type Inbox, emptyInbox, fetchInbox } from "@/approvals/inbox";
+import { clearAnsweredNotifications } from "@/notifications/push";
+import { type Found, type Inbox, emptyInbox, fetchInbox, forgetRequest, knownInbox } from "@/approvals/inbox";
+import { useOutbox } from "@/approvals/deliverAnswer";
+import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { routeFor } from "@/approvals/useRequest";
+import { transferSummary } from "@/transfer/transfer";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
-import { Banner, Button } from "@/ui/controls";
+import { Banner, Button, ago } from "@/ui/controls";
 import { clock } from "@/ui/request";
 import { useTheme } from "@/ui/theme";
 
 // While this screen is open the list keeps itself current, so a request shows
 // up without a push and without pulling down.
 const POLL_MS = 15_000;
+// Sooner while a computer cannot be reached: the network may be back any moment.
+const REACH_AGAIN_MS = 5_000;
 
 /** What a request card says, by kind. */
 function describe(found: Found): { title: string; detail: string; urgent: boolean } {
@@ -23,7 +29,9 @@ function describe(found: Found): { title: string; detail: string; urgent: boolea
     case "fill":
       return {
         title: found.signed.request.origin,
-        detail: `Fill in Chrome as ${found.signed.request.account} · Chrome shows ${found.signed.request.browser.code}`,
+        detail: found.signed.request.text_offer
+          ? `The site offers to text ${found.signed.request.account} a code · Chrome shows ${found.signed.request.browser.code}`
+          : `Fill in Chrome as ${found.signed.request.account}${found.signed.request.login_origin ? `, saved for ${found.signed.request.login_origin}` : ""} · Chrome shows ${found.signed.request.browser.code}`,
         urgent: false,
       };
     case "session":
@@ -35,7 +43,7 @@ function describe(found: Found): { title: string; detail: string; urgent: boolea
     case "handoff":
       return { title: found.signed.request.origin, detail: "Sign in by hand, on this phone", urgent: true };
     case "transfer": {
-      const n = found.signed.request.items.length;
+      const n = transferSummary(found.signed.request).logins;
       return { title: `Confirm ${found.signed.request.new_device.name}`, detail: `A new approver · ${n} saved login${n === 1 ? "" : "s"}`, urgent: true };
     }
   }
@@ -57,26 +65,45 @@ export default function InboxScreen() {
   const [inbox, setInbox] = useState<Inbox | undefined>(undefined);
   const [pulling, setPulling] = useState(false);
   const [pushOff, setPushOff] = useState(false);
+  const answers = useOutbox();
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   // Only the newest refresh may write: a slow older one must not overwrite it.
   const latest = useRef(0);
+  const asking = useRef(false);
+  const cutOff = (inbox?.unreachable ?? 0) > 0;
 
   const refresh = useCallback(async (byHand = false) => {
     const mine = ++latest.current;
+    asking.current = true;
     if (byHand) setPulling(true);
     try {
       const current = await loadPairings();
       if (mine !== latest.current) return;
       setPairings(current);
+      // A request opened from a notification is known before this list ever saw it. Show it while asking.
+      const known = knownInbox(current);
+      if (all(known).length > 0) {
+        setInbox((now) => {
+          const { unreachable, unreachableComputers, dropped, withdrawn } = now ?? known;
+          return { ...known, unreachable, unreachableComputers, dropped, withdrawn };
+        });
+      }
+      const asked = Date.now();
       const next = await fetchInbox(current);
       if (mine !== latest.current) return;
       setInbox(next);
       setNow(Math.floor(Date.now() / 1000));
+      // Only when every computer answered: one that did not may still hold the request a notification is about.
+      if (next.unreachable === 0) {
+        const open = new Set(all(next).map((f) => f.signed.request.id));
+        void clearAnsweredNotifications(open, asked).catch(() => undefined);
+      }
       const permission = await Notifications.getPermissionsAsync().catch(() => null);
       if (mine === latest.current && permission) setPushOff(!permission.granted);
     } catch {
       // Storage could not be read; the next refresh tries again.
     } finally {
+      if (mine === latest.current) asking.current = false;
       if (byHand) setPulling(false);
     }
   }, []);
@@ -86,20 +113,34 @@ export default function InboxScreen() {
   useFocusEffect(
     useCallback(() => {
       void refresh();
-      const poll = setInterval(() => {
-        if (AppState.currentState === "active") void refresh();
-      }, POLL_MS);
       const app = AppState.addEventListener("change", (s) => {
         if (s === "active") void refresh();
       });
       const push = Notifications.addNotificationReceivedListener(() => void refresh());
       return () => {
-        clearInterval(poll);
         app.remove();
         push.remove();
       };
     }, [refresh]),
   );
+
+  useFocusEffect(
+    useCallback(() => {
+      const poll = setInterval(() => {
+        // Not over one still waiting for its answer: that would throw its answer away.
+        if (AppState.currentState === "active" && !asking.current) void refresh();
+      }, cutOff ? REACH_AGAIN_MS : POLL_MS);
+      return () => clearInterval(poll);
+    }, [refresh, cutOff]),
+  );
+
+  // An answer that arrived after its screen was left: its card goes now, not at the next poll.
+  const inFlight = answers.length;
+  const before = useRef(inFlight);
+  useEffect(() => {
+    if (inFlight < before.current) void refresh();
+    before.current = inFlight;
+  }, [inFlight, refresh]);
 
   // The countdown on each card, and dropping cards whose time ran out.
   useEffect(() => {
@@ -139,8 +180,11 @@ export default function InboxScreen() {
     );
   }
 
-  const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now) : [];
+  const sending = new Set(answers.filter((a) => a.state === "sending").map((a) => a.id));
+  const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now && !sending.has(f.signed.request.id)) : [];
   const several = pairings.length > 1;
+  // Not said of a computer that cannot be reached: that is the bigger news, and stands above.
+  const silent = pairings.filter((p) => p.push === false && !inbox?.unreachableComputers.some((u) => u.brokerId === p.brokerId));
 
   return (
     <FlatList
@@ -152,14 +196,51 @@ export default function InboxScreen() {
       ListHeaderComponent={
         <View style={styles.gap}>
           <Stack.Screen options={{ headerRight: () => settings }} />
+          {answers.map((a) =>
+            a.state === "sending" ? (
+              <Banner key={a.id} text={`Sending your answer about ${a.subject} to ${a.computer}…`} />
+            ) : (
+              <Pressable
+                key={a.id}
+                accessibilityRole="button"
+                accessibilityHint={a.expiresAt > now ? "Opens the request" : "Dismisses this message"}
+                onPress={() => {
+                  if (a.expiresAt > now) router.push({ pathname: "/approval/[id]", params: { id: a.id } });
+                  else dismissAnswer(a.id);
+                }}
+              >
+                <Banner text={outcomeText(a, now) + (a.expiresAt > now ? "" : " Tap to dismiss.")} />
+              </Pressable>
+            ),
+          )}
+          {(inbox?.withdrawn ?? [])
+            .filter((f) => f.signed.request.expires_at > now)
+            .map((f) => (
+              <Pressable
+                key={f.signed.request.id}
+                accessibilityRole="button"
+                accessibilityHint="Dismisses this message"
+                onPress={() => {
+                  forgetRequest(f.signed.request.id);
+                  setInbox((now) => now && { ...now, withdrawn: now.withdrawn.filter((w) => w !== f) });
+                }}
+              >
+                <Banner text={`${computerLabel(f.pairing)} no longer needs an answer for ${describe(f).title}: the agent stopped waiting, or another device answered. Tap to dismiss.`} />
+              </Pressable>
+            ))}
           {inbox && inbox.unreachableComputers.length > 0 ? (
             <Banner
-              text={`Can't reach ${inbox.unreachableComputers.map(computerLabel).join(" or ")}. Requests from there will not show. Check this phone's connection, and that Tailscale is on if you use it.`}
+              text={`Can't reach ${inbox.unreachableComputers.map(computerLabel).join(" or ")}. New requests from there will not show. Check this phone's connection, and that Tailscale is on if you use it.`}
             />
           ) : null}
           {inbox && inbox.dropped > 0 ? (
             <Banner
               text={`${inbox.dropped} request${inbox.dropped === 1 ? "" : "s"} did not come from a paired computer and ${inbox.dropped === 1 ? "was" : "were"} ignored.`}
+            />
+          ) : null}
+          {!pushOff && silent.length > 0 ? (
+            <Banner
+              text={`Notifications are off for ${silent.map(computerLabel).join(" and ")}: its relay cannot ring this phone, so its requests only show while this app is open. On the computer, “agent-auth relay status” says why.`}
             />
           ) : null}
           {pushOff ? (
@@ -204,6 +285,7 @@ export default function InboxScreen() {
                 <Text style={{ color: left <= 30 ? theme.deny : theme.muted, fontVariant: ["tabular-nums"] }}>{clock(left)}</Text>
               </View>
               <Text style={{ color: theme.muted }}>{card.detail}</Text>
+              <Text style={{ color: theme.muted }}>Asked {ago(item.signed.request.created_at)}</Text>
               {several ? <Text style={{ color: theme.muted }}>From {computerLabel(item.pairing)}</Text> : null}
             </Pressable>
           </Link>

@@ -4,6 +4,8 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+import { RelayUnreachable } from "@/relay/client";
+
 /**
  * Push here is a doorbell. The payload carries a request id and nothing else;
  * the app fetches the signed request from the relay and verifies it before
@@ -15,12 +17,12 @@ import { Platform } from "react-native";
  */
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
+  // Only asked while the app is in front, where the app itself says that an
+  // answer did not arrive. iOS shows it without asking when it is not.
+  handleNotification: async (notification) => {
+    const show = notification.request.content.data?.unsent !== true;
+    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+  },
 });
 
 /** Where the relay should ring this phone. Tried in order; the first the relay accepts is kept. */
@@ -77,7 +79,11 @@ export async function registerForPush(): Promise<PushTarget[]> {
   return targets;
 }
 
-/** Tell one relay mailbox where to ring. Returns the provider it accepted, or null. */
+/**
+ * Tell one relay mailbox where to ring. Returns the provider it accepted, or
+ * null when it answered and took none: it will not ring this phone. Throws
+ * when the relay could not be reached, which says nothing about its push.
+ */
 export async function setPushTarget(
   relay: { setPushTarget(provider: PushTarget["provider"], target: string): Promise<void> },
   targets: PushTarget[],
@@ -86,11 +92,28 @@ export async function setPushTarget(
     try {
       await relay.setPushTarget(provider, target);
       return provider;
-    } catch {
+    } catch (e) {
+      if (e instanceof RelayUnreachable) throw e;
       // This relay does not run that provider (or refused the token); try the next.
     }
   }
   return null;
+}
+
+/**
+ * Take down notifications for requests that are answered or gone, so an old
+ * one is not tapped minutes later. `askedAt` (ms) is when `open` was asked
+ * for: a notification newer than that may be for a request it does not name.
+ */
+export async function clearAnsweredNotifications(open: Set<string>, askedAt: number): Promise<void> {
+  for (const { date, request } of await Notifications.getPresentedNotificationsAsync()) {
+    const { request_id: id, unsent } = request.content.data ?? {};
+    // The one about an answer that did not arrive stays until that is settled.
+    if (typeof id !== "string" || unsent || open.has(id)) continue;
+    // iOS gives the time in seconds, Android in milliseconds.
+    if ((date < 1e12 ? date * 1000 : date) >= askedAt - 5000) continue;
+    await Notifications.dismissNotificationAsync(request.identifier);
+  }
 }
 
 /** Request id from a tapped notification, if it was one of ours. */

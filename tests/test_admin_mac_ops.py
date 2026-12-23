@@ -246,7 +246,8 @@ def test_vault_import_previews_then_imports_only_named_sites(rig):
     ) == "bad_args"
 
     done = ok(app.write(api, "vault.import", {"sites": ["https://github.com"], "confirm": "import"}, {"file": CHROME_EXPORT}))
-    assert done == {"imported": True, "counts": {"password": 1, "totp": 0, "passkey": 0, "skipped": 0}, "sites": ["https://github.com"]}
+    assert done["imported"] and done["counts"] == {"password": 1, "totp": 0, "passkey": 0, "skipped": 0, "logins": 1}
+    assert done["sites"] == ["https://github.com"] and done["stored_logins"] == 1
     assert [(a.origin, a.label) for a in broker.vault.accounts()] == [("https://github.com", "gabe")]
     again = ok(app.write(api, "vault.import", {"sites": ["https://github.com"], "confirm": "import"}, {"file": CHROME_EXPORT}))
     assert again["counts"]["skipped"] == 1 and len(broker.vault.accounts()) == 1

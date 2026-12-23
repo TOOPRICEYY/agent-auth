@@ -115,8 +115,8 @@ and bearer tokens would be readable in transit.
 
 With `RELAY_STATE` set (the installed service sets it), the list of mailboxes
 is saved, with tokens hashed, so a restart does not unpair anything. Requests
-in flight are kept in memory only; they expire within two minutes and the
-broker asks again. If a relay does lose its mailboxes, `agent-auth pair`
+in flight are kept in memory only; if it restarts, the
+broker puts back the ones still waiting. If a relay does lose its mailboxes, `agent-auth pair`
 notices and makes a new one; phones then need pairing again.
 
 Settings: [services/relay/README.md](../services/relay/README.md).
@@ -198,18 +198,118 @@ agent-auth vault remove https://github.com --label work               # or --kin
 - Only HTTPS origins (and `http://localhost`) are accepted.
 - `--label` names the account. It is what the phone shows, and how the agent
   picks between several accounts on one site (`list_accounts`, then
-  `login(..., account="work")`).
+  `login(..., account="work")`). See the next section for a default.
 - Pair first: each secret is sealed to the paired approvers when it is added.
   An approver that the site's policy does not accept (for example a Mac
   approver where `approvers = ["phone"]`) does not get a copy.
 
-**About TOTP.** Storing the authenticator seed means the broker can produce
-codes. That is still a second factor in practice only because each use needs
-your phone's approval. If you would rather keep the seed only in your own
-authenticator app, do not use `--totp`; the login stops at the code prompt and
-hands the window to you.
+**Several accounts on one site.** One can be the default, which is used when
+the agent names none. Without a default the agent has to ask you which.
+
+```bash
+agent-auth vault default https://github.com                # show it
+agent-auth vault default https://github.com --label work   # set it
+agent-auth vault default https://github.com --none
+```
+
+- The apps can set it, and so can the agent (`set_default_account`). The
+  audit log and the apps say who changed it last and what it was before.
+- To use another account once, tell the agent which (it passes `account`), or
+  pick another on the approval screen, in an app that offers it. That takes
+  the request back, and a new one for the other account comes to your phone.
+- A request on your phone keeps its account, whatever happens to the default.
+- A default belongs to the address the login is stored for, and is used on an
+  address you linked to it too. It is kept per computer and is not synced.
+- A session that is signed in already stays as it is. The agent is told that
+  this may be with another account.
+
+**About TOTP.** An authenticator app makes its codes from a secret, the *seed*:
+whoever has the seed can make every future code. It can be kept in two ways.
+
+- **On your phones only.** This is how the iPhone app stores codes (see
+  [Codes from an authenticator app](#codes-from-an-authenticator-app)). When a
+  site asks for a code, your phone asks you, works out that one code and sends
+  it. The computer never has the seed, not even after an approval. The price is
+  a second approval in a sign-in, one for the password and one for the code.
+- **Released to the computer.** `vault add --totp`, the Mac app and imports
+  from a file store the seed this way. One approval covers password and code,
+  and the computer has the seed in memory while it signs in. If something has
+  taken over the computer at that moment, it can keep it.
+
+If you want neither, keep the seed in your own authenticator app: the login
+stops at the code prompt, and you type the code on your phone.
 
 ## Import from a password manager
+
+There are two ways in. **From the iPhone app**, Apple Passwords, 1Password or
+Bitwarden hands your logins straight to agent-auth: no file, and passkeys come
+too. **On the computer**, `agent-auth vault import` and the Mac app read an
+export file.
+
+### On the iPhone, app to app
+
+This uses Credential Exchange, the iOS 26 feature by which one password
+manager passes logins to another. It carries passwords, authenticator seeds
+and passkeys with their private keys, and needs an iPhone on iOS 26 or later.
+Start in the app that has the logins:
+
+| From | Steps |
+|---|---|
+| Apple Passwords | … button, Export Data to Another App, choose what to send, agent-auth |
+| 1Password | your account (top left), Settings, Advanced, Start Export, agent-auth |
+| Bitwarden | Settings, Vault, Export vault, Export vault to another app, agent-auth |
+
+(The menus belong to those apps and can move. The same steps are in the app:
+a computer's Accounts, *Import from a password manager…*.)
+
+1. **Pick the logins.** None are ticked to start with, because importing one
+   lets the agent ask to use it. The rest are forgotten when you leave.
+2. **Check the addresses.** agent-auth saves a login for one exact address. Your
+   password manager is looser and may hold `amazon.com` for a page at
+   `www.amazon.com`. Put right here, the login works at once; otherwise the two
+   addresses have to be linked on the phone before it can be used there. Tap an
+   address to change it. It is never changed for you, and a passkey can
+   only move within the site it was made for.
+3. **Import with Face ID.** The phone encrypts each item to the approvers that
+   site accepts, then sends it. The computer never holds the plain text.
+
+Existing passwords and codes are kept unless you turn on *Replace*. An approver
+that this phone has never scanned, directly or through one it has, is left out
+and named: its key would be only the computer's word. Give it the logins
+afterwards with `agent-auth devices --grant <device>`.
+
+The Android app cannot receive these; use a file on the computer.
+
+### Codes from an authenticator app
+
+In the iPhone app: a computer's Accounts, *Import from an authenticator app…*.
+
+| From | How |
+|---|---|
+| Google Authenticator | Menu, Transfer accounts, Export accounts. Scan the QR code from another screen, or on the same phone take a screenshot, choose *Copy and Delete*, and paste it. Long lists come as several codes; the app counts them |
+| 2FAS, Aegis | Export a backup with a password and open the file. Delete it afterwards |
+| Ente Auth, and other apps that show a QR code | One code at a time: show it there, scan or paste it here. Ente's encrypted file needs up to a gigabyte of memory to open, by design, which this app does not have |
+| Microsoft Authenticator, Authy, Duo | They do not let codes out. Set up two-step sign-in again at the site and scan its QR code with your old app and here |
+| A site's setup page | Scan its QR code |
+
+Then say which login each code is for. The app suggests logins by the name in
+the QR code but picks none itself, because that name is only what somebody
+wrote there. It shows the current digits: they should match your old app.
+Codes that count instead of using the time, and Steam's, are left out and named.
+
+The phone encrypts each seed to itself and your other phones, never to a Mac or
+the computer. **Keep the old app, or each site's recovery codes**: if this is
+your only paired phone and you lose it, the codes here are gone.
+
+Codes saved before this existed can be moved: *Codes saved earlier* on the same
+screen. The computer's readable copy is deleted from its vault. A backup of
+that vault still has it, encrypted to your approvers; to be rid of it for good,
+set up two-step sign-in again at the site.
+
+Update agent-auth on **every** linked computer before importing codes this way.
+A computer with an older version refuses to sync a vault that holds them.
+
+### On the computer, from an export file
 
 Bring logins over from an export instead of typing them one by one:
 
@@ -232,9 +332,8 @@ What it reads (detected from the content, not the file name):
 | Bitwarden | Export vault, `.csv` | yes | yes | no |
 | Any tool writing a FIDO Credential Exchange Format (CXF) JSON document | | yes | yes | **yes** |
 
-So the only file route for passkeys today is Bitwarden's JSON or ZIP export.
-Apple passkeys can get there by moving them into Bitwarden with Credential
-Exchange on iOS/macOS 26, then exporting from Bitwarden. Only P-256 (ES256)
+The only file route for passkeys is Bitwarden's JSON or ZIP export. For passkeys
+in Apple Passwords or 1Password, use the iPhone route above. Only P-256 (ES256)
 passkeys are accepted, because that is what Chrome's virtual authenticator
 can load; others are listed as not importable.
 

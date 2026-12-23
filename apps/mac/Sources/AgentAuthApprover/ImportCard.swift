@@ -22,6 +22,8 @@ final class ImportModel: ObservableObject {
     /// The export, kept in memory between the preview and the import, and wiped after.
     private var export = Data()
     private var password: String?
+    /// Goes up with every fresh start, so an answer to an abandoned step is dropped.
+    private var round = 0
 
     func pickFile(_ control: ControlModel) {
         let panel = NSOpenPanel()
@@ -39,7 +41,14 @@ final class ImportModel: ObservableObject {
             }
             export = try Data(contentsOf: url)
         } catch {
-            notice = "The file could not be read."
+            notice = "The file could not be read: \(error.localizedDescription)"
+            return
+        }
+        guard control.pairing?.route == .loopback || LocalImport.fitsRelay(bytes: export.count) else {
+            wipe()
+            notice =
+                "That export is too large to send to another computer through the relay. Import it on that computer: "
+                + "agent-auth vault import <file>"
             return
         }
         file = url
@@ -52,12 +61,19 @@ final class ImportModel: ObservableObject {
         Task { await preview(control) }
     }
 
+    /// Whether the file is still in memory with nothing shown for it: a cancelled or failed preview can be tried again.
+    var canRetry: Bool { stage == .idle && !export.isEmpty }
+
     func preview(_ control: ControlModel) async {
+        guard !busy else { return }
+        let started = round
         busy = true
         defer { busy = false }
         notice = ""
         do {
-            switch try await ImportRunner.preview(control, export: export, password: password) {
+            let outcome = try await ImportRunner.preview(control, export: export, password: password)
+            guard started == round else { return }
+            switch outcome {
             case .preview(let preview):
                 stage = .preview(preview)
             case .needsPassword:
@@ -75,20 +91,29 @@ final class ImportModel: ObservableObject {
         } catch is KeyUseCancelled {
             notice = "Cancelled. The file was not sent."
         } catch {
-            notice = Self.describe(error)
+            guard started == round else { return }
+            notice = "The file was not read: \(Wording.sentence(Self.describe(error)))"
         }
     }
 
     func importChosen(_ control: ControlModel) async {
-        guard !chosen.isEmpty else { return }
+        guard !chosen.isEmpty, !busy else { return }
+        guard control.pairing?.route == .loopback || LocalImport.fitsRelay(bytes: export.count, sites: chosen.count) else {
+            notice = "That is too much to send through the relay at once. Tick fewer sites, or import it on that computer."
+            return
+        }
+        let started = round
         busy = true
         defer { busy = false }
         notice = ""
         do {
-            switch try await ImportRunner.importSites(control, Array(chosen), export: export, password: password) {
+            let outcome = try await ImportRunner.importSites(control, Array(chosen), export: export, password: password)
+            guard started == round else { return }
+            switch outcome {
             case .imported(let result):
                 wipe()
                 stage = .done(result)
+                control.refresh(keeping: true)  // the list below now has more in it
             case .failed(let said):
                 notice = "Nothing was imported. " + said
             case .needsPassword:
@@ -99,7 +124,9 @@ final class ImportModel: ObservableObject {
         } catch is KeyUseCancelled {
             notice = "Cancelled. Nothing was imported."
         } catch {
-            notice = "Nothing was imported. " + Self.describe(error)
+            // No answer is not the same as no import. Doing it again is safe: what is stored already is left alone.
+            let unsure = (error as? AdminTransportFailure)?.mayHaveRun == true
+            notice = unsure ? "The import may not have finished: \(Wording.sentence(Self.describe(error)))" : "Nothing was imported: \(Wording.sentence(Self.describe(error)))"
         }
     }
 
@@ -116,6 +143,7 @@ final class ImportModel: ObservableObject {
 
     func reset() {
         wipe()
+        round += 1
         stage = .idle
         chosen = []
         notice = ""
@@ -130,14 +158,14 @@ final class ImportModel: ObservableObject {
     }
 
     private static func describe(_ error: Error) -> String {
-        ControlModel.describe(error)
+        AppModel.describe(error)
     }
 }
 
 /// A card in Manage › Vault.
 struct ImportCard: View {
     @EnvironmentObject var control: ControlModel
-    @StateObject private var importer = ImportModel()
+    @ObservedObject var importer: ImportModel
     @State private var password = ""
     @State private var confirming = false
     @State private var confirmingDelete = false
@@ -156,6 +184,9 @@ struct ImportCard: View {
 
             HStack {
                 Button("Choose an export…") { importer.pickFile(control) }.disabled(importer.busy || control.busy)
+                if importer.canRetry {
+                    Button("Try \(importer.fileName) again…") { Task { await importer.preview(control) } }.disabled(importer.busy)
+                }
                 if importer.stage != .idle || !importer.fileName.isEmpty {
                     Button("Start over") { importer.reset() }.disabled(importer.busy)
                 }
@@ -176,7 +207,7 @@ struct ImportCard: View {
                     .font(.callout)
                 HStack {
                     SecureField("Export password", text: $password)
-                    Button("Open with Touch ID…") {
+                    Button("Open with \(control.app.strengthLabel)…") {
                         let given = password
                         password = ""
                         importer.submitPassword(given, control)
@@ -204,15 +235,7 @@ struct ImportCard: View {
             Text("Nothing in this file can be imported.").foregroundColor(.secondary)
         }
         if !preview.sites.isEmpty { sitePicker(preview.sites) }
-        if !preview.skipped.isEmpty {
-            DisclosureGroup("Not importable (\(preview.skipped.reduce(0) { $0 + $1.origins.count }))") {
-                ForEach(preview.skipped, id: \.reason) { skip in
-                    Text(verbatim: "\(skip.reason): \(skip.origins.prefix(8).joined(separator: ", "))"
-                        + (skip.origins.count > 8 ? " and \(skip.origins.count - 8) more" : ""))
-                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
+        if !preview.skipped.isEmpty { leftOut(preview.skipped) }
         ForEach(preview.notes, id: \.self) { note in
             Text(verbatim: "Note: \(note)").font(.caption).foregroundColor(.secondary)
         }
@@ -231,11 +254,21 @@ struct ImportCard: View {
             .confirmationDialog(
                 "Import logins for \(importer.chosen.count) site(s)?", isPresented: $confirming, titleVisibility: .visible
             ) {
-                Button("Import with Touch ID") { Task { await importer.importChosen(control) } }
+                Button("Import with \(control.app.strengthLabel)") { Task { await importer.importChosen(control) } }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(verbatim: Self.listed(importer.chosen.sorted()))
             }
+    }
+
+    private func leftOut(_ skipped: [LocalImport.Skipped]) -> some View {
+        DisclosureGroup("Not importable (\(skipped.reduce(0) { $0 + $1.count }))") {
+            ForEach(skipped, id: \.reason) { skip in
+                Text(verbatim: "\(skip.count) × \(skip.reason): \(skip.origins.prefix(8).joined(separator: ", "))"
+                    + (skip.origins.count > 8 ? " and \(skip.origins.count - 8) more" : ""))
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     @ViewBuilder
@@ -246,6 +279,13 @@ struct ImportCard: View {
                 + "they were. Your other linked computers receive them on their next sync."
         )
         .fixedSize(horizontal: false, vertical: true)
+        if let others = result.notChosen, others > 0 {
+            Text("\(others) other site(s) in the file were not ticked and were not imported.").foregroundColor(.orange)
+        }
+        if !result.leftOut.isEmpty { leftOut(result.leftOut) }
+        if let total = result.storedLogins {
+            Text("That computer's vault now holds \(total) login(s).").font(.callout).foregroundColor(.secondary)
+        }
         if importer.file != nil {
             Divider()
             Text("Delete the export").font(.headline)

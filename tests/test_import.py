@@ -438,7 +438,7 @@ def test_json_import_with_app_confirmation(home, tmp_path, monkeypatch, capsys):
     _stdin(monkeypatch, CHROME.encode())
     assert admin.vault_import("-", as_json=True, yes=True, sites=["https://gitlab.com"], ask=answers()) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["imported"] == {"passwords": 1, "totps": 0, "passkeys": 0, "already_stored": 0, "sites": ["https://gitlab.com"]}
+    assert result["imported"] == {"passwords": 1, "totps": 0, "passkeys": 0, "already_stored": 0, "logins": 1, "sites": ["https://gitlab.com"]}
     vault = LocalVault(home / "vault.json", DeviceRegistry(home / "devices.json"))
     assert [a.origin for a in vault.accounts()] == ["https://gitlab.com"]
 

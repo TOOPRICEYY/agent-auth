@@ -92,10 +92,11 @@ class Chrome:
 @pytest.fixture(scope="module")
 def chrome(world):
     work = world.sites["work"]
-    # The owner's rules: fill only on the work site; the quiet site says nothing; the blocked one stays blocked.
+    # The owner's rules: none for the work site, which needs none; the quiet site kept out of Chrome; one blocked.
     w.write_service_file(
         "policy.toml",
-        f'[site."{work.origin}"]\nfill_in_browser = true\n\n[site."{world.sites["blocked"].origin}"]\nblocked = true\n',
+        f'[site."{world.sites["quiet"].origin}"]\nfill_in_browser = false\n\n'
+        f'[site."{world.sites["blocked"].origin}"]\nblocked = true\n',
     )
     w.restart_daemon()
     if world.agent:
@@ -105,6 +106,12 @@ def chrome(world):
     world.phone.scan(c.card)  # "Link your phone": the phone pins this Chrome's key
     yield c
     c.close()
+
+
+@pytest.fixture(autouse=True)
+def _a_fresh_prompt_budget(world):
+    """These scenarios ring the phone more often than the broker allows in ten minutes (policy/budget.py)."""
+    (w.S_HOME / "prompts.json").unlink(missing_ok=True)
 
 
 def test_native_host_installed_for_the_agents_chromium(chrome):
@@ -120,23 +127,20 @@ def test_agent_fill_password_then_code(world, chrome):
     chrome.page.goto(f"{site.origin}/login")
     tab = chrome.tab(chrome.page)
     before = len(phone.prompts())
-    pending = world.agent.call_async("fill_in_my_browser", url=f"{site.origin}/login", reason="Reading your invoices.")
+    pending = world.agent.call_async("fill_in_my_browser", url=f"{site.origin}/login", fill="password", reason="Reading your invoices.")
     item = phone.wait_for("fill", origin=site.origin)
     assert item["asked_by"] == "agent" and item["reason"].endswith("Reading your invoices."), item
     # The digits the phone shows are the ones on Chrome's toolbar button.
     assert w.until(lambda: chrome.badge(tab), 20, "the digits on the toolbar") == item["code"]
     phone.decide(item["id"], "approve")
+    # The page then asks for a code: the phone is asked for that at once, with the agent still waiting.
+    first = item["id"]
+    w.until(lambda: phone.wait_for("fill", origin=site.origin)["id"] != first, 20, "the request for the code")
+    phone.decide(phone.wait_for("fill", origin=site.origin)["id"], "approve")
     answer = w.Agent.text(pending)
     assert "filled" in answer.lower() and PASSWORD not in answer and USERNAME not in answer, answer
-    chrome.page.wait_for_url("**/login/totp", timeout=20000)
-    assert [p for p, _ in site.posts] == ["/login"]
-
-    pending = world.agent.call_async("fill_in_my_browser", url=f"{site.origin}/login/totp", fill="code", reason="the code")
-    item = phone.wait_for("fill", origin=site.origin)
-    phone.decide(item["id"], "approve")
-    answer = w.Agent.text(pending)
-    assert "filled" in answer.lower(), answer
     chrome.page.wait_for_url("**/home", timeout=20000)
+    assert [p for p, _ in site.posts] == ["/login", "/login/totp"]
     assert len(phone.prompts()) - before == 2  # one Face ID per approval
     chrome.context.clear_cookies()
 
@@ -165,13 +169,38 @@ def test_session_hand_over_signs_chrome_in_without_typing(world, chrome):
         chrome.context.clear_cookies()
 
 
+@pytest.mark.parametrize("path", ["/spa", "/r/invoices"])
+def test_a_realistic_sign_in_takes_one_approval(world, chrome, path):
+    """A single-page app with no form and a code split over six boxes; and name, password and code each on a page of its own."""
+    site, phone = world.sites["real"], world.phone
+    for tool, kind, args in (("fill_in_my_browser", "fill", {"fill": "login"}), ("sign_in_my_browser", "session", {})):
+        site.posts.clear()
+        chrome.context.clear_cookies()
+        chrome.page.goto(f"{site.origin}{path}")
+        before = len(phone.prompts())
+        started = time.time()
+        pending = world.agent.call_async(tool, url=f"{site.origin}{path}", reason="Reading your invoices.", **args)
+        item = phone.wait_for(kind, timeout=60, origin=site.origin)
+        rang = time.time()
+        phone.decide(item["id"], "approve")
+        answer = w.Agent.text(pending)
+        world.notes[f"{tool} {path}: seconds until the phone rang, then until the agent was answered"] = [
+            round(rang - started, 1), round(time.time() - rang, 1)]
+        assert answer.startswith(("filled", "signed_in")), answer
+        assert PASSWORD not in answer and USERNAME not in answer
+        chrome.page.get_by_text("Welcome back").wait_for(timeout=10000)
+        assert len(site.attempts()) == 2, site.posts  # the password once, the code once
+        assert len(phone.prompts()) - before == 1  # one Face ID for the whole sign-in
+    chrome.context.clear_cookies()
+
+
 def test_fill_policy_off_site_never_rings_the_phone(world, chrome):
     site, phone = world.sites["quiet"], world.phone
     chrome.page.goto(f"{site.origin}/login")
     pushes = len(phone.state()["pushes"])
     world.agent.call("fill_in_my_browser", url=f"{site.origin}/login", reason="not allowed here")
     time.sleep(2)
-    assert len(phone.state()["pushes"]) == pushes, "a site without fill_in_browser rang the phone"
+    assert len(phone.state()["pushes"]) == pushes, "a site kept out of Chrome rang the phone"
     assert chrome.page.input_value("input[name=password]") == ""
 
 

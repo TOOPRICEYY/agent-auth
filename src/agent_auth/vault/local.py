@@ -56,7 +56,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from agent_auth import sealed
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
 from agent_auth.approvals.devices import Device, DeviceRegistry
-from agent_auth.approvals.models import Method, WrappedKey
+from agent_auth.approvals.models import Method, SealedCode, WrappedKey
 from agent_auth.vault.base import (
     Account,
     EnclavePasskey,
@@ -77,6 +77,13 @@ _KIND = {Method.PASSWORD: "password", Method.TOTP: "totp", Method.PASSKEY: "pass
 ENCLAVE = "enclave_passkey"
 _ENCLAVE_META = {"rp_id", "credential_id", "user_handle", "user_name", "holder", "public_key"}
 
+
+# An authenticator seed sealed so that only phones can use it: the request
+# carries it out, and the phone answers with a code (approvals/models.py,
+# SealedCode). No method maps to it, so nothing ever asks for its key.
+PHONE_CODE = "phone_totp"
+# Kinds that are one thing to the owner: storing or removing one goes for both.
+_SAME = {"totp": {"totp", PHONE_CODE}, PHONE_CODE: {"totp", PHONE_CODE}}
 
 _ID = re.compile(r"^itm_[A-Za-z0-9_-]{8,64}$")
 _DEVICE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -113,7 +120,7 @@ def validate(data: object) -> dict:
         need(isinstance(item_id, str) and bool(_ID.match(item_id)) and isinstance(item, dict), "item id")
         need(set(item) == {"origin", "label", "kind", "created", "meta", "ct", "keys"}, "item fields")
         need(all(isinstance(item[k], str) and len(item[k]) <= 512 for k in ("origin", "label")), "item labels")
-        need((item["kind"] in _KIND.values() or item["kind"] == ENCLAVE) and is_int(item["created"]), "item kind")
+        need(item["kind"] in {*_KIND.values(), ENCLAVE, PHONE_CODE} and is_int(item["created"]), "item kind")
         meta, keys = item["meta"], item["keys"]
         need(isinstance(meta, dict) and isinstance(keys, dict) and len(keys) <= 64, "item sections")
         if item["kind"] == ENCLAVE:
@@ -282,11 +289,67 @@ class LocalVault:
         }
         with self._edit() as data:
             if replace:
-                for old_id, _ in self._select(data, origin, label, {kind}):
+                for old_id, _ in self._select(data, origin, label, _SAME.get(kind, {kind})):
                     del data["items"][old_id]
                     data["deleted"][old_id] = int(time.time())
             data["items"][item_id] = item
         return item_id
+
+    def add_sealed(self, items: dict[str, dict], *, replace: bool) -> tuple[dict[str, int], dict[tuple[str, str], set[str]]]:
+        """Store items an approver encrypted itself (admin_api/import_ops.py has checked them).
+
+        The rules are import_store's: an account's existing password or seed is
+        kept unless `replace`, and a passkey already here (same credential id)
+        only has its counter raised. An item sent twice is stored once, so a
+        phone that lost the answer can send again.
+
+        Returns counts per kind plus "skipped", and what was stored per (origin, label).
+        """
+        counts = {"password": 0, "totp": 0, "passkey": 0, "skipped": 0}
+        stored: dict[tuple[str, str], set[str]] = {}
+        with self._edit() as data:
+            have: dict[tuple[str, str, str], list[str]] = {}
+            passkeys: dict[str, dict] = {}
+            for old_id, old in data["items"].items():
+                have.setdefault((old["origin"], old["label"], old["kind"]), []).append(old_id)
+                if old["kind"] == "passkey":
+                    passkeys[old["meta"].get("credential_id", "")] = old
+            for item_id, item in items.items():
+                origin, label, kind = item["origin"], item["label"], item["kind"]
+                told = "totp" if kind == PHONE_CODE else kind  # one thing to whoever reads the counts
+                same = data["items"].get(item_id)
+                if same is not None:
+                    if same["ct"] != item["ct"]:
+                        raise InvalidVault("an item id is already used by a different item")
+                    counts[told] += 1
+                    continue
+                if item_id in data["deleted"]:
+                    counts["skipped"] += 1  # stored before, and deleted since
+                    continue
+                if kind == "passkey":
+                    old = passkeys.get(item["meta"]["credential_id"])
+                    if old is not None:
+                        old["meta"]["sign_count"] = max(item["meta"]["sign_count"], old["meta"].get("sign_count", 0))
+                        counts["skipped"] += 1
+                        continue
+                    passkeys[item["meta"]["credential_id"]] = item
+                else:
+                    same_kinds = _SAME.get(kind, {kind})
+                    old_ids = [i for k in same_kinds for i in have.pop((origin, label, k), [])]
+                    if old_ids and not replace:
+                        have[(origin, label, kind)] = old_ids
+                        counts["skipped"] += 1
+                        continue
+                    for old_id in old_ids:
+                        del data["items"][old_id]
+                        data["deleted"][old_id] = int(time.time())
+                    have[(origin, label, kind)] = [item_id]
+                data["items"][item_id] = item
+                counts[told] += 1
+                stored.setdefault((origin, label), set()).add(told)
+            if len(data["items"]) > MAX_ITEMS:
+                raise InvalidVault("the vault would hold more items than it can sync")
+        return counts, stored
 
     def set_password(self, origin: str, label: str, login: PasswordLogin) -> None:
         self._put(
@@ -345,7 +408,7 @@ class LocalVault:
     def remove(self, origin: str, label: str, kind: str | None = None) -> int:
         with self._edit() as data:
             # "passkey" means the agent's passkey wherever its key lives.
-            kinds = ({kind, ENCLAVE} if kind == "passkey" else {kind}) if kind else None
+            kinds = ({kind, ENCLAVE} if kind == "passkey" else _SAME.get(kind, {kind})) if kind else None
             doomed = self._select(data, origin, label, kinds)
             for item_id, _ in doomed:
                 del data["items"][item_id]
@@ -373,6 +436,7 @@ class LocalVault:
             (item_id, item)
             for item_id, item in sorted(self._read()["items"].items())
             if holder in item["keys"] and new_device not in item["keys"] and self._may_approve(device, item["origin"])
+            and (item["kind"] != PHONE_CODE or device.kind == "phone")
         ]
 
     def orphaned_without(self, device_id: str) -> list[tuple[str, str]]:
@@ -417,6 +481,7 @@ class LocalVault:
                 has_password=any(i["kind"] == "password" for i in items),
                 has_totp=any(i["kind"] == "totp" for i in items),
                 passkey_rp_ids=tuple(sorted({i["meta"]["rp_id"] for i in items if i["kind"] in ("passkey", ENCLAVE)})),
+                has_phone_code=any(i["kind"] == PHONE_CODE for i in items),
             )
             for (o, label), items in sorted(grouped.items())
         ]
@@ -437,10 +502,11 @@ class LocalVault:
                     "label": label,
                     "items": [
                         {
-                            "kind": i["kind"],
+                            "kind": "totp" if i["kind"] == PHONE_CODE else i["kind"],
                             "created": i["created"],
                             "approvers": sorted(i["keys"]),
                             **({"rp_id": i["meta"].get("rp_id")} if i["kind"] == "passkey" else {}),
+                            **({"on_phone": True} if i["kind"] == PHONE_CODE else {}),
                             **({"enclave": True} if i["meta"].get("enclave") else {}),
                         }
                         for i in sorted(items, key=lambda i: (i["kind"], i["created"]))
@@ -460,6 +526,15 @@ class LocalVault:
             # Unknown ids are kept: they can be phones paired with another of
             # your machines, whose boxes arrived by sync. A device recorded
             # here that does not count is not unknown, and is left out.
+            if self._devices.known(device_id) is None or self.eligible(device_id, origin)
+        ]
+
+    def phone_codes(self, origin: str, label: str) -> list[SealedCode]:
+        """What a phone needs to compute this login's current code itself. Opens for nobody else."""
+        return [
+            SealedCode(item=item_id, device_id=device_id, data=item["ct"], **box)
+            for item_id, item in self._select(self._read(), origin, label, {PHONE_CODE})
+            for device_id, box in item["keys"].items()
             if self._devices.known(device_id) is None or self.eligible(device_id, origin)
         ]
 

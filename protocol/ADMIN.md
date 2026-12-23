@@ -28,7 +28,7 @@ AdminResult      { v: 1, kind: "admin_result", call_id, broker_id, issued_at, bo
   canonical JSON, sealed to `reply_key` with info
   `{"purpose":"agent-auth/admin-result/v1","call_id":id}`. Check the broker's
   signature and that `call_id` is yours before opening it.
-- Secrets carried in (vault.put, vault.import) are sealed separately to the
+- Secrets carried in (vault.put, vault.import; `vault.import_sealed` carries none the broker can read) are sealed separately to the
   transport key with info `{"purpose":"agent-auth/admin-secret/v1","call_id":id,"field":name}`.
 - `kind` is required and every model forbids extra fields, so an admin call
   never parses as a decision or the other way round, although one key signs both.
@@ -54,10 +54,12 @@ unpairing itself, and a `policy.set_site` / `policy.set_default` whose `set`
 holds only `blocked: true`, `fill_in_browser: false`, `agent_fill: false`,
 `agent_session: false`, `manual_fill: false`, `same_machine: false` or
 `approval: "always"`, or a `methods` list that only takes methods away from
-the ones allowed now, with nothing in `unset`.
+the ones allowed now, with nothing in `unset`; and a `prompts.set` that makes
+the wait longer.
 
 Only the owner may widen: `security.unlock`, `policy.block_remove`,
-`policy.remove_site`, every other policy change, `devices.pair_start`,
+`policy.remove_site`, every other policy change, a `prompts.set` that
+makes the wait shorter, `devices.pair_start`,
 `devices.grant_keys`, and unpairing another approver. From anyone else these
 answer `{ok: false, error: {code: "owner_only"}}`. A second phone, or a Mac
 paired later, is an approver; it is not a second administrator.
@@ -69,8 +71,8 @@ paired later, is an approver; it is not a second administrator.
 - **read**: may be signed by a read session's key. `session.open {read_key, ttl_s}`
   (device key, at most 15 minutes, 4 per device) delegates an ephemeral P-256
   key that the app keeps in memory; reads are signed by it and use it as
-  `reply_key`. Unpairing a device ends its sessions. Sessions live in the
-  daemon's memory and end when it restarts.
+  `reply_key`. Unpairing a device ends its sessions. Sessions survive a
+  restart of the daemon (`admin_sessions.json`: public keys only) until they run out.
 
 ## Ops
 
@@ -90,10 +92,21 @@ paired later, is an approver; it is not a second administrator.
 | `audit.verify` | read | | `intact`, `good_entries`, `head` |
 | `security.lockout` | write | `hours` (1 to 720) | refuses every sign-in until then and ends all grants; never shortens one |
 | `security.unlock` | write | | |
-| `vault.list` | read | `brief`, `query`, `limit` (1 to 1000), `offset` | `accounts[]`, `total` (before paging), `offset`. `brief` leaves out per-item detail; `query` keeps accounts whose site or name contains it |
+| `vault.defaults` | read | | `defaults[]`: `origin`, `label` (the account used there when a request names none), `by` (`agent`, `app` or `computer`), `device_id` and `device` (the approver's name, or null) when `by` is `app`, `at` (seconds), `before` (the label before that, or null) |
+| `vault.set_default` | write | `origin`, `label` (null: no default) | `origin`, `changed`, `default` (a row as in `vault.defaults`, or null). Any approver may, as the agent may. Choosing the one the agent had set leaves `changed` false and `before` as it was, and sets `by`, `device_id` and `at` to this device's. `not_found` if no such account is stored there. Not synced between computers |
+| `requests.accounts` | read | `request_id` | `account`, `others[]` (`label`, `default`): the accounts this waiting request could be made for instead. Empty when it cannot: a code after a password, a fill the person started. `not_found` once it no longer waits |
+| `requests.switch_account` | write | `request_id`, `label` | `switched`, `account`. Approves nothing: the request is withdrawn, and a new one, with another id, comes for that account. Only by a device the site accepts as an approver |
+| `vault.list` | read | `brief`, `query`, `limit` (1 to 1000), `offset` | `accounts[]` (each with `default`), `total` (before paging), `offset`. `brief` leaves out per-item detail; `query` keeps accounts whose site or name contains it |
 | `policy.get` | read | `custom_only` | defaults, `sites[]`, `blocked`, `settable`. With `custom_only`, only sites that have rules of their own |
 | `policy.site` | read | `origin` | `written`, `effective`, `custom`, `accounts[]` for one site, whether or not it has rules |
+| `links.list` | read | | `links[]`: `login` (the address a login is stored for), `address` (where it may be used too), `scope` (`code` or `all`, the password included), `at` (seconds) |
+| `links.remove` | write | `login`, `address` | `removed`. Any approver may. A link is made only by approving a fill request that asks for it |
+| `prompts.get` | read | | `unanswered_wait_s` (how long a site waits after a request nobody answered), `default_s` (30), `min_s` (0), `max_s` (600); `answer_within_s` (how long a request waits for its answer), `answer_default_s` (600), `answer_min_s` (60), `answer_max_s` (1800) |
+| `prompts.set` | write | `unanswered_wait_s` (whole seconds, 0 to 600), `answer_within_s` (whole seconds, 60 to 1800); one or both, and one left out stays as it is | as `prompts.get`. Any approver may lengthen the first or shorten the second; the other way is the owner's. The first applies at once, also to sites already waiting; the second from the next request (not to pairing or key transfers). The wait after a Deny and the limit on prompts are not settable |
 | `chrome.status` | read | | `available`, and when set up: `native_host`, `browsers`, `extensions_allowed` |
+| `vault.import_targets` | read | `origins` (1 to 500) | who an import would be encrypted to: `approvers[]` (each with its keys and the endorsement that vouches for it) and `sites`, by origin: `approvers`, `blocked`, `stored[]` (labels and kinds already there); `phone_codes: true` where items of kind `phone_totp` are understood (a seed sealed to phones only; without it the phone leaves codes out) |
+| `vault.import_sealed` | write | `items` (1 to 500, by item id, as in `vault.json`), `replace`, `source` | `counts`: `password`, `totp`, `passkey`, `skipped`. The phone has already encrypted the items, so the broker never sees a secret. All or nothing per call; sending the same items again changes nothing. Errors: `no_approver`, `approvers_changed` |
+| `vault.saved_codes` | read | `after` (item id, optional) | `codes[]` (at most 100): authenticator seeds of kind `totp` that the asking device has a key for, as ciphertext with that key still sealed to it; `total`, `more`. The phone seals them again as `phone_totp` and sends them with `vault.import_sealed` and `replace` |
 | other vault.*, policy.*, devices.pair_start, devices.grant_keys | | | see `mac_ops.py` |
 
 A caller behind a relay should page: a full `vault.list` or `policy.get` for a
@@ -103,10 +116,10 @@ few hundred accounts does not fit the relay's envelope (below).
 
 | Method and path | Caller |
 |---|---|
-| `POST /v1/mailboxes/{id}/admin` `{envelope}` | device |
+| `POST /v1/mailboxes/{id}/admin` `{envelope}` | device; with `?wait=20` it answers `200 {envelope}` with the result if that comes in time, otherwise (and on a relay from before this) `202`, then ask `/result` |
 | `GET /v1/mailboxes/{id}/admin?wait=25` | broker, returns `{calls: [{id, envelope}]}`; at least once (a call unanswered 5 s after it was handed out is handed out again) |
 | `POST /v1/mailboxes/{id}/admin/{cid}/result` `{envelope}` | broker |
-| `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device, delivered once |
+| `GET /v1/mailboxes/{id}/admin/{cid}/result?wait=25` | device; kept for 5 minutes, so it may be asked for again |
 
 A relay from before this channel answers 404; the app says "update the relay".
 

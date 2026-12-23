@@ -51,8 +51,9 @@ export function Row({
   );
 }
 
-export function Toggle({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
-  return <Switch value={value} onValueChange={onChange} disabled={disabled} />;
+/** `label`: what VoiceOver says it switches. The text beside it is a separate element. */
+export function Toggle({ label, value, onChange, disabled }: { label: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return <Switch accessibilityLabel={label} value={value} onValueChange={onChange} disabled={disabled} />;
 }
 
 export function LinkText({
@@ -118,6 +119,26 @@ export function Button({
   );
 }
 
+/** One of several choices, of which one is taken. */
+export function Chip({ label, selected, disabled, onPress }: { label: string; selected: boolean; disabled?: boolean; onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected, disabled: !!disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={[
+        styles.chip,
+        { borderColor: theme.border, backgroundColor: selected ? theme.accent : theme.card },
+        disabled && !selected ? styles.disabled : null,
+      ]}
+    >
+      <Text style={{ color: selected ? theme.onFill : theme.text }}>{label}</Text>
+    </Pressable>
+  );
+}
+
 /** A text field styled like the rest of the control centre. */
 export function Field(props: TextInputProps) {
   const theme = useTheme();
@@ -141,7 +162,7 @@ export const ago = (unixS: number): string => {
 };
 
 export const duration = (s: number): string =>
-  s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.max(1, Math.floor(s / 60))} min`;
+  [s >= 3600 ? `${Math.floor(s / 3600)} h` : "", s < 3600 || s % 3600 >= 60 ? `${Math.max(1, Math.floor((s % 3600) / 60))} min` : ""].filter(Boolean).join(" ");
 
 export const styles = StyleSheet.create({
   screen: { padding: 20, gap: 8 },
@@ -152,6 +173,7 @@ export const styles = StyleSheet.create({
   title: { fontSize: 16 },
   button: { marginTop: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, alignItems: "center", minHeight: 50, justifyContent: "center" },
   buttonText: { fontSize: 16, fontWeight: "600" },
+  chip: { paddingHorizontal: 14, minHeight: 44, justifyContent: "center", borderRadius: 22, borderWidth: StyleSheet.hairlineWidth },
   link: { minHeight: 44, justifyContent: "center" },
   field: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   disabled: { opacity: 0.4 },

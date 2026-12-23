@@ -1,0 +1,10 @@
+{
+  "name": "credential-exchange",
+  "version": "0.1.0",
+  "description": "Receives logins another password manager exports to agent-auth (iOS Credential Exchange)",
+  "main": "index.ts",
+  "license": "MIT",
+  "author": "agent-auth",
+  "homepage": "https://github.com/TOOPRICEYY/agent-auth",
+  "private": true
+}

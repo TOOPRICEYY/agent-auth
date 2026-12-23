@@ -50,6 +50,7 @@ Site keys are URLs and are reduced to their origin, so
 | `same_machine` | `true`, `false` | `false` | Whether an approver running on the same computer as the agent is accepted. See below |
 | `passkey_button` | text, up to 80 characters | none | The label of the button that starts a passkey sign-in, for sites the built-in patterns do not recognise |
 | `login_url` | an `https://` address on that site | none | The page the broker signs in on. Set, the broker goes there itself and the address the agent gave is not used for signing in. Per site only, never under `[default]`. See below |
+| `fill_in_browser` | `true`, `false` | `true` | Whether this site's login may be used in your own Chrome, each time after an approval. `false` turns off the fill, the hand-over and the passkey there. See below |
 | `manual_fill` | `true`, `false` | `true` | Where `fill_in_browser` is on: whether a fill may be started from the extension's own menu. See below |
 
 **Timed grants.** While a grant is live, the released vault keys stay in the
@@ -69,9 +70,10 @@ declares when pairing. It is a declaration, not proof; the stronger guarantee
 is that the keys are never sealed to it. Details:
 [ARCHITECTURE.md](ARCHITECTURE.md#approvers-phones-macs-and-the-separate-device-rule).
 
-**Filling into your own Chrome.** `fill_in_browser = true` lets the companion
-extension ask to fill that site's stored login into your own browser, after an
-approval on your phone. It is off unless set, for a site or under `[default]`.
+**Filling into your own Chrome.** The companion extension may ask to fill a
+site's stored login into your own browser, after an approval on your phone.
+That is on for every site unless you set `fill_in_browser = false`, for a site
+or under `[default]`.
 Only a password, an authenticator code or a typed code can be filled, and only
 the methods the site's `methods` allow. Where it is on, the agent may also ask
 for a fill of the tab in front (you approve each on the phone, which says the
@@ -103,7 +105,23 @@ what is wrong until the file is fixed; it does not carry on with the old rules.
 **How often the phone can ring.** Whatever the policy, the broker sends at
 most 8 requests to your approvers in any ten minutes and 30 in any hour,
 counting logins, fills, hand-overs and hand-offs together, and a request
-nobody answered makes that site wait five minutes. The count is kept in
+nobody answered makes that site wait 30 seconds. Change that wait, from 0 to 600
+seconds, from the approver app or here:
+
+```toml
+[prompts]
+unanswered_wait_s = 30
+answer_within_s = 600
+```
+
+`answer_within_s` is how long a request waits for your answer before it
+expires: 10 minutes, or anything from 60 to 1800 seconds. It counts for every
+sign-in, fill and hand-off from the next request on, not for pairing a device
+or a key transfer. A request goes away sooner if the agent, or the Chrome it
+is for, stops waiting. An agent whose client gives up on a tool after a minute
+is told "waiting" before that and calls again; you are not asked twice.
+
+The two limits and the wait after a Deny are fixed. The count is kept in
 `prompts.json` and survives a restart.
 
 **What policy cannot protect against.** An agent with a shell as your OS user
@@ -118,6 +136,7 @@ Broker (the `agent-auth` command, the MCP server and the daemon):
 | `AGENT_AUTH_HOME` | `~/.agent-auth` | Where all state lives. Ignored by the broker's own account in separate-user mode, which always uses its own home |
 | `AGENT_AUTH_PORT` | `19876` | Daemon port on `127.0.0.1` |
 | `AGENT_AUTH_CHANNEL` | try `chrome`, then `msedge`, then bundled Chromium | Browser for session profiles: `chrome`, `msedge`, `chromium` (Playwright's own). In separate-user mode an installed browser is used only if root alone can change it |
+| `AGENT_AUTH_BROWSER` | unset | For `agent-auth mcp`: the name of the linked Chrome this agent drives, where several are linked. See [CHROME_EXTENSION.md](CHROME_EXTENSION.md#more-than-one-chrome) |
 | `AGENT_AUTH_CDP` | unset | Attach to a browser you started with `--remote-debugging-port`, e.g. `http://127.0.0.1:9222`. All sessions then share that browser. See the [guide](GUIDE.md#attaching-a-browser-you-started) |
 | `AGENT_AUTH_SYNC_BIND` | the machine's Tailscale IPv4 address | Address for the sync listener. Must be a tailnet or loopback address; anything else is refused |
 
@@ -142,10 +161,12 @@ That keeps out other OS users. It does not keep out programs running as you.
 | `relay.json` | Relay URL, mailbox id, broker token | Yes: lets the holder post requests to your phone |
 | `daemon.token` | Bearer token for the local daemon API | Yes: lets the holder drive your sessions |
 | `browser.token` | Bearer token for the calls the Chrome extension makes (collecting an approved fill or session). The agent's token does not open them | Yes |
+| `links.json` | Addresses you linked on your phone, where a login of another address may be used too | Integrity matters: adding a row widens where a login may go |
 | `prompts.json` | When the approvers were last asked, for the limit on how often the phone can ring | No |
 | `profiles/<name>/` | Each session's browser profile, cookies included | Yes: signed-in sessions |
 | `meta.json` | Session names, last URL, timestamps | Low |
 | `audit.jsonl` | Hash-chained event log, no secrets | Reveals activity |
 | `sync.json`, `sync_key.pem`, `peers.json`, `sync_invite.json` | This machine's sync identity and key, linked computers, a pending invite | Yes: integrity of the synced vault |
 | `chrome.json`, `chrome-native-host` | Which extension ID may connect, and the launcher Chrome starts for it (written by `agent-auth chrome install`) | Integrity matters: see [CHROME_EXTENSION.md](CHROME_EXTENSION.md#what-it-does-not-protect-against) |
-| `daemon.log`, `sync.log` | Logs | Low |
+| `admin_sessions.json` | Open read sessions of approver apps (public keys), so a restart does not cost a Face ID | Integrity: writing it lets someone read what the apps show |
+| `daemon.log`, `daemon.log.1`, `sync.log` | Logs | Low |

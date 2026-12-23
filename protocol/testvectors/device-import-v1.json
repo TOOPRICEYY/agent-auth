@@ -1,0 +1,95 @@
+{
+  "note": "Written by apps/mobile import.test.ts with GEN_VECTORS=1; checked by tests/test_phone_import.py. Fixed, public test keys.",
+  "devices": {
+    "dev_phone": {
+      "sign": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "enc": "ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0A"
+    },
+    "dev_mac": {
+      "sign": "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A",
+      "enc": "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4A"
+    }
+  },
+  "site_public_key": "BOy2ovhseCXucdAiwpufiqNZcVIOw_lzmFVjV2Xq0b0Ura0Ci_umKO11ty48vrHvGS5g9Ss-ICFJffOvswBlUN8",
+  "mac_record": {
+    "device_id": "dev_mac",
+    "name": "Mac mini",
+    "public_key": "BCYe-9NVDPBo7wE-1zZroy9db-VXtLKrzoreWMuhaKVeF4igsppWpqvsQITAyWvT3LymtQfzXb6p6YVwhHnYvck",
+    "enc_public_key": "BL1XFLnCBABBHx5R2_9jZH8F0dcLVfwgDGytEML0YU3B5QSFYvcx9UVzwEIk2XOpFqWfUmqCaAdvwc-pKl8UPxk",
+    "kind": "mac",
+    "machine_id": "machine-1",
+    "endorser_id": "dev_phone",
+    "endorsed_at": 1800000000,
+    "label": "Desk",
+    "endorsement_sig": "SJcklyNeEMcrdq0We3Nxr9B7Gw6MOaG2LcwjPtqtslJ4Y-kqD-zPvUyYzTa9WtM7sW0onbG0qrQr3G_Sfrav5A"
+  },
+  "origins": {
+    "https://GitHub.com/login?x=1#y": "https://github.com",
+    "github.com": "https://github.com",
+    "github.com/login": "https://github.com",
+    "https://a.example:443/": "https://a.example",
+    "https://a.example:8443": "https://a.example:8443",
+    "https://user:pw@a.example/": "https://a.example",
+    "https://a.example.": "https://a.example",
+    "http://a.example": "http://a.example",
+    "https://xn--bcher-kva.example": "https://xn--bcher-kva.example",
+    "https://a_b.example": "https://a_b.example",
+    "https://A.EXAMPLE": "https://a.example"
+  },
+  "items": {
+    "itm_veJfaKPUgHvJ9VPi": {
+      "origin": "https://github.com",
+      "label": "gábe “work”",
+      "kind": "password",
+      "created": 1800000000,
+      "meta": {},
+      "ct": "lRO-0pDaDr9v_ukygiKV8THIFPSZZBDuCKaGSab8IBPYxE4XXA622MRR0kDz-aLO0IGvRW8Ptyzdc0yQTBImzLOE3xH-siV914EO_Ox4pq5o9VUAAA",
+      "keys": {
+        "dev_phone": {
+          "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
+          "ct": "SNnP_PMH4j37PezVjmkk9gHSJBUA5demzBxz6_RuutMlNaTHYShjsFqOAiCpMQSOR0wz-QITBNKdfmrZ"
+        },
+        "dev_mac": {
+          "epk": "BCfTnyVWPWDcZoEQ_IuCTZXRBSvlL2PVIl6oRbSrwpm57Xg0ElzfXMQ7I-QrVXztDvmnjYI4660h7L-VJpRIDFg",
+          "ct": "pY9fLwYCIsMWXX3-e7qMD19u6D99yWMO5bnyvl9iSUF9z_SO1qxwM-OVVEbe5Rx8PcEZv8LcwGJQbiJB"
+        }
+      }
+    },
+    "itm_MI2BaIkOrTxxLr-_": {
+      "origin": "https://github.com",
+      "label": "gábe “work”",
+      "kind": "phone_totp",
+      "created": 1800000000,
+      "meta": {},
+      "ct": "Af0-bu8_IvEjVAiKdmODvU_-61qC1-qT0k_hSuvevAz4PApOGhj5ilsPLRReu0xLuQji-MMBPnHmCSoCt1E2rdMjH_PtbrVi9V2027JPsaWCaNjnoswC_Ee4KKn0rGKnHovszHlBeOw13FlS2j2Vs_PwHg",
+      "keys": {
+        "dev_phone": {
+          "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
+          "ct": "Lq7sbw_edASDvkplMOZV-LiQYWCsgWi-AXMnf3WRxFLSvWOuSCG0YGv16HBHV67NI0vxThcyOrrv5ccK"
+        }
+      }
+    },
+    "itm_kdz5nxsCMvCVz7G7": {
+      "origin": "https://github.com",
+      "label": "gábe “work”",
+      "kind": "passkey",
+      "created": 1800000000,
+      "meta": {
+        "rp_id": "github.com",
+        "credential_id": "Y3JlZC0x",
+        "sign_count": 0
+      },
+      "ct": "12geuWqpziziw3Zr4wi7T7DqkbI1c6KRqxFtJmcfOn4-1UeREBJcYUqxBw9cvLPfbO9QRVHWXikE7bbyNPLzFnVZSORAORrO6E2yYSZTrcxbkGEilrr-wxfJ3rOWQv_TRQfZ3TvY-NvnSBmmeVFM6EDl7VAvrZVo7Vw1jMD_S010iWRP7HbjeqdOrzVCtMLFFZk8yDvM99R-SKu87lcb-PglDyroav_ULK00LOUdJnK6QayG26fKvkgLbXbFhIn0O3u0YLsQvNxQMoYoNpL55tmX2-fZ-hrjLOTY7AYzCcYpwXWO1C0wXcrgCxbx9Un-1zKhzh0tZMY3YKqhPxoCWoC08Hyfp8O-31hlNA1liceD2-UpQpl7_8qilmJdlSawqgfR7d3h4B_ZZT2SYV_hEXPPmwxNrEFZ5fQ3ec8zRw",
+      "keys": {
+        "dev_phone": {
+          "epk": "BEksa7Ljf5MSYDRnNpxOVZSUAhgDMbcAL2YfM3FVHebOpqVZReDkZzlBnFLwQbSH-MwjOHCY5gENLwqXU8_8lTw",
+          "ct": "VhhPcjqxEdb5tQibAqMqFXsIg2T3Pdtx6C8tn1mlUgKR3WlxM1r8Av0imUY2qyqIJYtOsCnzQkAj0N4U"
+        },
+        "dev_mac": {
+          "epk": "BCfTnyVWPWDcZoEQ_IuCTZXRBSvlL2PVIl6oRbSrwpm57Xg0ElzfXMQ7I-QrVXztDvmnjYI4660h7L-VJpRIDFg",
+          "ct": "3SzJW1omzl0Damd9wzNwxQHSwcJJNkMzEvDarmbNtfnlblOHau4X2zi6ldUL6xINBPUyrvarp2rS1EL1"
+        }
+      }
+    }
+  }
+}

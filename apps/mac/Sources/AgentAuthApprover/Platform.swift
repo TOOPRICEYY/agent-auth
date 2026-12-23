@@ -16,6 +16,12 @@ enum Platform {
 
     static let machineID = Machine.fingerprint(ofPlatformUUID: platformUUID())
 
+    /// A sandboxed build (one signed for real use) cannot run other programs
+    /// usefully: whatever it starts is confined to this app's own sandbox, so
+    /// `agent-auth` could not read its files and the administrator's prompt
+    /// would be refused.
+    static let isSandboxed = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+
     static var computerName: String {
         String((Host.current().localizedName ?? "Mac").prefix(60))
     }

@@ -27,7 +27,7 @@ CI runs it on every pull request (`.github/workflows/ci.yml`, job `sandbox`).
 | Mac approver | a second virtual device that pairs as kind `mac` from another machine id | protocol-level only; the Swift app is not run |
 | Agent | an MCP client speaking to `/opt/agent-auth/bin/agent-auth mcp` as `aa-agent` | real |
 | Agent's Chrome | Chromium (Chrome for Testing) as `aa-agent`, its normal profile folder, the extension loaded unpacked, native host from `agent-auth chrome install` | real, except the extension copy is granted localhost up front (the real grant is a click) |
-| Websites | `tests/fakesite.py`: password + TOTP login, a page behind the login, three origins | stand-in |
+| Websites | `tests/fakesite.py`: password + TOTP login, a page behind the login, three origins; `tests/realsites.py`: sign-in pages in the shapes real sites use | stand-in |
 
 The virtual phone counts Face ID prompts (every Keychain read that needs
 authentication) and can be told to cancel the next ones, so the scenarios
@@ -43,7 +43,7 @@ pairing and the import happen in the first two, so a later file cannot be run on
 - `test_10_install_and_pair.py`: installer output, `doctor` clean from the agent's account, the agent cannot read the broker's files, relay over HTTPS, the phone refuses an http relay, pairing through the real QR link.
 - `test_20_agent_login.py`: import from a Bitwarden export over stdin, the agent's tools, a login approved on the phone (one Face ID covers password and TOTP), the push says nothing about the site, browse signed in, deny and lockout, a blocked site never rings the phone.
 - `test_30_control_centre.py`: the Home screen's four reads cost one Face ID, a write costs one more, a Mac approver is pending until confirmed (its answers are passed over meanwhile) and then approves a login, a 673-account import through the relay, a cancelled Face ID, an admin call right after a broker restart.
-- `test_40_chrome_extension.py`: native host for the agent's Chromium, `fill_in_my_browser` (digits match the toolbar, password then code), `sign_in_my_browser` (session hand-over, nothing typed in that Chrome), per-site fill policy, blocked site, deny with "never".
+- `test_40_chrome_extension.py`: native host for the agent's Chromium, `fill_in_my_browser` (digits match the toolbar, password then code), `sign_in_my_browser` (session hand-over, nothing typed in that Chrome), a single-page app and a multi-page sign-in with a code, each on one approval, per-site fill policy, blocked site, deny with "never".
 
 ## What only real Apple hardware can test
 

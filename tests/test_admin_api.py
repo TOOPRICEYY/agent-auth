@@ -93,6 +93,27 @@ def test_session_then_reads(rig):
     assert "security.lockout" in status["data"]["ops"]
 
 
+def test_a_session_outlives_a_restart_of_the_broker(rig, tmp_path):
+    broker, api, app = rig
+    app.open_session(api)
+    kept = (tmp_path / "admin_sessions.json").read_text()
+    assert app.session in kept and "PRIVATE" not in kept
+    again = admin_for(load_broker(tmp_path))
+    assert again is not api
+    assert run(again, app, app.call("devices.list", session=True))["ok"]
+
+    # Ended is ended, after the next restart too.
+    again.end_sessions(app.phone.device_id)
+    third = admin_for(load_broker(tmp_path))
+    assert run(third, app, app.call("devices.list", session=True))["error"]["code"] == "session_expired"
+
+
+@pytest.mark.parametrize("contents", ["", "[{", "{}", '[{"id": "rs_x"}]', "null"])
+def test_a_damaged_sessions_file_only_costs_a_new_session(tmp_path, phone, contents):
+    (tmp_path / "admin_sessions.json").write_text(contents)
+    assert admin_for(load_broker(tmp_path)).sessions == {}
+
+
 def test_session_cannot_write(rig):
     broker, api, app = rig
     app.open_session(api)
@@ -303,8 +324,9 @@ async def test_over_relay(rig):
     assert r.status_code == 200
     out = app.read(r.json()["envelope"], signing.public_key_b64u(broker.key))
     assert out["ok"] and out["data"]["session"]
-    # Delivered once.
-    assert (await dev.get(f"/v1/mailboxes/{mb}/admin/{signed.call.id}/result")).status_code == 204
+    # The app may have lost that answer on the way: asking again gives the same one, for a few minutes.
+    again = await dev.get(f"/v1/mailboxes/{mb}/admin/{signed.call.id}/result")
+    assert again.status_code == 200 and again.json() == r.json()
 
 
 # -- owner-only: a later approver may tighten, never widen ----------------------
@@ -358,6 +380,66 @@ def test_a_later_approver_can_tighten_policy_but_not_relax_it(two):
         assert not out["ok"] and out["error"]["code"] == "owner_only", (op, args, out)
     assert broker.policy.blocked(site)
     assert run(owner, "policy.block_remove", {"origin": site})["ok"] and not broker.policy.blocked(site)
+
+
+def test_the_wait_after_no_answer_is_set_from_the_phone(two, tmp_path):
+    broker, owner, other, run = two
+    site = "https://bank.example"
+    assert run(owner, "prompts.get")["data"] == {"unanswered_wait_s": 30, "default_s": 30, "min_s": 0, "max_s": 600,
+                                                "answer_within_s": 600, "answer_default_s": 600, "answer_min_s": 60, "answer_max_s": 1800}
+    assert run(other, "prompts.set", {"unanswered_wait_s": 600})["ok"]  # stricter: any approver
+    broker.budget.unanswered(site)
+    assert "nobody answered" in broker.budget.refusal(site)
+    assert run(other, "prompts.set", {"unanswered_wait_s": 0})["error"]["code"] == "owner_only"
+    for bad in (-1, 601, True, "30", None):
+        assert run(owner, "prompts.set", {"unanswered_wait_s": bad})["error"]["code"] == "bad_args"
+    assert "nobody answered" in broker.budget.refusal(site)
+
+    assert run(owner, "prompts.set", {"unanswered_wait_s": 0})["data"]["unanswered_wait_s"] == 0
+    assert broker.budget.refusal(site) is None  # the site that was waiting is let go too
+    broker.budget.unanswered(site)
+    assert broker.budget.refusal(site) is None
+    row = [r for r in broker.audit.tail(20) if r["event"] == "prompts.changed"][-1]
+    assert (row["before"]["unanswered_wait_s"], row["unanswered_wait_s"], row["device_id"]) == (600, 0, owner.phone.device_id)
+    # Kept across a restart, and not lost when another setting is written.
+    assert run(owner, "policy.set_site", {"origin": site, "set": {"approval": "always"}})["ok"]
+    assert load_broker(tmp_path).policy.unanswered_wait_s == 0
+
+
+def test_the_time_to_answer_is_the_owners_to_lengthen_and_counts_from_the_next_request(two, tmp_path):
+    broker, owner, other, run = two
+    ask = dict(origin="https://bank.example", account="work", methods=[Method.PASSWORD], agent=AgentInfo(client="t", session="s"))
+
+    def lives() -> int:
+        r = broker.approvals.build_request(**ask).request
+        return r.expires_at - r.created_at
+
+    assert lives() == 600
+    assert run(other, "prompts.set", {"answer_within_s": 900})["error"]["code"] == "owner_only"
+    for bad in (59, 1801, True, "600", None):
+        assert run(owner, "prompts.set", {"answer_within_s": bad})["error"]["code"] == "bad_args"
+    assert lives() == 600
+    assert run(other, "prompts.set", {"answer_within_s": 60})["data"]["unanswered_wait_s"] == 30  # shorter is stricter
+    assert lives() == 60
+    # A page may name a shorter time (a passkey's), never one past the owner's.
+    for asked, given in ((30.0, 30), (1195.0, 60)):
+        r = broker.approvals.build_request(**ask, answer_within_s=asked).request
+        assert r.expires_at - r.created_at == given
+    # Both at once is one change: if either part is not theirs to make, neither happens.
+    assert run(other, "prompts.set", {"answer_within_s": 90, "unanswered_wait_s": 60})["error"]["code"] == "owner_only"
+    assert broker.policy.unanswered_wait_s == 30
+    assert run(owner, "prompts.set", {"answer_within_s": 1800, "unanswered_wait_s": 60})["ok"]
+    assert lives() == 1800
+    again = load_broker(tmp_path).policy
+    assert (again.answer_within_s, again.unanswered_wait_s) == (1800, 60)
+    assert run(owner, "prompts.set", {})["error"]["code"] == "bad_args"
+
+
+def test_a_read_session_cannot_change_the_wait(rig):
+    broker, api, app = rig
+    app.open_session(api)
+    out = run(api, app, app.call("prompts.set", {"unanswered_wait_s": 0}, session=True))
+    assert out["error"]["code"] == "needs_presence" and broker.policy.unanswered_wait_s == 30
 
 
 def test_an_approver_can_remove_itself_and_the_owner_can_remove_anyone(two):

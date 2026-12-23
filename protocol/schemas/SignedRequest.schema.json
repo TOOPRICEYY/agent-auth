@@ -36,6 +36,22 @@
           "title": "Broker Id",
           "type": "string"
         },
+        "codes": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SealedCode"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With wants_otp: seeds the phone can compute the code from itself. Absent when there are none.",
+          "title": "Codes"
+        },
         "created_at": {
           "description": "Unix seconds.",
           "title": "Created At",
@@ -140,6 +156,43 @@
       ],
       "title": "Method",
       "type": "string"
+    },
+    "SealedCode": {
+      "additionalProperties": false,
+      "description": "An authenticator seed only this phone can open. It answers with the current code, in `otp`, and never with the key.\n\nAn app from before this existed ignores it and shows its field for typing a code.",
+      "properties": {
+        "ct": {
+          "title": "Ct",
+          "type": "string"
+        },
+        "data": {
+          "description": "base64url nonce || ciphertext of the seed, as the vault stores it.",
+          "title": "Data",
+          "type": "string"
+        },
+        "device_id": {
+          "title": "Device Id",
+          "type": "string"
+        },
+        "epk": {
+          "description": "With ct: the seed's key, sealed to the phone under sealed.code_key_info.",
+          "title": "Epk",
+          "type": "string"
+        },
+        "item": {
+          "title": "Item",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "device_id",
+        "epk",
+        "ct",
+        "data"
+      ],
+      "title": "SealedCode",
+      "type": "object"
     },
     "WebAuthnOp": {
       "enum": [

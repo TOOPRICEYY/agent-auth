@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+import httpx
 
 from agent_auth import BASE, HOME, auth_headers, ensure_home
 
+
+# Exit status of a daemon that found another one on its port. Not a failure:
+# whoever started it waits for the other.
+ALREADY_RUNNING = 75
+
+# macOS: the installer has launchd run the broker (scripts/install-separate-user.sh).
+# launchd waits ten seconds before starting again what has just stopped.
+BOOT_SERVICE = Path("/Library/LaunchDaemons/com.agentauth.broker.plist")
+BOOT_SERVICE_WAIT_S = 20.0
 
 # No proxy for localhost, whatever the environment says.
 _local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -31,6 +44,8 @@ def ensure_daemon() -> None:
 
     installed = separate.load()
     if installed and not installed.is_service_process():
+        if BOOT_SERVICE.exists() and _soon(BOOT_SERVICE_WAIT_S):
+            return  # the system keeps the broker running: it was starting, or starting again
         _start_as_service_user(installed)
         return
     ensure_home()
@@ -44,13 +59,22 @@ def ensure_daemon() -> None:
     _wait(f"agent-auth daemon failed to start. See {HOME / 'daemon.log'}")
 
 
+def _soon(seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        if daemon_ok():
+            return True
+    return False
+
+
 def _wait(failure: str, proc: subprocess.Popen | None = None) -> None:
     # first run may download Chromium
     for _ in range(180):
         time.sleep(0.5)
         if daemon_ok():
             return
-        if proc is not None and proc.poll() is not None:
+        if proc is not None and proc.poll() not in (None, ALREADY_RUNNING):
             said = proc.stderr.read().decode(errors="replace").strip() if proc.stderr else ""
             raise SystemExit(f"{failure}\n{said}" if said else failure)
     raise SystemExit(failure)
@@ -83,3 +107,48 @@ def _start_as_service_user(installed) -> None:
         "log is daemon.log in that account's ~/.agent-auth; read it with sudo.",
         proc,
     )
+
+
+class AsyncDaemonClient(httpx.AsyncClient):
+    """DaemonClient for calls that wait for the phone. Cancelling one drops its connection, which tells the daemon."""
+
+    def __init__(self, headers, **kwargs):
+        self._headers_now = headers
+        super().__init__(base_url=BASE, headers=headers(), trust_env=False, **kwargs)
+
+    async def request(self, *args, **kwargs) -> httpx.Response:
+        try:
+            return await super().request(*args, **kwargs)
+        except httpx.ConnectError:
+            try:
+                await asyncio.to_thread(ensure_daemon)
+            except (Exception, SystemExit):
+                raise httpx.ConnectError("the agent-auth daemon could not be started") from None
+            self.headers.update(self._headers_now())
+            return await super().request(*args, **kwargs)
+
+
+class DaemonClient(httpx.Client):
+    """Calls to the daemon that start it again if it is not running.
+
+    An agent's tools live as long as the agent does. The daemon may not: it
+    can crash, or be stopped by an upgrade. Without this every tool answers
+    "not running" until the agent itself is restarted. Only a refused
+    connection is tried again, since then nothing was asked yet.
+    """
+
+    def __init__(self, headers, **kwargs):
+        self._headers_now = headers  # called again after a restart: an upgrade may have renewed the token
+        # No proxy from the environment: the token goes to our own daemon only.
+        super().__init__(base_url=BASE, headers=headers(), trust_env=False, **kwargs)
+
+    def request(self, *args, **kwargs) -> httpx.Response:
+        try:
+            return super().request(*args, **kwargs)
+        except httpx.ConnectError:
+            try:
+                ensure_daemon()
+            except (Exception, SystemExit):
+                raise httpx.ConnectError("the agent-auth daemon could not be started") from None
+            self.headers.update(self._headers_now())
+            return super().request(*args, **kwargs)

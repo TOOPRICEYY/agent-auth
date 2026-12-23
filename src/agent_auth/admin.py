@@ -167,20 +167,26 @@ def _pair(
     local_url = None
     if relay_url is None:
         installed = relay_service.load(home)
-        if installed is None:
+        paired = state.load_relay_config(home) or {}
+        if installed is None and paired.get("base_url") and not paired.get("local_url"):
+            # Paired before with a relay elsewhere (--relay): another phone goes
+            # to the same one. Its mailbox exists, so no relay token is needed.
+            relay_url = paired["base_url"]
+        elif installed is None:
             print("No relay is installed on this computer, and none was named.")
             print("Install one:        agent-auth relay install")
             print("Or name one:        agent-auth pair --relay https://your-relay [--relay-token ...]")
             return 1
-        if not installed.url:
+        elif not installed.url:
             print("The relay on this computer has no HTTPS address yet, so a phone cannot reach it.")
             print("Finish its setup (it says what is missing):  agent-auth relay status")
             return 1
-        try:
-            relay_url, relay_token, local_url = installed.url, installed.token(), installed.local_url
-        except relay_service.RelayProblem as e:
-            print(f"Cannot pair: {e}")
-            return 1
+        else:
+            try:
+                relay_url, relay_token, local_url = installed.url, installed.token(), installed.local_url
+            except relay_service.RelayProblem as e:
+                print(f"Cannot pair: {e}")
+                return 1
     relay_url = relay_url.rstrip("/")
     if not _reachable_by_a_phone(relay_url):
         print(
@@ -324,6 +330,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
     import asyncio
 
     from agent_auth.approvals import transfer
+    from agent_auth.approvals.channels.base import ChannelUnavailable
     from agent_auth.approvals.channels.relay import RelayChannel
     from agent_auth.approvals.models import TRANSFER_TTL_S, SignedTransferDecision
     from agent_auth.vault.local import LocalVault
@@ -396,7 +403,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
         log.append("vault.transfer_denied", to=new.device_id, via=holder.device_id)
         print(e)
         return 1
-    except (transfer.TransferRejected, httpx.HTTPError) as e:
+    except (transfer.TransferRejected, ChannelUnavailable, httpx.HTTPError) as e:
         print(f"Transfer failed: {e}")
         return 1
     log.append("vault.keys_transferred", to=new.device_id, via=holder.device_id, items=total)
@@ -578,8 +585,29 @@ def vault_list() -> int:
     if not rows:
         print("The vault is empty. Add a login with `agent-auth vault add <url>`.")
     for a in rows:
-        kinds = [k for k, have in (("password", a.has_password), ("totp", a.has_totp), ("passkey", a.passkey_rp_ids)) if have]
+        kinds = [k for k, have in (("password", a.has_password), ("totp", a.has_totp), ("totp (seed on the phone)", a.has_phone_code), ("passkey", a.passkey_rp_ids)) if have]
         print(f"{a.origin}\t{a.label}\t{', '.join(kinds)}")
+    return 0
+
+
+def vault_default(url: str, label: str | None, *, clear: bool = False) -> int:
+    from agent_auth.approvals.accounts import DefaultAccounts, UnknownAccount
+    from agent_auth.policy.engine import origin_of
+
+    home, origin = ensure_home(), origin_of(url)
+    defaults = DefaultAccounts(home / "default-accounts.json", _vault(home).accounts, AuditLog(home / "audit.jsonl"))
+    if label is not None or clear:
+        try:
+            defaults.set(origin, None if clear else label, by="computer")
+        except UnknownAccount as e:
+            print(f"{e}. `agent-auth vault list` shows what is.")
+            return 1
+    row = defaults.all().get(origin)
+    if row is None:
+        print(f"{origin} has no default account.")
+    else:
+        who = {"agent": "the agent", "app": "an approver app", "computer": "this command"}[row["by"]]
+        print(f"{origin} uses [{row['label']}] when no account is named (set by {who}).")
     return 0
 
 
@@ -749,7 +777,7 @@ def vault_import(
         for skip in preview["skipped"]:
             reason, shown = skip["reason"], skip["origins"]
             more = f" and {len(shown) - 8} more" if len(shown) > 8 else ""
-            say(f"  {reason}: {', '.join(shown[:8])}{more}")
+            say(f"  {skip['count']} x {reason}: {', '.join(shown[:8])}{more}")
     for note in parsed.notes:
         say(f"Note: {note}")
     if has_passkeys:
@@ -814,12 +842,14 @@ def vault_import(
             _sync(home)
         print(json.dumps({"preview": preview, "imported": {
             "passwords": counts["password"], "totps": counts["totp"], "passkeys": counts["passkey"],
-            "already_stored": counts["skipped"], "sites": sorted(selected)}}))
+            "already_stored": counts["skipped"], "logins": counts["logins"], "sites": sorted(selected)}}))
         return 0
     _sync(home)
     print(
         f"\nImported {counts['password']} password(s), {counts['totp']} authenticator seed(s) and "
-        f"{counts['passkey']} passkey(s); {counts['skipped']} already stored and left as they were.\n"
+        f"{counts['passkey']} passkey(s) for {counts['logins']} account(s); {counts['skipped']} already stored and left as they were.\n"
+        f"Not imported: {len(by_origin.keys() - selected)} other site(s) you did not choose, and {len(parsed.skipped)} "
+        f"entries that cannot be (listed above). The vault now holds {len(vault.accounts())} account(s).\n"
         "Each is sealed to your approvers; linked computers receive them on the next sync.\n"
     )
     print(_SHRED)

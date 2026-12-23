@@ -3,14 +3,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 
 import type { ApprovalRequest, FillRequest, HandoffRequest, SessionRequest, TransferRequest } from "@/protocol/types";
-import { RelayRefused, RelayUnreachable } from "@/relay/client";
+import { RelayRefused, RelayUnreachable, RelayUnsure } from "@/relay/client";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
 
 import { isCancelled } from "@/crypto/cancelled";
 import { type RequestKind, findRequest, forgetRequest, relayFor } from "./inbox";
 
 /** Why a request can no longer be answered here. */
-export type Gone = "expired" | "answered" | "missing";
+export type Gone = "expired" | "answered" | "missing" | "unsure";
 
 interface Requests {
   approval: ApprovalRequest;
@@ -49,7 +49,8 @@ export function sendErrorText(e: unknown, pairing?: Pairing): string {
   if (isCancelled(e)) return "Cancelled. Nothing was sent.";
   if (e instanceof RelayUnreachable) {
     const who = pairing ? computerLabel(pairing) : "your computer";
-    return `Could not reach ${who}. Check this phone's connection (and Tailscale, if you use it), then try again. Nothing was sent.`;
+    const outcome = e.mayHaveArrived ? "Your answer may not have arrived." : "Your answer was not sent.";
+    return `${outcome} This phone could not reach ${who}. Check its connection (and Tailscale, if you use it), then try again.`;
   }
   if (e instanceof RelayRefused) {
     if (e.status === 401 || e.status === 403) return "This computer no longer accepts this phone. Pair again.";
@@ -58,7 +59,9 @@ export function sendErrorText(e: unknown, pairing?: Pairing): string {
   return e instanceof Error && e.message ? e.message : "Could not send your answer.";
 }
 
-const RECHECK_MS = 6000;
+const RECHECK_MS = 4000;
+const CONFIRM_GONE_MS = 2500;
+const REACH_AGAIN_MS = 5000;
 
 /**
  * Everything the five request screens share: finding the request, the expiry
@@ -78,10 +81,13 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
   const sending = useRef(false);
   // Set once an answer went out, so the checks below stop judging the request.
   const settled = useRef(false);
+  const quiet = useRef(false);
 
   useEffect(() => {
     let alive = true;
-    setState({ kind: "loading" });
+    // Looking again by itself keeps what is on screen; the button shows that it did something.
+    if (!quiet.current) setState({ kind: "loading" });
+    quiet.current = false;
     (async () => {
       const lookup = await findRequest(id, await loadPairings());
       if (!alive) return;
@@ -101,6 +107,25 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
       alive = false;
     };
   }, [id, kind, follow, attempt]);
+
+  // Tailscale often wakes a few seconds after the app does. Keep looking, so
+  // the request comes up by itself while there is still time to answer it.
+  const unreachable = state.kind === "unreachable" ? state : null;
+  useEffect(() => {
+    if (!unreachable) return;
+    const again = () => {
+      quiet.current = true;
+      setAttempt((n) => n + 1);
+    };
+    const timer = setTimeout(again, REACH_AGAIN_MS);
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") again();
+    });
+    return () => {
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, [unreachable]);
 
   const ready = state.kind === "ready" ? state : null;
   const expiresAt = ready?.request.expires_at;
@@ -126,11 +151,14 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
   useEffect(() => {
     if (!pairing) return;
     let alive = true;
+    // Two in a row: a relay that has just restarted lists nothing until the computer puts the request back.
+    let missing = 0;
     const check = async () => {
       if (sending.current || settled.current) return;
       try {
         const ids = await relayFor(pairing).pendingIds();
-        if (alive && !sending.current && !settled.current && !ids.includes(id)) {
+        missing = ids.includes(id) ? 0 : missing + 1;
+        if (alive && !sending.current && !settled.current && missing >= 2) {
           forgetRequest(id);
           setState({ kind: "gone", why: "answered" });
         }
@@ -138,13 +166,19 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
         // Unreachable right now: the send will say so if it still is.
       }
     };
-    const timer = setInterval(check, RECHECK_MS);
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const timer = setInterval(() => {
+      void check().then(() => {
+        if (alive && missing === 1) again = setTimeout(() => void check(), CONFIRM_GONE_MS);
+      });
+    }, RECHECK_MS);
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") void check();
     });
     return () => {
       alive = false;
       clearInterval(timer);
+      clearTimeout(again);
       sub.remove();
     };
   }, [pairing, id]);
@@ -165,9 +199,18 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
         forgetRequest(id);
         return true;
       } catch (e) {
-        if (e instanceof RelayRefused && (e.status === 409 || e.status === 404 || e.status === 410)) {
+        const refused = e instanceof RelayRefused ? e.status : 0;
+        const live = expiresAt !== undefined && expiresAt > Math.floor(Date.now() / 1000);
+        if (e instanceof RelayUnsure) {
           forgetRequest(id);
-          setState({ kind: "gone", why: e.status === 409 ? "answered" : "expired" });
+          setState({ kind: "gone", why: "unsure" });
+        } else if (refused === 404 && live) {
+          // Withdrawn, or the relay restarted and the computer is about to put
+          // it back. The checks above settle which; until then it can be tried again.
+          setError("Your answer was not taken: the relay does not have this request right now. If it is still open it will be back in a few seconds: try again then.");
+        } else if (refused === 409 || refused === 404 || refused === 410) {
+          forgetRequest(id);
+          setState({ kind: "gone", why: refused === 409 ? "answered" : "expired" });
         } else {
           setError(sendErrorText(e, pairing));
         }
@@ -177,7 +220,7 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
         setBusy(false);
       }
     },
-    [id, pairing],
+    [id, pairing, expiresAt],
   );
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);

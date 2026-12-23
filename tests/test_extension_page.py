@@ -34,7 +34,7 @@ def fill(browser, html: str, what: dict, origin: str = ORIGIN, at: str = ORIGIN,
     )
     if focus:
         page.focus(focus)
-    filled = page.evaluate(f"([origin, what]) => {{ {SOURCE}; return fillFrame(origin, what).filled; }}", [origin, what])
+    filled = page.evaluate(f"([origin, what]) => {{ {SOURCE}; return onPage(origin, 'fill', what)?.filled ?? []; }}", [origin, what])
     values = page.evaluate("Object.fromEntries([...document.querySelectorAll('input')].map(el => [el.name, el.value]))")
     seen = page.evaluate("window.seen")
     page.close()
@@ -113,7 +113,7 @@ def test_a_page_with_only_a_name_box_gets_only_the_name(browser):
 # -- a fill the agent asked for: submitted at once, and only from a form ----------------------
 
 
-def agent_fill(browser, html: str, what: dict):
+def agent_fill(browser, html: str, what: dict, wait_ms: int = 500):
     """Run fillFrame as an agent's fill does. Returns (its answer, what the page saw submitted, the field values)."""
     page = browser.new_page()
     page.route("**/*", lambda route: route.fulfill(body=f"<!doctype html><body>{html}", content_type="text/html"))
@@ -122,9 +122,9 @@ def agent_fill(browser, html: str, what: dict):
         """() => { window.sent = []; document.addEventListener("submit", (e) => {
              e.preventDefault(); window.sent.push(Object.fromEntries(new FormData(e.target))); }); }"""
     )
-    probe = page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", ORIGIN)
-    answer = page.evaluate(f"([origin, what]) => {{ {SOURCE}; return fillFrame(origin, what, {{ submit: true }}); }}", [ORIGIN, what])
-    page.wait_for_timeout(100)  # the submit is queued behind the answer
+    probe = page.evaluate(f"(origin) => {{ {SOURCE}; return onPage(origin, 'look'); }}", ORIGIN)
+    answer = page.evaluate(f"([origin, what]) => {{ {SOURCE}; return onPage(origin, 'fill', what, {{ submit: true }}); }}", [ORIGIN, what])
+    page.wait_for_timeout(wait_ms)  # the submit is queued behind the answer; a code waits a moment for the page to send it itself
     sent = page.evaluate("window.sent")
     values = page.evaluate("Object.fromEntries([...document.querySelectorAll('input')].map(el => [el.name, el.value]))")
     page.close()
@@ -134,18 +134,40 @@ def agent_fill(browser, html: str, what: dict):
 def test_an_agents_fill_submits_the_form_in_the_same_step(browser):
     html = '<form id="search"><input name="q"></form><form><input name="user"><input name="pass" type="password"></form>'
     probe, answer, sent, _ = agent_fill(browser, html, LOGIN)
-    assert probe == {"inputs": 3, "password": True, "passwordInForm": True}
+    assert (probe["inputs"], probe["password"], probe["canSend"]) == (3, True, True)
     assert sorted(answer["filled"]) == ["password", "username"] and answer["submitted"] is True
     # The sign-in form, once, with what was filled; not the other form on the page.
     assert sent == [{"user": "gabriel", "pass": "pw-123"}]
 
 
-def test_an_agents_fill_leaves_a_password_field_outside_a_form_empty(browser):
-    html = '<input name="user"><input name="pass" type="password"><button>Go</button>'
+def test_an_agents_fill_with_no_form_presses_the_sign_in_button(browser):
+    html = """<input name="q" placeholder="Search"><div><input name="user"><input name="pass" type="password">
+      <button>Show</button><button>Sign in with Google</button><button>Forgot password?</button>
+      <button id="go" disabled>Sign in</button></div><script>
+      window.pressed = []; document.querySelectorAll("button").forEach((b) => b.onclick = () => window.pressed.push([b.innerText, document.querySelector("[name=pass]").value]));
+      document.querySelector("[name=pass]").oninput = () => setTimeout(() => { document.getElementById("go").disabled = false; }, 200);</script>"""
+    page = browser.new_page()
+    page.route("**/*", lambda route: route.fulfill(body=f"<!doctype html><body>{html}", content_type="text/html"))
+    page.goto(f"{ORIGIN}/signin")
+    run = lambda call, arg: page.evaluate(f"(what) => {{ {SOURCE}; return {call}; }}", arg)  # noqa: E731
+    assert run(f"onPage('{ORIGIN}', 'look')", None)["canSend"] is True
+    answer = run(f"onPage('{ORIGIN}', 'fill', what, {{ submit: true }})", LOGIN)
+    assert sorted(answer["filled"]) == ["password", "username"] and answer["submitted"] is True
+    page.wait_for_function("window.pressed.length > 0")
+    page.wait_for_timeout(200)
+    assert page.evaluate("window.pressed") == [["Sign in", "pw-123"]]  # that button only, once, after it woke up
+    assert page.input_value("[name=q]") == "" and page.input_value("[name=user]") == "gabriel"
+    # The page did nothing with it: the password does not stay for the agent to read.
+    page.wait_for_function("document.querySelector('[name=pass]').value === ''", timeout=8000)
+    page.close()
+
+
+def test_an_agents_fill_with_nothing_to_send_it_leaves_the_password_out(browser):
+    html = '<input name="user"><input name="pass" type="password"><button>Show</button><a href="#">Forgot?</a>'
     probe, answer, sent, values = agent_fill(browser, html, LOGIN)
-    assert probe["password"] is True and probe["passwordInForm"] is False
-    # Nothing to submit means the password would sit in the page for the agent to read: so nothing, not even the name.
-    assert answer == {"filled": [], "refused": "no_form"}
+    assert probe["password"] is True and probe["canSend"] is False
+    # Nothing to send it with means the password would sit in the page for the agent to read: so nothing, not even the name.
+    assert answer == {"filled": [], "refused": "no_way_on"}
     assert sent == [] and values == {"user": "", "pass": ""}
     # A person's own fill of the same page is unchanged.
     filled, values, _ = fill(browser, html, LOGIN)
@@ -163,8 +185,8 @@ def test_the_look_before_asking_reads_no_values_and_nothing_elsewhere(browser):
     page = browser.new_page()
     page.route("**/*", lambda route: route.fulfill(body='<!doctype html><body><input name="user" value="typed by someone">', content_type="text/html"))
     page.goto(f"{ORIGIN}/signin")
-    assert page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", ORIGIN) == {"inputs": 1, "password": False, "passwordInForm": False}
-    assert page.evaluate(f"(origin) => {{ {SOURCE}; return probeFrame(origin); }}", "https://other.example") is None
+    assert page.evaluate(f"(origin) => {{ {SOURCE}; return onPage(origin, 'look'); }}", ORIGIN) ["inputs"] == 1
+    assert page.evaluate(f"(origin) => {{ {SOURCE}; return onPage(origin, 'look'); }}", "https://other.example") is None
     page.close()
 
 
@@ -174,3 +196,22 @@ def test_an_agents_fill_on_a_username_first_page_sends_that_form_on(browser):
     _, answer, sent, _ = agent_fill(browser, html, login)
     assert answer["filled"] == ["username"] and answer["submitted"] is True
     assert sent == [{"email": "gabriel@example.com"}]
+
+
+def test_a_code_split_over_boxes_is_spread_and_not_sent_twice(browser):
+    boxes = "".join(f'<input name="d{i}" maxlength="1" inputmode="numeric">' for i in range(6))
+    _, answer, sent, values = agent_fill(browser, f"<form>{boxes}<button>Verify</button></form>", {"code": "482913"}, 4700)
+    assert answer["filled"] == ["code"] and "".join(values[f"d{i}"] for i in range(6)) == "482913" and len(sent) == 1
+    # A page that sends the code itself on the last digit is not made to send it again.
+    auto = f"""<form>{boxes}<button>Verify</button></form><script>
+      document.querySelector("[name=d5]").addEventListener("input", (e) => e.target.form.requestSubmit());</script>"""
+    assert len(agent_fill(browser, auto, {"code": "482913"}, 4700)[2]) == 1
+
+
+def test_an_agents_fill_stays_out_of_sign_up_and_picks_the_sign_in_form(browser):
+    sign_up = '<form><input name="email"><input name="a" type="password" autocomplete="new-password"><input name="b" type="password"><button>Create account</button></form>'
+    _, answer, sent, values = agent_fill(browser, sign_up, LOGIN)
+    assert answer == {"filled": [], "refused": "sign_up"} and sent == [] and values == {"email": "", "a": "", "b": ""}
+    both = sign_up + '<form><input name="user"><input name="pass" type="password"><button>Log in</button></form>'
+    _, _, sent, _ = agent_fill(browser, both, LOGIN)
+    assert sent == [{"user": "gabriel", "pass": "pw-123"}]

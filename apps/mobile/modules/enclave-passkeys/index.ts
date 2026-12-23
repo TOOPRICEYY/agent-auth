@@ -15,6 +15,12 @@ interface Native {
   create(credentialId: string): Promise<string>;
   /** Sign `message` (base64url) with SHA-256 ECDSA after Face ID. Returns a DER signature, base64url. */
   sign(credentialId: string, message: string, reason: string): Promise<string>;
+  /**
+   * `sign`, and in the same Face ID the secure-store entry `item`. Rejects with
+   * "one Face ID could not cover both" when the system will not share one.
+   * Absent from an app built before it.
+   */
+  signReading?(credentialId: string, message: string, reason: string, item: string): Promise<{ signature: string; secret?: string }>;
   remove(credentialId: string): Promise<void>;
 }
 
@@ -32,6 +38,13 @@ function need(): Native {
 export const createKey = (credentialId: string) => need().create(credentialId);
 export const signWithKey = (credentialId: string, message: string, reason: string) =>
   need().sign(credentialId, message, reason);
+/** Whether one Face ID can cover the passkey and the approver keys. */
+export const canSignReading = (): boolean => available() && typeof native?.signReading === "function";
+export const signReading = (credentialId: string, message: string, reason: string, item: string) => {
+  const module = need();
+  if (!module.signReading) throw new Error("This build asks for Face ID separately.");
+  return module.signReading(credentialId, message, reason, item);
+};
 export const removeKey = (credentialId: string) => need().remove(credentialId);
 
 export { isCancelled } from "@/crypto/cancelled";

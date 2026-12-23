@@ -66,8 +66,9 @@ It **can**:
 - Call `login` for any site and account in your vault, with a misleading
   `reason`. The phone labels the reason as unverified and shows the origin
   and account from the signed request, which the agent does not control.
-- Spam requests. At most 3 are pending, each expires in 2 minutes, and a Deny
-  locks that site and account out for 10 minutes.
+- Spam requests. At most 3 are pending, each expires after 10 minutes
+  (`answer_within_s`, at most 30), and a Deny locks that site and account out
+  for 10 minutes. See "A request that waits" below.
 - Do anything a signed-in session allows, once a login succeeds or a session
   already exists. Approval covers the login, not the actions after it.
 - Ride a timed grant: while one is live for a site, any login to it goes
@@ -185,7 +186,7 @@ delay messages, so it can deny service. If it runs without
 `RELAY_ADMIN_TOKEN`, anyone who can reach it can create mailboxes.
 
 It **cannot** forge or alter an approval (decisions are signed by the phone
-and bind the request by hash), replay one (single use, 2-minute expiry), read
+and bind the request by hash), replay one (single use, and only until the request expires), read
 released vault keys or one-time codes (sealed to a key made for that one
 request), or substitute its own key during pairing (the phone proves with an
 HMAC that it saw the QR code on your screen).
@@ -231,6 +232,36 @@ If a phone is lost: `agent-auth devices --remove <id>` stops its approvals
 being accepted, but it does not take back what that phone can decrypt. Change
 the passwords and reset the TOTP seeds stored in the vault.
 
+### A request that waits
+
+A request waits 10 minutes for an answer, or as long as you set (1 to 30).
+Longer than the 2 minutes it used to be, which changes this:
+
+- **Approved for nobody, or for a task since dropped.** The request is tied to
+  the agent's call. When the agent stops, cancels, or does not come back for
+  90 seconds, or the Chrome it is for closes, the broker takes the request off
+  the phone and refuses an answer that is already on its way. An agent that
+  keeps waiting for something you no longer want is still answered by an
+  Approve, so the app shows how long ago the request was made. The exception
+  is signing in by hand (`sign_in`): it is not tied to a call, because you
+  tell the agent when you are done.
+- **The page moved on.** An approval names a site and account, not a moment.
+  The tab is checked again after the approval, codes are made after it, and
+  agent-auth's own browser loads a sign-in form afresh if it has stood open
+  for more than two minutes.
+- **More time to guess or copy.** An answer has to be signed by your phone for
+  that one request, so a longer life gives the relay nothing it can use but
+  the chance to deliver a real answer later, up to the expiry. What your
+  answer releases still works once and, for a once-only approval, for two
+  minutes after you give it.
+- **More requests side by side.** Not more than before: at most 3 wait, one
+  for Chrome, and the limit of 8 in ten minutes stands.
+- **A secret page kept longer.** While the agent's own Chrome waits for you it
+  stays paused, for the whole time.
+
+The agent cannot change the setting. Making it longer takes the owner's
+device and Face ID; any approver may make it shorter.
+
 ### Someone with your computer's disk, or a backup
 
 - The vault is unreadable without an approver.
@@ -259,6 +290,19 @@ confirmed by typing at the terminal. Imported passkeys are copies of your own,
 so revoking the agent's copy means revoking yours, and the agent's signature
 counter can diverge from your own device's (see the guide).
 
+### An import received on the phone
+
+With Credential Exchange there is no file. iOS passes the logins from one app
+to the other after you choose both, and the phone encrypts what you pick
+before anything leaves it. What remains exposed:
+
+- The whole export is in the app's memory until you leave the import screen,
+  including logins you do not pick. It is never written down or logged.
+- The computer learns the sites and account names you pick, never the secrets.
+- Any app can offer an export, so the names and addresses in it are only as
+  true as that app. Nothing is ticked for you, and the address each login will
+  be used at is shown before you confirm.
+
 ### A linked sync peer
 
 Sync moves only ciphertext, over Tailscale, between computers you linked with
@@ -284,19 +328,33 @@ yourself.
 ### Filling into your own Chrome
 
 The companion extension ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)) puts a
-stored login into the browser you use yourself, for sites where you set
-`fill_in_browser = true`. What that changes:
+stored login into the browser you use yourself. It may do so for any site
+unless you set `fill_in_browser = false`; the approval on the phone is the
+gate, once for every use. What the default costs: an agent can have the phone
+ask about any site with a stored login, within the prompt budget, where before
+it could for the sites you had named. A request for a typed code, which needs
+nothing stored, is refused for sites with neither a login nor rules of their
+own, so a page the agent opens cannot make the phone ask for a code. What
+the extension changes:
 
 - **For an agent with MCP tools only (level 0): it can ask, and nothing
   more.** `fill_in_my_browser` names a site; the extension acts only on a
   tab Chrome says is on that site (in front or not), and only after
   the phone approves a request that says the agent asked. The answer goes to
-  the extension, and the agent hears how it ended. On by default where
-  `fill_in_browser` is on; `agent_fill = false` per site, the phone's "never
+  the extension, and the agent hears how it ended. On by default;
+  `agent_fill = false` per site, the phone's "never
   for this site", or withholding the extension's site access turns it off.
+- **The agent can change which account a site uses by default.** That is the
+  one setting it can change, and it gives it no reach: it could always name
+  any account it can list, and each sign-in is approved on a screen that names
+  the account. What is left is that you approve for the wrong account out of
+  habit. So a request never changes account once it is on the phone, a change
+  is recorded with who made it and what was there before, and the agent is told
+  which account was used. Picking another account on the phone approves
+  nothing: it takes the request back and has a new one made.
 - **Session hand-over (`sign_in_my_browser`): a session, never a secret.**
   The broker signs in inside its own browser after the phone approves and
-  passes that site's cookies to the extension, sealed to its key from a
+  passes that site's cookies and localStorage to the extension, sealed to its key from a
   one-time sender key that is inside the approved request (so the extension
   can tell the session came from the request the phone saw, and nothing else
   on the computer can substitute a session for an account of its own). The
@@ -318,8 +376,51 @@ stored login into the browser you use yourself, for sites where you set
   This is the one place an approval can put a secret where the agent can read
   it. The agent can read the page it is on, so a password filled at its
   request is readable to it until the form is sent, which the extension does
-  in the same step. This was chosen knowingly, for machines where nobody is
-  at the keyboard. Where it is not acceptable, set `agent_fill = false`.
+  in the same step. A password the page does not take is wiped after six
+  seconds. One approval covers the steps of one sign-in: where the name is
+  asked for first, the password waits in the extension for up to 20 seconds,
+  and is dropped if the tab leaves the site. With `fill="login"` the same
+  goes for an authenticator code, so there the agent could read both.
+  Sending the form at once does nothing against an agent that sees the
+  network: with chrome-devtools-mcp the password was read from the body of the
+  sign-in request, even with page scripts off and headers redacted. This was
+  chosen knowingly, for machines where nobody is at the keyboard. Where it is
+  not acceptable, and for any agent with DevTools-based tools, set
+  `agent_fill = false` and use the hand-over
+  ([details](CHROME_EXTENSION.md#agents-with-devtools)).
+- **Linked addresses: a wider place for one login, by your word only.** A
+  link lets a login stored for one address be used on one other address under
+  the same registered name. It is made only by an approval signed by the
+  owner's device, over a request that names both addresses, and that device
+  has to repeat the stored address in what it signs, so an app that does not
+  show it cannot approve. A link for codes never lets the password go there.
+  What it trusts: that the other address is run by the same people. On a site
+  that rents out names below its own and is missing from the Public Suffix
+  List, a tenant's address could be offered for linking; the phone shows it
+  in full. `links.json` is the broker's; writing it makes a link.
+- **"Text me instead" presses buttons on the site, and nothing else.** Up to
+  three: other ways, the text option, and the site's own confirmation. Only on
+  the address the request named, only after a signed answer, and the one that
+  has the text sent only after a second one, made over the site's own words.
+  Those words come from the page, so a page can lie in them; what it can gain
+  is a text to a number it already has.
+- **Texted codes are only as private as your messages.** agent-auth takes them
+  from your phone, sealed to the extension, and never reads Messages. An
+  agent with access to Messages or mail on the computer can read them there,
+  and with the password already in, that is the whole second factor.
+- **For any program that can reach an open debugging port of that Chrome:
+  every site's session.** Such a port gives out all cookies, the ones pages
+  cannot read included, and can run the extension's own code with its keys.
+  Whether the private key itself can be taken out was not tested.
+- **For an agent behind the guard (`agent-auth chrome guard`), at level 0: not
+  the password either.** The guard owns the agent's Chrome, passes on no tool
+  that runs script or reads network traffic, refuses every call during a fill,
+  and loads the filled page afresh before the agent is back. This relies on
+  chrome-devtools-mcp (a pinned version), on the list of tools in
+  `chrome_guard.py`, and on the site not running the agent's script or showing
+  the password itself. At level 1 it adds nothing: a shell as you can start
+  another Chrome on the same profile. See
+  [CHROME_EXTENSION.md](CHROME_EXTENSION.md#a-chrome-of-the-agents-own-with-a-guard).
 - **For a web page: nothing new to ask with.** Pages cannot message the
   extension. A secret is filled only into frames of the origin Chrome itself
   reports for the tab, which is the origin the phone showed and the stored
@@ -346,9 +447,18 @@ stored login into the browser you use yourself, for sites where you set
 - **The site's own second factor.** If a site pushes to its own authenticator
   app (Duo, Microsoft), you approve that prompt yourself; agent-auth does not
   automate it.
-- **Stored TOTP seeds.** Holding the seed is holding the factor. It stays a
-  second factor only because each use needs your approval. For accounts where
-  that is not enough, do not store the seed.
+- **Stored TOTP seeds.** Holding the seed is holding the factor. Seeds saved
+  from the iPhone app open on phones only: a computer that is taken over gets
+  the one code you approve, and can use that code where it likes for its half
+  minute, but cannot make another. Seeds saved on the computer (`vault add
+  --totp`, a file import, the Mac app) are released to it with an approval, and
+  one that has been taken over by then can keep them. In both cases password and
+  code sit behind the same phone, so whoever can unlock agent-auth there has
+  both. For accounts where that is not enough, do not store the seed.
+- **The QR codes and backup files you import from.** They hold the seeds in the
+  clear or behind a password. The app reads them in memory, deletes its own
+  copies and clears a pasted picture from the clipboard. It cannot delete your
+  screenshot or the file.
 - **Stored passkeys.** In the default vault mode the agent's passkey is a
   software key. It needs the same approval as a password, but it is not bound
   to hardware, and during an approved sign-in it is in the broker's memory and
@@ -398,7 +508,8 @@ that session can. And the approver must be reachable for every sign-in.
    anything that can reset other accounts.
 5. Set `approvers = ["phone"]` for sites that matter, and leave
    `same_machine` off.
-6. Do not store TOTP seeds for accounts whose second factor you rely on.
+6. Do not store TOTP seeds for accounts whose second factor you rely on. If you
+   do store one, do it from the phone, so that the computer never holds it.
    Give the agent an enclave-mode passkey (`passkey add --enclave`) rather
    than a vault one where the site supports passkeys.
 7. Pin the version you run to a commit you reviewed.

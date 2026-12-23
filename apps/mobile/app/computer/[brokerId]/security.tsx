@@ -1,13 +1,16 @@
 import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { Alert, RefreshControl, ScrollView, Text } from "react-native";
+import { Alert, RefreshControl, ScrollView, Text, View } from "react-native";
 
 import { OWNER_ONLY, explain, mayLoosen, useComputer, useRead, useWrite } from "@/admin/hooks";
-import type { Status } from "@/admin/types";
-import { Banner, Button, Heading, Row, styles } from "@/ui/controls";
+import type { PromptRules, Status } from "@/admin/types";
+import { Banner, Button, Chip, Heading, Row, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
 const CHOICES = [1, 8, 24, 72];
+const WAITS = [0, 30, 60, 120, 300, 600];
+const WITHIN = [60, 120, 300, 600, 900, 1800];
+const waitWords = (s: number) => (s === 0 ? "No wait" : s < 60 || s % 60 ? `${s} seconds` : `${s / 60} minute${s === 60 ? "" : "s"}`);
 
 interface Verify {
   intact: boolean;
@@ -27,6 +30,25 @@ export default function Security() {
   const write = useWrite(client);
   const owner = mayLoosen(client) && status.data?.you_are_owner !== false;
   const lockout = status.data?.lockout;
+  // An older computer has no such setting, and says so by not listing it.
+  const hasWait = !!status.data?.ops.includes("prompts.set");
+  const prompts = useRead<PromptRules>(client, "prompts.get", undefined, hasWait);
+  const wait = prompts.data?.unanswered_wait_s;
+  const within = prompts.data?.answer_within_s;
+
+  async function setWait(seconds: number) {
+    const out = await write.run<PromptRules>(`Set the wait after an unanswered request to ${waitWords(seconds).toLowerCase()}`, "prompts.set", { unanswered_wait_s: seconds }, {
+      done: seconds === 0 ? "The agent may ask again at once after a request nobody answered." : `After a request nobody answered, the agent now waits ${waitWords(seconds)}.`,
+    });
+    if (out) prompts.setData(out);
+  }
+
+  async function setWithin(seconds: number) {
+    const out = await write.run<PromptRules>(`Let a request wait ${waitWords(seconds)} for an answer`, "prompts.set", { answer_within_s: seconds }, {
+      done: `From the next request on, you have ${waitWords(seconds)} to answer.`,
+    });
+    if (out) prompts.setData(out);
+  }
 
   async function act(prompt: string, op: string, args: Record<string, unknown>, done: string) {
     if (await write.run(prompt, op, args, { done })) await status.reload();
@@ -76,6 +98,42 @@ export default function Security() {
         </>
       )}
 
+      {hasWait ? (
+        <>
+          {within === undefined ? null : (
+            <>
+              <Heading>Time to answer</Heading>
+              <Text style={{ color: theme.muted }}>
+                How long a sign-in request waits for you before it runs out. Confirming a new device always has 5 minutes.
+                {owner ? "" : ` ${OWNER_ONLY} You can make the time shorter.`}
+              </Text>
+              <Seconds
+                choices={WITHIN}
+                value={within}
+                min={prompts.data?.answer_min_s}
+                max={prompts.data?.answer_max_s}
+                allowed={(s) => !write.busy && (owner || s < within)}
+                onPick={(s) => void setWithin(s)}
+              />
+            </>
+          )}
+          <Heading>When you miss a request</Heading>
+          <Text style={{ color: theme.muted }}>
+            How long the agent must wait before it can ask for the same account again, after a request nobody answered.
+            {owner ? "" : ` ${OWNER_ONLY} You can make the wait longer.`}
+          </Text>
+          <Banner text={prompts.error} />
+          <Seconds
+            choices={WAITS}
+            value={wait}
+            min={prompts.data?.min_s}
+            max={prompts.data?.max_s}
+            allowed={(s) => !write.busy && wait !== undefined && (owner || s > wait)}
+            onPick={(s) => void setWait(s)}
+          />
+        </>
+      ) : null}
+
       <Heading>Audit log</Heading>
       <Text style={{ color: theme.muted }}>
         Each entry holds the hash of the one before it, so an edit or a deletion breaks the chain from that point on.
@@ -98,5 +156,27 @@ export default function Security() {
         (Settings › Show this phone's code), then unpair this one in Devices.
       </Text>
     </ScrollView>
+  );
+}
+
+/** A setting in seconds, as a row of choices. A value set elsewhere that is not among them is shown too. */
+function Seconds(props: {
+  choices: number[];
+  value: number | undefined;
+  min?: number;
+  max?: number;
+  allowed: (seconds: number) => boolean;
+  onPick: (seconds: number) => void;
+}) {
+  const { choices, value, min = 0, max = Infinity } = props;
+  const all = value === undefined || choices.includes(value) ? choices : [...choices, value].sort((a, b) => a - b);
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 4 }}>
+      {all
+        .filter((s) => s === value || (s >= min && s <= max))
+        .map((s) => (
+          <Chip key={s} label={waitWords(s)} selected={s === value} disabled={s !== value && !props.allowed(s)} onPress={() => (s === value ? undefined : props.onPick(s))} />
+        ))}
+    </View>
   );
 }

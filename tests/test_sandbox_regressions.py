@@ -178,3 +178,59 @@ async def test_answer_from_a_device_that_does_not_count_does_not_end_the_login(r
     assert grant.device_id == phone.device_id
     ignored = [json.loads(line) for line in audit._path.read_text().splitlines()]
     assert any(e.get("event") == "approval.ignored" and e.get("device") == waiting.device_id for e in ignored)
+
+
+async def test_a_yes_from_an_approver_without_the_keys_does_not_end_the_login(relay, devices, audit, phone, tmp_path):
+    from agent_auth.vault.base import PasswordLogin, Secret
+    from agent_auth.vault.local import LocalVault
+    from conftest import add_approver
+
+    origin = "https://github.com"
+    vault = LocalVault(tmp_path / "vault.json", devices)
+    vault.set_password(origin, "work", PasswordLogin("me", Secret("pw")))
+    mac = Phone("dev_new_mac", "Mac mini")  # it counts, but was not given the keys yet
+    add_approver(devices, phone, mac, "mac")
+
+    box, brk, dev = relay
+    mb = box["mailbox_id"]
+    svc = ApprovalService(
+        broker_id="brk_test", key=signing.generate_private_key(), devices=devices, audit=audit,
+        channels=[RelayChannel(BASE, mb, box["broker_token"], client=brk)],
+    )
+    asking = asyncio.create_task(svc.request(
+        origin=origin, account="work", methods=[Method.PASSWORD], agent=AgentInfo(client="t", session="s"),
+        keys=vault.key_requests(origin, "work", [Method.PASSWORD]), timeout_s=10,
+    ))
+    for who in (mac, phone):
+        rows = []
+        while not rows:
+            await asyncio.sleep(0.01)
+            rows = (await dev.get(f"/v1/mailboxes/{mb}/requests")).json()["requests"]
+        signed = SignedRequest.model_validate(rows[0]["envelope"])
+        url = f"/v1/mailboxes/{mb}/requests/{signed.request.id}/decision"
+        assert (await dev.post(url, json={"envelope": who.decide(signed).model_dump(mode="json")})).status_code == 202
+    grant = await asking
+    assert grant.device_id == phone.device_id and grant.keys
+    assert [e["why"] for e in audit.tail(20) if e["event"] == "approval.ignored"] == ["holds no key for this login"]
+
+
+def test_whose_yes_is_passed_over(devices, phone):
+    from types import SimpleNamespace as NS
+
+    from agent_auth.approvals.channels.base import cannot_serve
+    from agent_auth.approvals.models import Verdict
+    from conftest import add_approver
+
+    add_approver(devices, phone, Phone("dev_b", "B"))
+
+    def said(who, *, verdict=Verdict.APPROVE, otp=None, holders=(), passkey=None):
+        request = NS(keys=[NS(item="i", device_id=h) for h in holders], webauthn=passkey and NS(device_id=passkey))
+        return cannot_serve(request, NS(device_id=who, verdict=verdict, otp=otp), devices)
+
+    me = phone.device_id
+    assert said("dev_b", holders=[me]) and said("dev_b", passkey=me)
+    assert said("dev_b", holders=[me], verdict=Verdict.DENY) is None  # a No always counts
+    assert said("dev_b", passkey=me, verdict=Verdict.DENY) is None
+    assert said("dev_b", holders=[me], otp="123456") is None  # a typed code needs no key
+    assert said("dev_b", holders=[me, "dev_b"]) is None and said("dev_b") is None
+    assert said("dev_b", holders=["dev_elsewhere"]) is None  # nobody here could do better: refused at once instead

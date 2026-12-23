@@ -3,8 +3,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 
 import { explain, useComputer, useRead } from "@/admin/hooks";
+import { eventWords } from "@/admin/auditWords";
 import type { AuditEntry } from "@/admin/types";
-import { Banner, ago } from "@/ui/controls";
+import { Banner, Chip, ago } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
 interface Page {
@@ -25,6 +26,7 @@ const OUTCOMES: Record<string, { word: string; tone: "ok" | "bad" | "plain" }> =
   "approval.denied": { word: "Denied", tone: "bad" },
   "approval.timeout": { word: "No answer", tone: "bad" },
   "approval.rejected": { word: "Refused by the computer", tone: "bad" },
+  "approval.switched": { word: "Changed to another account", tone: "plain" },
 };
 
 function describe(e: AuditEntry, outcome?: AuditEntry): { title: string; detail: string; tone: "ok" | "bad" | "plain" } {
@@ -46,7 +48,7 @@ function describe(e: AuditEntry, outcome?: AuditEntry): { title: string; detail:
     case "approval.locked_out":
       return { title: `Refused (locked): ${where}`, detail: "", tone: "bad" };
     default:
-      return { title: e.event, detail: where, tone: "plain" };
+      return { title: eventWords(e.event), detail: where, tone: "plain" };
   }
 }
 
@@ -97,16 +99,15 @@ export default function History() {
     <View style={{ flex: 1 }}>
       <View style={local.filters}>
         {FILTERS.map((f) => (
-          <Pressable
+          <Chip
             key={f.label}
+            label={f.label}
+            selected={f === filter}
             onPress={() => {
               setExtra([]);
               setFilter(f);
             }}
-            style={[local.chip, { borderColor: theme.border, backgroundColor: f === filter ? theme.accent : theme.card }]}
-          >
-            <Text style={{ color: f === filter ? theme.onFill : theme.text }}>{f.label}</Text>
-          </Pressable>
+          />
         ))}
       </View>
       <Banner text={page.error ?? error} />
@@ -151,7 +152,6 @@ export default function History() {
 
 const local = StyleSheet.create({
   filters: { flexDirection: "row", gap: 8, padding: 16, paddingBottom: 0 },
-  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
   row: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, gap: 2 },
   detail: { fontFamily: "Menlo", fontSize: 12, marginTop: 6 },
 });

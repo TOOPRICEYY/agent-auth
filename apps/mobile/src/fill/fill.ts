@@ -2,11 +2,12 @@ import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import type { Releaser } from "../approvals/decide";
+import { hasPhoneCode, phoneCode } from "../approvals/phoneCode";
 import { verifyObject } from "../crypto/p256";
 import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
-import type { FillDecision, FillRequest, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
+import type { FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
 
 /**
  * Filling a login into the person's own Chrome. Twin of
@@ -70,18 +71,60 @@ export function checkFill(
   if (nowS >= request.expires_at) return "expired";
   if (!/^\d{4}$/.test(request.browser.code) || request.methods.length === 0) return "malformed";
   if (request.methods.some((m) => !FILLABLE.has(m))) return "malformed";
+  if (!linkMakesSense(request) || !textMakesSense(request)) return "malformed";
   return null;
+}
+
+/**
+ * A login saved for one address, asked for by a page on another. The computer
+ * may only ask for that by naming both and saying how they are linked, and a
+ * link for codes never carries a password.
+ */
+function linkMakesSense(request: FillRequest): boolean {
+  const { login_origin, link, code_origins = [] } = request;
+  if (!Array.isArray(code_origins) || code_origins.some((o) => typeof o !== "string")) return false;
+  if (login_origin === undefined) return link === undefined;
+  if (typeof login_origin !== "string" || !login_origin || login_origin === request.origin) return false;
+  if (link === "code") return !request.methods.includes("password");
+  return link === "ask" || link === "all";
+}
+
+/** Texting a code: only for a code alone that the agent asked for, and either still to be asked of the site or done. */
+function textMakesSense(request: FillRequest): boolean {
+  const { can_text, text_offer, texted } = request;
+  if (can_text === undefined && text_offer === undefined && texted === undefined) return true;
+  if (!askedByAgent(request) || request.methods.length !== 1 || request.methods[0] !== "otp") return false;
+  if (texted !== undefined) return texted === true && can_text === undefined && text_offer === undefined;
+  if (can_text !== true) return false;
+  if (text_offer === undefined) return true;
+  const { button, says } = text_offer ?? {};
+  return typeof button === "string" && button.trim() !== "" && button.length <= 80 && typeof says === "string" && says.length <= 500;
+}
+
+/** Whether `next` carries on after `asked` was answered with "text me instead". */
+export const continuesTexting = (asked: FillRequest, next: FillRequest): boolean =>
+  next.id !== asked.id &&
+  next.broker_id === asked.broker_id &&
+  next.origin === asked.origin &&
+  next.account === asked.account &&
+  next.created_at >= asked.created_at &&
+  (next.texted === true || (next.text_offer !== undefined && asked.text_offer === undefined));
+
+/** How far an approval may link the two addresses. A password in the request needs the wider link. */
+export function linkChoices(request: FillRequest): LinkScope[] {
+  if (request.link !== "ask") return [];
+  return request.methods.includes("password") ? ["all"] : ["code", "all"];
 }
 
 /** True when nobody at the browser asked: the agent did. Anything but "agent" is a person. */
 export const askedByAgent = (request: FillRequest): boolean => request.asked_by === "agent";
 
 /** For the screen: what will be put into Chrome, in words. */
-export function fillWhat(request: FillRequest): string {
+export function fillWhat(request: FillRequest, fromThisPhone = false): string {
   const parts: string[] = [];
   if (request.methods.includes("password")) parts.push("your username and password");
   if (request.methods.includes("totp")) parts.push("an authenticator code");
-  if (request.methods.includes("otp")) parts.push("the code you type below");
+  if (request.methods.includes("otp")) parts.push(fromThisPhone ? "one authenticator code from this phone" : "the code you type below");
   return parts.join(" and ");
 }
 
@@ -100,6 +143,25 @@ export function macInput(decision: Omit<FillDecision, "browser_mac"> | FillDecis
   return canonicalBytes({ purpose: "agent-auth/fill-mac/v1", decision: body });
 }
 
+/** "Text me instead": nothing is shared, so it is a deny that says what to do next. */
+export function buildTextInstead(request: FillRequest, deviceId: string, nowS: number): FillDecision {
+  if (!request.can_text) throw new Error("This site did not offer to text a code.");
+  return {
+    v: 1,
+    kind: "browser_fill",
+    request_id: request.id,
+    request_hash: sha256B64u(canonicalBytes(request)),
+    verdict: "deny",
+    device_id: deviceId,
+    decided_at: nowS,
+    keys: [],
+    otp: null,
+    asked_by: "agent",
+    instead: "text",
+    browser_mac: "",
+  };
+}
+
 export function buildFillDecision(
   request: FillRequest,
   deviceId: string,
@@ -108,21 +170,29 @@ export function buildFillDecision(
   /** The extension, as pinned by this phone's camera. Required to approve. */
   pinned?: BrowserCard,
   releaser?: Releaser,
+  /** Typed by the owner. Left out, a phone that holds the login's seed works the code out. */
   otp?: string,
   /** With a deny of an agent's request: tell the broker the agent may not ask on this site again. */
   neverForAgent = false,
+  /** With an approval of a request to link two addresses: how far. */
+  link?: LinkScope,
 ): FillDecision {
   const approve = verdict === "approve";
+  if (approve && request.text_offer) throw new Error("There is nothing to fill in yet.");
   const keys: ReleasedKey[] = [];
   let sealedOtp = null;
   if (approve) {
     if (!pinned || !releaser) throw new Error("Scan the code in Chrome's agent-auth extension first.");
     if (!browserMatches(request, pinned)) throw new FillMismatch();
-    if (request.wants_otp && !otp?.trim()) throw new Error("Type the code first.");
+    const choices = linkChoices(request);
+    if (choices.length > 0 && (!link || !choices.includes(link))) throw new Error("Choose what the two addresses share first.");
+    const code = otp?.trim() || (hasPhoneCode(request, deviceId) ? phoneCode(request, deviceId, releaser, nowS) : "");
+    if (request.wants_otp && !code) throw new Error("Type the code first.");
     for (const k of request.keys.filter((k) => k.device_id === deviceId)) {
       // Opened under the site and account on screen, as for any sign-in, so
-      // a request that shows one site cannot carry another site's key.
-      const key = releaser.open({ epk: k.epk, ct: k.ct }, vaultKeyInfo(request.origin, request.account, k.item));
+      // a request that shows one site cannot carry another site's key. When
+      // the login is saved for another address, that one is on screen too.
+      const key = releaser.open({ epk: k.epk, ct: k.ct }, vaultKeyInfo(request.login_origin ?? request.origin, request.account, k.item));
       try {
         // Sealed to the pinned key, not the one in the request. They are equal
         // (checked above); using the pin makes that structural.
@@ -131,8 +201,8 @@ export function buildFillDecision(
         key.fill(0);
       }
     }
-    if (request.wants_otp && otp) {
-      sealedOtp = seal(pinned.enc_public_key, utf8(otp.trim()), fillOtpInfo(request.id), releaser.random);
+    if (request.wants_otp && code) {
+      sealedOtp = seal(pinned.enc_public_key, utf8(code), fillOtpInfo(request.id), releaser.random);
     }
   }
   const body: Omit<FillDecision, "browser_mac"> = {
@@ -148,6 +218,8 @@ export function buildFillDecision(
     // Only for a request the agent started, so answers to everything else
     // are byte for byte what they were before the agent could ask.
     ...(askedByAgent(request) ? { asked_by: "agent" as const, never_for_agent: !approve && neverForAgent } : {}),
+    ...(approve && request.login_origin !== undefined ? { login_origin: request.login_origin } : {}),
+    ...(approve && request.link === "ask" ? { link } : {}),
   };
   const mac = pinned ? b64uEncode(hmac(sha256, b64uDecode(pinned.pin), macInput(body))) : "";
   return { ...body, browser_mac: mac };

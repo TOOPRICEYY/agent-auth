@@ -47,6 +47,20 @@ class WrappedKey(BaseModel):
     ct: str
 
 
+class SealedCode(BaseModel):
+    """An authenticator seed only this phone can open. It answers with the current code, in `otp`, and never with the key.
+
+    An app from before this existed ignores it and shows its field for typing a code.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    item: str
+    device_id: str
+    epk: str = Field(description="With ct: the seed's key, sealed to the phone under sealed.code_key_info.")
+    ct: str
+    data: str = Field(description="base64url nonce || ciphertext of the seed, as the vault stores it.")
+
+
 class ReleasedKey(BaseModel):
     """The same key on its way back, re-sealed by the phone to the request's reply key."""
 
@@ -104,11 +118,12 @@ class WebAuthnResult(BaseModel):
     public_key: str = Field(default="", description="create: the new key, uncompressed P-256 point, base64url.")
 
 
-def _omit_absent_webauthn(data: dict) -> dict:
+def _omit_absent(data: dict) -> dict:
     # Absent, not null, when unused: older approver apps sign and hash the
-    # messages without this field, and those bytes must not change.
-    if data.get("webauthn") is None:
-        data.pop("webauthn", None)
+    # messages without these fields, and those bytes must not change.
+    for name in ("webauthn", "codes"):
+        if data.get(name) is None:
+            data.pop(name, None)
     return data
 
 
@@ -137,10 +152,13 @@ class ApprovalRequest(BaseModel):
     webauthn: WebAuthnRequest | None = Field(
         default=None, description="Enclave mode only: a passkey ceremony the approver performs. Absent otherwise."
     )
+    codes: list[SealedCode] | None = Field(
+        default=None, description="With wants_otp: seeds the phone can compute the code from itself. Absent when there are none."
+    )
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
-        return _omit_absent_webauthn(handler(self))
+        return _omit_absent(handler(self))
 
 
 class SignedRequest(BaseModel):
@@ -173,7 +191,7 @@ class Decision(BaseModel):
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
-        return _omit_absent_webauthn(handler(self))
+        return _omit_absent(handler(self))
 
 
 class SignedDecision(BaseModel):
@@ -209,6 +227,12 @@ class TransferItem(BaseModel):
     account: str
     epk: str
     ct: str
+    # Absent for every other item, so that those requests keep their bytes.
+    code: bool | None = Field(default=None, description="true: a seed that stays on phones; sealed under sealed.code_key_info.")
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        return {k: v for k, v in handler(self).items() if v is not None}
 
 
 class TransferRequest(BaseModel):
@@ -288,7 +312,6 @@ class SignedTransferDecision(BaseModel):
 # the computer carries only boxes it cannot open. A separate `kind` again: an
 # approval to fill Chrome must never be readable as an approval for the agent.
 
-FILL_TTL_S = 120
 
 
 class FillBrowser(BaseModel):
@@ -298,6 +321,14 @@ class FillBrowser(BaseModel):
     enc_public_key: str = Field(description="The extension's P-256 key. The phone seals only to a key it has pinned.")
     nonce: str = Field(description="base64url, 16 random bytes from the extension. Ties the answer to its question.")
     code: str = Field(description="Four digits the extension shows. The phone shows them too, to be compared.")
+
+
+class TextOffer(BaseModel):
+    """What the page shows where it can text a code. The site's own words, unverified."""
+
+    model_config = ConfigDict(extra="forbid")
+    button: str = Field(max_length=80, description="The button that has the text sent.")
+    says: str = Field(default="", max_length=500, description="What stands beside it: the masked number, what pressing it agrees to.")
 
 
 class FillRequest(BaseModel):
@@ -321,6 +352,39 @@ class FillRequest(BaseModel):
     )
     reason: str = Field(default="", max_length=200, description="The agent's own words. Unverified.")
     tab_title: str = Field(default="", max_length=120, description="The tab's title as Chrome reports it. Set by the page.")
+    # The rest are absent from the message when unused, so that the bytes of every other request stay as
+    # they always were.
+    login_origin: str | None = Field(
+        default=None, description="Where the login is stored, when that is not `origin`. The vault keys are bound to it."
+    )
+    link: Literal["ask", "code", "all"] | None = Field(
+        default=None,
+        description="With login_origin. ask: the two addresses are not linked for this yet, and approving links them. "
+        "code, all: they are, for codes only or for the password too.",
+    )
+    code_origins: list[str] | None = Field(
+        default=None, description="Linked addresses where the authenticator code of this approval may be filled as well."
+    )
+    follows: bool | None = Field(default=None, description="true: the next step of a sign-in whose password was just approved.")
+    codes: list[SealedCode] | None = Field(
+        default=None, description="With wants_otp: seeds the phone can compute the code from itself. Bound to the login's address."
+    )
+    can_text: bool | None = Field(
+        default=None, description="true: the phone may answer `instead: text`, to have the site text a code to its owner first."
+    )
+    text_offer: TextOffer | None = Field(
+        default=None,
+        description="With can_text: the site is one press away from texting a code. No code is asked for yet; "
+        "`instead: text` has the button pressed.",
+    )
+    texted: bool | None = Field(default=None, description="true: the site has just been told to text the code this asks for.")
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        return {k: v for k, v in handler(self).items() if v is not None or k not in _FILL_OPTIONAL}
+
+
+_FILL_OPTIONAL = frozenset({"login_origin", "link", "code_origins", "follows", "can_text", "text_offer", "texted", "codes"})
 
 
 class SignedFillRequest(BaseModel):
@@ -359,6 +423,20 @@ class FillDecision(BaseModel):
         default=False,
         description="With a deny: stop the agent asking for fills on this site at all, until the owner allows it again.",
     )
+    # Sent only in answer to a request that has a login_origin.
+    login_origin: str | None = Field(
+        default=None,
+        description="Echo of request.login_origin: the phone's signed word that its screen showed both addresses. "
+        "An approval without it is refused.",
+    )
+    link: Literal["code", "all"] | None = Field(
+        default=None, description="With an approval of link = ask: what the owner linked the two addresses for."
+    )
+    # Sent only in answer to a request with can_text, with the verdict deny: nothing is released, and whoever does
+    # not know the field takes it for a plain no.
+    instead: Literal["text"] | None = Field(
+        default=None, description="With a deny: have the site text a code instead. The phone is then asked for that one."
+    )
 
 
 class SignedFillDecision(BaseModel):
@@ -380,7 +458,6 @@ class SignedFillDecision(BaseModel):
 # for the extension (it approves only a browser key it has pinned, and MACs the
 # answer for it, as for a fill).
 
-SESSION_TTL_S = 120
 
 
 class SessionRequest(BaseModel):

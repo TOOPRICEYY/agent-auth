@@ -48,6 +48,7 @@ from agent_auth.approvals.models import (
     Verdict,
 )
 
+PHONE_CODE = "phone_totp"  # vault/local.py
 MAX_ITEMS = 1000  # per request; keeps the envelope within the relay's limit
 
 
@@ -79,7 +80,10 @@ def build_request(
         device_id=holder.device_id,
         new_device=NewDevice(device_id=new.device_id, name=new.name, enc_public_key=new.enc_public_key),
         items=[
-            TransferItem(item=item_id, origin=item["origin"], account=item["label"], **item["keys"][holder.device_id])
+            TransferItem(
+                item=item_id, origin=item["origin"], account=item["label"], **item["keys"][holder.device_id],
+                code=True if item["kind"] == PHONE_CODE else None,
+            )
             for item_id, item in items
         ],
     )

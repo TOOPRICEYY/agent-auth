@@ -11,13 +11,15 @@ import asyncio
 import secrets
 import time
 from collections.abc import Callable
+from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth import sealed
 from agent_auth.approvals import signing
+from agent_auth.approvals.accounts import AccountSwitched
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, MalformedAnswer, wait_counted
+from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     AgentInfo,
@@ -31,10 +33,12 @@ from agent_auth.approvals.models import (
     Verdict,
     WebAuthnRequest,
     WrappedKey,
+    SealedCode,
 )
 from agent_auth.audit.log import AuditLog
+from agent_auth.policy.budget import ANSWER_WITHIN_S
 
-REQUEST_TTL_S = 120
+ONCE_S = 120  # how long a once-only approval may be used, from the moment it is given
 # After a Deny, the same origin+account cannot ask again for this long. This is
 # the defence against "push fatigue": an agent (or whoever is steering it)
 # re-asking until the human taps Approve to make it stop.
@@ -89,7 +93,9 @@ class ApprovalService:
         may_approve: Callable[[Device, str], bool] | None = None,
         locked: Callable[[], bool] | None = None,
         budget=None,
+        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
     ):
+        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
         # How often the phone may be rung at all (agent_auth.policy.budget). None: no limit beyond this class's own.
         self._budget = budget
         # Lockout (agent_auth.policy.lockout): while it returns True, nothing is asked and no grant is used.
@@ -112,6 +118,8 @@ class ApprovalService:
         self._pending = 0
         # Requests on their way to an approver now, for the admin apps' "waiting" list.
         self._inflight: dict[str, ApprovalRequest] = {}
+        self._waits: dict[str, list[asyncio.Task]] = {}  # by request id: what listens for its answer
+        self._switched: dict[str, str] = {}  # by request id: the account the owner chose instead
 
     # -- grants ---------------------------------------------------------
 
@@ -182,6 +190,18 @@ class ApprovalService:
             for r in self._inflight.values()
         ]
 
+    def unanswered(self, request_id: str) -> ApprovalRequest | None:
+        return None if request_id in self._used or request_id not in self._waits else self._inflight.get(request_id)
+
+    def switch(self, request_id: str, account: str) -> bool:
+        """End this request, if it still waits; whoever made it gets AccountSwitched (approvals/accounts.py)."""
+        if self.unanswered(request_id) is None or request_id in self._switched:
+            return False
+        self._switched[request_id] = account
+        for task in self._waits[request_id]:
+            task.cancel()
+        return True
+
     def revoke(self, origin: str, account: str | None = None) -> int:
         """End the standing grants for one site (and account), now."""
         kept = [g for g in self._grants if not (g.origin == origin and (account is None or g.account == account))]
@@ -211,10 +231,12 @@ class ApprovalService:
         max_ttl_s: int = 0,
         wants_otp: bool = False,
         keys: list[WrappedKey] | None = None,
+        codes: list[SealedCode] | None = None,
         reply_private: ec.EllipticCurvePrivateKey | None = None,
         webauthn: WebAuthnRequest | None = None,
+        answer_within_s: float | None = None,
     ) -> SignedRequest:
-        now = int(self._clock())
+        now, most = int(self._clock()), self._answer_within_s()
         if webauthn is not None:
             # A passkey signature answers one challenge, so there is nothing a
             # standing grant could reuse, and the key lives on the approver,
@@ -228,7 +250,7 @@ class ApprovalService:
             id=secrets.token_urlsafe(16),
             broker_id=self.broker_id,
             created_at=now,
-            expires_at=now + REQUEST_TTL_S,
+            expires_at=now + int(min(answer_within_s or most, most)),
             origin=origin,
             account=account,
             methods=methods,
@@ -239,6 +261,7 @@ class ApprovalService:
             reply_key=signing.public_key_b64u(reply_private),
             keys=keys or [],
             webauthn=webauthn,
+            codes=(codes or None) if wants_otp else None,
         )
         self._reply_keys[request.id] = reply_private
         return SignedRequest(request=request, sig=signing.sign(self._key, request.model_dump(mode="json")))
@@ -306,7 +329,7 @@ class ApprovalService:
         else:
             # A once-only grant still needs a lifetime: long enough to finish the
             # login it was asked for, short enough to be useless afterwards.
-            expires = now + REQUEST_TTL_S
+            expires = now + ONCE_S
 
         grant = Grant(
             request_id=request.id,
@@ -367,18 +390,22 @@ class ApprovalService:
     def _channels(self) -> list[ApprovalChannel]:
         return self._channel_source()
 
-    def _counts(self, signed_decision: SignedDecision) -> bool:
-        """Signed by an approver that counts? An answer from anything else is passed over, not obeyed."""
+    def _counts(self, request, signed_decision: SignedDecision) -> bool:
+        """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
         decision = signed_decision.decision
         device = self._devices.get(decision.device_id)
         if device is not None and signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
-            return True
+            why = cannot_serve(request, decision, self._devices)
+            if why is None:
+                return True
+            self._audit.append("approval.ignored", request_id=decision.request_id, device=decision.device_id, why=why)
+            return False
         self._audit.append("approval.ignored", request_id=decision.request_id, device=decision.device_id,
                            why="not an approver" if device is None else "bad signature")
         return False
 
-    async def request(self, *, timeout_s: float = REQUEST_TTL_S, **kwargs) -> Grant:
-        """Ask the human and wait. Returns a Grant or raises an ApprovalError."""
+    async def request(self, *, timeout_s: float | None = None, **kwargs) -> Grant:
+        """Ask the human and wait: as long as the owner set, or `timeout_s` if that is shorter. Returns a Grant or raises an ApprovalError."""
         if self._locked():
             self._audit.append("approval.locked_out", origin=kwargs.get("origin", ""), account=kwargs.get("account", ""))
             raise ApprovalDenied("agent-auth is locked from an approver app; every sign-in is refused until it is lifted")
@@ -401,8 +428,9 @@ class ApprovalService:
         if self._budget is not None and (why := self._budget.spend(kwargs.get("origin", ""))):
             self._audit.append("approval.over_budget", origin=kwargs.get("origin", ""))
             raise ApprovalUnavailable(f"{why}. Do not retry; tell the user.")
-        signed_request = self.build_request(**kwargs)
+        signed_request = self.build_request(answer_within_s=timeout_s, **kwargs)
         request = signed_request.request
+        timeout_s = request.expires_at - request.created_at
 
         self._pending += 1
         self._inflight[request.id] = request
@@ -415,11 +443,24 @@ class ApprovalService:
             agent=request.agent.model_dump(),
         )
         try:
-            await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
-            waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=self._counts)) for c in signed_channels]
+            try:
+                await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
+            except ChannelUnavailable as e:
+                if self._budget is not None and not e.may_have_rung:
+                    self._budget.refund()  # nothing rang
+                raise
+            waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=partial(self._counts, request))) for c in signed_channels]
+            self._waits[request.id] = waits
             try:
                 for finished in asyncio.as_completed(waits):
-                    signed_decision = await finished
+                    try:
+                        signed_decision = await finished
+                    except asyncio.CancelledError:
+                        if request.id not in self._switched or asyncio.current_task().cancelling():
+                            raise  # whoever asked has gone
+                    if request.id in self._switched:
+                        self._audit.append("approval.switched", request_id=request.id, origin=request.origin, account=request.account)
+                        raise AccountSwitched(self._switched[request.id])
                     if signed_decision is not None:
                         return self.accept(signed_request, signed_decision)
             finally:
@@ -429,6 +470,9 @@ class ApprovalService:
             if self._budget is not None:
                 self._budget.unanswered(request.origin)
             raise ApprovalTimeout("nobody answered the approval request in time")
+        except ChannelUnavailable as e:
+            self._audit.append("approval.unavailable", request_id=request.id, why=str(e))
+            raise ApprovalUnavailable(str(e)) from e
         except MalformedAnswer as e:
             self._audit.append("approval.rejected", request_id=request.id, why=str(e))
             raise ApprovalRejected(str(e)) from e
@@ -438,6 +482,8 @@ class ApprovalService:
         finally:
             self._pending -= 1
             self._inflight.pop(request.id, None)
+            self._waits.pop(request.id, None)
+            self._switched.pop(request.id, None)
             self._reply_keys.pop(request.id, None)
             for channel in signed_channels:
                 try:
