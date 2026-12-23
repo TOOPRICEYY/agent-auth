@@ -11,6 +11,7 @@ import pytest
 
 from agent_auth.approvals import ask_page
 from agent_auth.approvals.models import SignedRequest, Verdict
+from test_default_account import admin_call, the_request
 from test_extension_e2e import _SKIP, Rig, until
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -87,6 +88,23 @@ def test_a_passkey_is_used_from_the_page(rig):
     assert r.status_code == 202
     until(lambda: "filled" in status(rig), 30, "the page to say so")
     until(lambda: rig.page.title() == "asserted", 10, "the site to take it")
+
+
+def test_another_account_picked_on_the_phone_does_not_use_up_the_pages_limit(rig):
+    open_page(rig)
+    sign_in_button(rig, "spare").click()
+    first = the_request(rig, "spare")["request"]
+    spent = lambda name: len(json.loads((rig.home / name).read_text())["sent"])  # noqa: E731
+    assert spent("page-prompts.json") == spent("prompts.json") == 1
+    assert admin_call(rig, "requests.switch_account", {"request_id": first["id"], "label": "work"})["ok"]
+    second = the_request(rig, "work")["request"]
+    assert second["asked_on"] == "page"
+    assert spent("page-prompts.json") == spent("prompts.json") == 1
+    until(lambda: rig.ask.locator(".code").count() and rig.ask.inner_text(".code") == second["browser"]["code"], 5, "the new digits")
+    assert "“work”" in status(rig)
+    rig.phone_answers_session()
+    until(lambda: ": signed in." in status(rig), 60, "the page to say so")
+    assert "The user chose the account “work”" in status(rig)
 
 
 @pytest.mark.parametrize("how", ["close", "leave", "button"])

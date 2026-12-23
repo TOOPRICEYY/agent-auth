@@ -1124,8 +1124,10 @@ chrome.runtime.onConnect.addListener((port) => {
     const { name } = await ensureKeys();
     let shown = null;
     const show = () => {
-      const code = job?.agent && job.status === "waiting" && job.origin === origin ? job.code : "";
-      if (code !== shown) tell({ type: "asked", code: (shown = code) });
+      const on = job?.agent && job.status === "waiting" && job.origin === origin ? job : { code: "", account };
+      if (shown?.code === on.code && shown.account === on.account) return;
+      shown = { code: on.code, account: on.account }; // another account, once the owner picked one on the phone
+      tell({ type: "asked", ...shown });
     };
     show();
     const showing = setInterval(show, 300);

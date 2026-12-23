@@ -113,6 +113,7 @@ if (window.top === window) {
       say(message.detail, "warn");
       main.replaceChildren(lookAgain());
     } else if (message.type === "asked" && waiting) {
+      waiting.account = message.account;
       say(`Waiting for the owner to approve ${waiting.origin} as “${waiting.account}” on their phone. Keep this page open: closing it takes the request back.`);
       main.replaceChildren(
         ...(message.code
