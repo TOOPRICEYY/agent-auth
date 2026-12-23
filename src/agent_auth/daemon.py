@@ -554,11 +554,35 @@ def _page_note(origin: str, url: str, reason: str, in_a_tab: bool = False) -> st
     path = parts.path or "/"
     if named and (not in_a_tab or path == (urlsplit(named).path or "/")):
         return reason
-    if path == "/" and not parts.query and not reason.lstrip().startswith("["):  # what the agent wrote must not pass for this note
+    if path == "/" and not parts.query and "/" in _pages_used().get(origin, ["/"]) and not reason.lstrip().startswith("["):  # what the agent wrote must not pass for this note
         return reason
+    known = _pages_used().get(origin, [])
+    new = ", NOT the page used before" if known and path not in known else ""
     if len(path) > 78:  # both ends: whose page it is can stand at either
         path = f"{path[:46]}…{path[-31:]}"
-    return f"[page {path}{'?…' if parts.query else ''}] {reason}".strip()
+    return f"[page {path}{'?…' if parts.query else ''}{new}] {reason}".strip()
+
+
+def _pages_used() -> dict[str, list[str]]:
+    """The pages on which a sign-in worked, by site: where the next one is expected. Paths only."""
+    try:
+        found = json.loads((HOME / "sign-in-pages.json").read_text())
+        return {str(o): [str(p) for p in paths] for o, paths in found.items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _page_worked(origin: str, url: str) -> None:
+    from agent_auth.files import write_private
+
+    pages, path = _pages_used(), urlsplit(url).path or "/"
+    if path in pages.get(origin, []):
+        return
+    pages[origin] = [*pages.get(origin, []), path][-5:]
+    try:
+        write_private(HOME / "sign-in-pages.json", json.dumps(pages))
+    except OSError as e:
+        log.warning("could not note a sign-in page: %s", e)
 
 
 @app.post(ADMIN_CALL_PATH)
@@ -2292,6 +2316,8 @@ async def browser_agent_fill_done(body: AgentFillDone):
     known = fills.finish(body.id, body.status, body.detail)
     if known and wish is not None:
         wish.gone.set()  # whatever is still being asked or signed in for it stops, and comes off the phone
+    if known and wish is not None and wish.kind == "session" and body.status == "signed_in":
+        _page_worked(wish.origin, wish.url)
     return {"status": "ok", "known": known}
 
 
