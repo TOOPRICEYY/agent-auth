@@ -24,6 +24,7 @@ import {
   GoneView,
   Loading,
   NoKeysCard,
+  ReasonCard,
   SendingLabel,
   CodeCard,
   ScanButton,
@@ -69,9 +70,9 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
  *
  * A request can come from the agent, with nobody at the browser having
  * clicked. That is a different question ("may the agent be signed in here?")
- * and the screen says so before anything else, in the warning colours, with
- * the agent's reason marked as the agent's own words. Deny then has a second
- * form that ends it for the site.
+ * and the screen says so before anything else, in the warning colours. The
+ * reason given, marked as unverified, is right above the buttons. Deny then
+ * has a second form that ends it for the site.
  */
 export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; id: string }) {
   const theme = useTheme();
@@ -193,12 +194,6 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
               ? "Nobody clicked in Chrome. The agent can read the page it fills, so approve only if you want it signed in here now."
               : sessionAskedBy(request as SessionRequest).body}
           </Text>
-          <Text style={[rs.label, { color: theme.warnText }]}>
-            {mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified)" : "The agent says (unverified)"}
-          </Text>
-          <Text style={[rs.body, rs.left, { color: theme.warnText }]} selectable>
-            {request.reason?.trim() ? `“${request.reason.trim()}”` : "No reason was given."}
-          </Text>
           {request.tab_title?.trim() ? (
             <>
               <Text style={[rs.label, { color: theme.warnText }]}>The page calls itself</Text>
@@ -311,6 +306,13 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
           ) : null}
           <Text style={[rs.small, { color: theme.warnText }]}>Only the first approver paired with this computer can link addresses.</Text>
         </Card>
+      ) : null}
+
+      {agent ? (
+        <ReasonCard
+          reason={request.reason}
+          label={mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified)" : undefined}
+        />
       ) : null}
 
       {keyless ? (

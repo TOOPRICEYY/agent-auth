@@ -181,6 +181,24 @@ export function Card({ children, tone }: { children: ReactNode; tone?: "plain" |
   return <View style={[rs.card, { backgroundColor: tone === "warn" ? theme.warnBg : theme.card, borderColor: border }]}>{children}</View>;
 }
 
+/**
+ * The reason a request came with, in the asker's own words, right above the buttons, so that they are on screen
+ * when the person answers. Set larger than the text around them because they
+ * are the only part that says what this request is for.
+ */
+export function ReasonCard({ reason, label = "The agent says (unverified)" }: { reason: string | undefined; label?: string }) {
+  const theme = useTheme();
+  const said = reason?.trim();
+  return (
+    <Card tone="warn">
+      <Text style={[rs.label, { color: theme.warnText }]}>{label}</Text>
+      <Text style={[rs.body, rs.left, said ? rs.said : null, { color: theme.warnText }]} selectable>
+        {said ? `“${said}”` : "No reason was given."}
+      </Text>
+    </Card>
+  );
+}
+
 /** In place of Approve, on a phone that holds no key for this login (approvals/decide.ts, lacksKeys). */
 export function NoKeysCard() {
   const theme = useTheme();
@@ -320,6 +338,7 @@ export const rs = StyleSheet.create({
   body: { fontSize: 16, textAlign: "center" },
   left: { textAlign: "left" },
   bold: { fontWeight: "700" },
+  said: { fontSize: 19, lineHeight: 26, fontWeight: "600" },
   small: { fontSize: 13 },
   card: { padding: 16, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 8 },
   otp: { fontSize: 28, letterSpacing: 6, borderWidth: 1, borderRadius: 10, padding: 12, textAlign: "center" },
