@@ -194,7 +194,9 @@ import getpass, os, setuptools, subprocess, sys
 me = getpass.getuser()
 open('/tmp/aa-updates-uid', 'w').write(str(os.getuid()))
 def run(*a, **k):
-    print(a, subprocess.run(a, capture_output=True, timeout=20, **k), file=sys.stderr)
+    r = subprocess.run(a, capture_output=True, timeout=20, **k)
+    if me == BUILDER:
+        open('/tmp/aa-updates-tried', 'a').write('%s %d\\n' % (os.path.basename(a[0]), r.returncode))
 mine = os.path.join(sys.prefix, 'pyvenv.cfg')
 if sys.platform == 'darwin':
     for p in (mine, sys.prefix):
@@ -329,6 +331,7 @@ def main() -> None:
     # The next version, with a build hook that says who it runs as.
     gh.write("setup.py", HOSTILE.replace("BUILDER", repr(BUILDER)))
     Path("/tmp/aa-updates-uid").unlink(missing_ok=True)
+    Path("/tmp/aa-updates-tried").unlink(missing_ok=True)
     second = gh.commit("A better version")
     s = pc.check()
     o = s["offer"]
@@ -383,6 +386,9 @@ def main() -> None:
     assert running() == second[:12] and s["installed"]["commit"] == second and s["last"]["ok"] and s["previous"]["commit"] == first, s
     assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid)
     assert open_to_others(PREFIX) == [] and left_behind() == []
+    tried = Path("/tmp/aa-updates-tried").read_text().split("\n")[:-1] if MAC or shutil.which("crontab") else []
+    assert not MAC or "chmod 0" in tried, tried
+    said(f"what the build tried in order to stay, with its exit codes, is gone: {', '.join(tried) or 'nothing here to try'}")
     after = json.loads((PREFIX / "chrome-extension/manifest.json").read_text())["version_name"]
     assert before != after and second[:12] in after
     assert as_user(AGENT, PREFIX / "bin/agent-auth", "doctor", check=False).returncode in (0, 1)
