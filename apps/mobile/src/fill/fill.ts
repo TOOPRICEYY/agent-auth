@@ -7,7 +7,7 @@ import { verifyObject } from "../crypto/p256";
 import { fillKeyInfo, fillOtpInfo, seal, vaultKeyInfo } from "../crypto/sealed";
 import { b64uDecode, b64uEncode, utf8 } from "../protocol/base64url";
 import { canonicalBytes, sha256B64u } from "../protocol/canonical";
-import type { FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
+import type { ApprovalRequest, FillDecision, FillRequest, LinkScope, ReleasedKey, SignedFillRequest, Verdict } from "../protocol/types";
 
 /**
  * Filling a login into the person's own Chrome. Twin of
@@ -109,6 +109,14 @@ export const continuesTexting = (asked: FillRequest, next: FillRequest): boolean
   next.account === asked.account &&
   next.created_at >= asked.created_at &&
   (next.texted === true || (next.text_offer !== undefined && asked.text_offer === undefined));
+
+/** The same, where the computer signs in in its own browser: the code is then asked for by an ordinary request. */
+export const asksForTextedCode = (asked: FillRequest, next: ApprovalRequest): boolean =>
+  next.wants_otp &&
+  next.broker_id === asked.broker_id &&
+  next.origin === asked.origin &&
+  next.account === asked.account &&
+  next.created_at >= asked.created_at;
 
 /** How far an approval may link the two addresses. A password in the request needs the wider link. */
 export function linkChoices(request: FillRequest): LinkScope[] {

@@ -929,11 +929,13 @@ async function agentSession(wish) {
     let second = 0;
     let broken = false;
     let signedIn = false;
+    let wants = "";
     const settledOn = await watch(tabId, site.origin, RESULT_MS, async (documents) => {
       broken = documents.some((d) => d.broken);
       const at = await standingOf(tabId, documents);
       signedIn = at.some((s) => s.signedIn);
       const asks = documents.some((d) => d.signIn);
+      wants = at.find((s) => s.wants)?.wants ?? (documents.some((d) => d.code) ? "a code" : "");
       second = !asks && (at.some((s) => s.second) || documents.some((d) => d.code || (d.texts && !signedIn))) ? second + 1 : 0;
       calm = !asks && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
       return second >= 5 || calm >= (signedIn || broken || answer.second_step ? 5 : 20); // the rest may still be on its way
@@ -944,7 +946,7 @@ async function agentSession(wish) {
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("not_accepted", said);
     } else if (second || (answer.second_step && !broken && !signedIn)) {
-      const said = "Not signed in yet: the site took the login and now asks for a second step, such as a code it sends to the user. Tell the user. Do not choose how the code is sent, and do not enter one.";
+      const said = `Not signed in yet: the site took the login and now wants ${wants || "something more"}. Tell the user. Do not choose how a code is sent, and do not enter one.`;
       Object.assign(mine, { status: "failed", detail: "The agent asked to sign this browser in. The site took the login and now asks for a second step." });
       await done("second_step_needed", `${said} Once the user has chosen how to get the code, fill_in_my_browser with fill=phone_code asks their phone for it.`);
     } else if (broken) {

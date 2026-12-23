@@ -1818,6 +1818,39 @@ async def _look_at_sign_in(broker, origin: str, account, url: str, starting) -> 
         return _Look(trouble=f"agent-auth could not open that page in its own browser ({type(e).__name__}).")
 
 
+async def _have_it_texted(broker, wish, origin: str, account, browser, tab_title: str, page) -> bool:
+    """The site asks how to send a code. Show the owner what it offers and, if they say so, have it texted.
+
+    All of it happens in agent-auth's own browser, and so does typing the code later: nothing that drives the
+    person's Chrome can see it. The question is the one a fill in Chrome asks ("text me instead"), so the phone
+    shows the site's own words, and nothing is released with the answer.
+    """
+    from agent_auth.approvals.fill import FillDenied, FillError, FillTextInstead
+    from agent_auth.approvals.models import Method, TextOffer
+    from agent_auth.approvals.service import ApprovalDenied, ApprovalUnavailable
+    from agent_auth.auth import ask_for_text
+
+    if not broker.policy.for_origin(origin).allows(Method.OTP):
+        return False
+    way = ask_for_text.Way()
+    offer = await ask_for_text.work(page, origin, way)
+    if not offer:
+        return False
+    try:
+        await broker.fills.fill(
+            origin=origin, account=account.label, methods=[Method.OTP], browser=browser, keys=[], asked_by="agent",
+            reason=wish.reason, tab_title=tab_title, follows=True, can_text=True,
+            text_offer=TextOffer(button=offer["button"][:80], says=offer["says"][:500]),
+        )
+    except FillTextInstead:
+        way.agreed = True
+    except FillDenied as e:
+        raise ApprovalDenied(str(e)) from e
+    except FillError as e:
+        raise ApprovalUnavailable(str(e)) from e
+    return way.agreed and await ask_for_text.work(page, origin, way) is not None
+
+
 async def _hand_over_after_look(
     body: SessionIn, broker, wish, origin: str, account, methods, browser, name: str, looking: asyncio.Task, ended
 ) -> dict:
@@ -1845,6 +1878,7 @@ async def _hand_over_after_look(
     except FillError as e:
         return ended("unavailable", str(e))
 
+    broker.agent_fills.goes_on(wish)
     if wish.gone.is_set():
         # Closed in the last moment before the answer: nobody could receive the session.
         grant.keys.clear()
@@ -1864,6 +1898,7 @@ async def _hand_over_after_look(
             agent=AgentInfo(client="chrome-extension", session=name),
             reason=wish.reason,
             grants=[grant],
+            have_it_texted=partial(_have_it_texted, broker, wish, origin, account, browser, body.tab_title),
         )
         if outcome.status == "signed_in" and not outcome.steps:
             # A profile made a moment ago is signed in nowhere. "Nothing asks for a login" means the
@@ -1874,6 +1909,10 @@ async def _hand_over_after_look(
                          "address of the sign-in page itself, or use fill_in_my_browser on the page that shows the form")
         # In front of a second step there is a half-finished session, and it is handed over: the person can then
         # finish in their own tab. It is not called signed in; the extension looks at the page and says what it asks.
+        if outcome.status in ("denied", "no_answer", "unavailable"):
+            # The owner's answer to a later question of this sign-in, or none.
+            broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
+            return ended(outcome.status, f"The site took the login and then wanted a code, but {outcome.detail}. It is not signed in.")
         half = outcome.second_step and any(step.endswith(":advanced") for step in outcome.steps)
         if outcome.status != "signed_in" and not half:
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why=outcome.status)
@@ -2060,8 +2099,7 @@ def _page_ways(origin: str) -> list[dict]:
     for account in broker.vault.accounts(origin):
         passkey = bool(account.passkey_rp_ids) and site.allows(Method.PASSKEY)
         how = []
-        # A code that only the phone can make is not to be had in the middle of a hand-over.
-        if site.agent_session and ISOLATED and _session_methods(site, account) and (passkey or not account.has_phone_code):
+        if site.agent_session and ISOLATED and _session_methods(site, account):
             how.append("session")
         if site.agent_fill and passkey:
             how.append("passkey")

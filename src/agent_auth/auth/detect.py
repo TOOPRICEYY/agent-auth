@@ -127,6 +127,14 @@ async def _visible(page: Any, selector: str) -> bool:
         return False
 
 
+async def asks_for_a_code(page: Any) -> bool:
+    try:
+        await page.evaluate(MARK_DIGITS)
+    except Exception:  # mid-navigation
+        return False
+    return await _visible(page, ONE_TIME_CODE)
+
+
 async def detect(page: Any) -> Challenge:
     try:
         if await page.evaluate(CAPTCHA_ASKS):

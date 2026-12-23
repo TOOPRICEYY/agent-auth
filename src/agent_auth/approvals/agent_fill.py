@@ -413,6 +413,11 @@ class AgentFills:
         self._audit.append("agent_fill.next_step", wish=wish.id, origin=origin, methods=methods)
         return wish
 
+    def goes_on(self, wish: Wish) -> None:
+        """A hand-over was approved. The site may still want a code, so the phone may be asked up to three times more."""
+        wish.follows = True  # too late for another account
+        wish.expires_at = self._clock() + 3 * self._answer_within_s() + (wish.expires_at - self._clock())
+
     def claim_kind(self, wish_id: str, origin: str, kind: str) -> Wish:
         """For a hand-over or a passkey: the extension names the wish and the site its tab is on; the rest is the wish's."""
         wish = self._wish

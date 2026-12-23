@@ -8,7 +8,7 @@
 // one function that uses nothing outside itself. It reads the page and changes
 // nothing.
 
-/** { second: a second step is asked for, signedIn: something only a signed-in page has }. Both false: it does not say. */
+/** { second: a second step is asked for (and `wants`, which kind, in our words), signedIn: something only a signed-in page has }. Both false: it does not say. */
 export function standing() {
   const inside = (el) => globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? el.shadowRoot;
   const below = (root, out = []) => {
@@ -41,7 +41,19 @@ export function standing() {
   const ways = controls.filter(({ el, text }) => (el.matches("input[type=radio], [role=radio]") || shown(el)) && WAY.test(text) && !NOT.test(text));
   // An offer to turn a second step on comes to someone who is signed in.
   const setup = headings.some((t) => /\b(set ?up|turn on|enable|add|protect|enrol?l?|manage|settings)\b/i.test(t));
-  const second = says && ways.length > 0 && !setup;
+  const text = tidy(document.body?.innerText).slice(0, 6000);
+  const box = all.some((el) => el.matches("input[type=text], input[type=tel], input[type=number], input[type=password], input:not([type])") && shown(el) && !/search/i.test(`${el.name} ${el.id} ${el.placeholder}`));
+  const title = [tidy(document.title), ...headings].join(" | ");
+  const wants = setup
+    ? ""
+    : /\b(security|secret|challenge) questions?\b/i.test(title) && box
+      ? "an answer to a security question"
+      : /\bcheck your (e-?mail|inbox)\b|\bconfirm (it |this )?(by|via|in your) e-?mail\b/i.test(title) && !box && /\blink\b/i.test(text)
+        ? "the user to open a link it sent by e-mail"
+        : says && ways.length > 0
+          ? "to know how to send the user a code, or another way to confirm it is them"
+          : "";
+  const second = wants !== "";
 
   // Often folded away in a menu, so these need not be in sight.
   const OUT = /^(sign|log)[ -]?(out|off)\b|\b(sign|log)[ -]?(out|off)$/i;
@@ -49,5 +61,5 @@ export function standing() {
   const MINE = /\b(account|profile|user|avatar) menu\b|\b(my|your|view|edit) (profile|account|dashboard|inbox|orders)\b|^(inbox|dashboard)\b/i;
   const mine = controls.some(({ text }) => MINE.test(text));
   const greets = [...headings, tidy(document.title)].some((t) => /^(welcome( back)?|hello|hi|good (morning|afternoon|evening))\b(?!.*\b(sign|log).?in\b)/i.test(t));
-  return { second, signedIn: !second && (leaves || mine || greets) };
+  return { second, wants, signedIn: !second && (leaves || mine || greets) };
 }

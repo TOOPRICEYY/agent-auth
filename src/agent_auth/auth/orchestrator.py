@@ -19,6 +19,7 @@ when the site wants it, which is what keeps its seed off this computer.
 from __future__ import annotations
 
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,7 +30,7 @@ from agent_auth.approvals.models import AgentInfo, Grant, Method
 from agent_auth.approvals.service import ApprovalError, ApprovalService, outcome_of
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus, asks_own_approval
-from agent_auth.auth.detect import detect_settled
+from agent_auth.auth.detect import asks_for_a_code, detect_settled
 from agent_auth.auth.human import HumanMethod
 from agent_auth.auth.otp import OtpMethod
 from agent_auth.auth.passkey import PasskeyMethod
@@ -145,6 +146,8 @@ class Orchestrator:
         methods = self._plan(ctx)
         if method not in methods:
             methods.append(method)
+        if wants_otp and mine:
+            methods = [method]  # the rest was approved a moment ago: this asks for the code and releases nothing
         return await self.approvals.request(
             origin=ctx.origin,
             account=ctx.account.label,
@@ -187,8 +190,13 @@ class Orchestrator:
         agent: AgentInfo,
         reason: str = "",
         grants: list[Grant] | None = None,
+        have_it_texted: Callable[[Any], Awaitable[bool]] | None = None,
     ) -> LoginOutcome:
-        """`grants` are approvals already given for this very login (a session hand-over's), used before asking."""
+        """`grants` are approvals already given for this very login (a session hand-over's), used before asking.
+
+        `have_it_texted` is for a page that asks how to send a code: it asks the owner, and returns True once the site
+        has sent one. Without it, or if it cannot, that step is left to a person.
+        """
         ctx = AuthContext(
             session=session, page=page, origin=account.origin, account=account, vault=self.vault, policy=self.policy
         )
@@ -210,7 +218,7 @@ class Orchestrator:
             )
             return LoginOutcome(status, detail, tuple(steps), second_step)
 
-        interrupted, reopened = 0, False
+        interrupted, reopened, texted = 0, False, False
         try:
             for _ in range(MAX_STEPS):
                 challenge = await detect_settled(page)
@@ -224,6 +232,17 @@ class Orchestrator:
                     # origin. Until accounts can be linked to an identity provider,
                     # that is a human step rather than a guess.
                     return done("needs_human", f"login moved to {origin_of(page.url)}, which is not this account's origin")
+
+                if challenge is Challenge.SECOND_STEP and steps and have_it_texted and not texted:
+                    try:
+                        texted = await have_it_texted(page)
+                    except ApprovalError as e:
+                        return done(outcome_of(e), str(e))
+                    if texted:
+                        steps.append("texted:advanced")
+                        continue
+                if texted and challenge in (Challenge.UNKNOWN, Challenge.TOTP) and await asks_for_a_code(page):
+                    challenge = Challenge.OTP  # whatever the page calls it, it is the code that was just sent
 
                 if challenge is Challenge.SECOND_STEP:
                     return done("needs_human", SECOND_STEP, second_step=True)
@@ -249,6 +268,8 @@ class Orchestrator:
                     # Asked inside perform(), always, whatever the site's policy
                     # says: the approver must sign, so the approver must be asked.
                     ctx.approvals, ctx.agent, ctx.reason = self.approvals, agent, reason
+                elif method.method is Method.PUSH_2FA and mine:
+                    pass  # this sign-in was approved a moment ago, and the site is asking its owner itself
                 elif site.needs_approval(method.method):
                     asked = time.time()
                     try:
@@ -287,7 +308,9 @@ class Orchestrator:
                 steps.append(f"{method.method.value}:{result.status.value}")
 
                 if result.status is StepStatus.NEEDS_HUMAN:
-                    return done("needs_human", result.detail)
+                    # After the login was taken, whatever else the page wants is a second step that is not finished.
+                    after = any(s.endswith(":advanced") for s in steps) and challenge in (Challenge.PUSH_2FA, Challenge.UNKNOWN)
+                    return done("needs_human", result.detail, second_step=after)
                 if result.status is StepStatus.FAILED:
                     return done("failed", result.detail)
         except PlaywrightError as e:

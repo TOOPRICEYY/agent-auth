@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import time
+
 import pytest
 
 from agent_auth.auth.detect import _standing
-from portal import HOME, QUIET, WAYS, Portal
+from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdict
+from conftest import phone_decide_fill
+from portal import BY_MAIL, HOME, QUIET, WAYS, Portal
 from test_extension_e2e import _SKIP, Rig, until
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -20,6 +25,8 @@ ASKS = {
     "one button": page_of("Shop", "<h2>Two-step verification</h2><p>For your safety.</p><button>Send code</button>"),
     "radios": page_of("Bank", "<h1>Confirm it's you</h1><label><input type=radio name=w> •••• 1234</label><label><input type=radio name=w> g•••@mail.com</label><button>Next</button>"),
     "title only": page_of("Security check", "<p>Choose one</p><a href='#'>Email me a code</a><a href='#'>Call my phone</a>"),
+    "question": page_of("Bank", "<h1>Security question</h1><p>What was your first pet?</p><input name=answer><button>Continue</button>"),
+    "mailed link": page_of("Forum", "<h1>Check your email</h1><p>We sent a link to g•••@mail.com. Open it to go on.</p>"),
     "shadow tree": page_of("x", "<div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML='<h1>Verify your identity</h1><button>Text me a code</button>'</script>"),
 }
 IN = {
@@ -46,7 +53,8 @@ NEITHER = {
 def test_what_a_page_says_of_its_visitor(shared, html, second, signed_in):
     page = shared.context.new_page()
     page.set_content(html)
-    assert page.evaluate(_standing()) == {"second": second, "signedIn": signed_in}
+    said = page.evaluate(_standing())
+    assert (said["second"], said["signedIn"]) == (second, signed_in) and bool(said["wants"]) == second
     page.close()
 
 
@@ -65,7 +73,7 @@ def rig(shared):
     (shared.home / "prompts.json").unlink(missing_ok=True)
     shared.context.clear_cookies()
     shared.site.posts.clear()
-    shared.site.home, shared.site.second_step = HOME, True
+    shared.site.home, shared.site.second_step, shared.site.ways = HOME, True, WAYS
     shared.page.goto(f"{shared.site.origin}/login")
     return shared
 
@@ -78,6 +86,7 @@ def hand_over(rig) -> dict:
 
 
 def test_a_site_that_asks_how_to_send_a_code_is_not_called_signed_in(rig):
+    rig.site.ways = BY_MAIL  # which the phone cannot be asked about yet
     answer = hand_over(rig)
     assert answer["status"] == "second_step_needed" and "Not signed in yet" in answer["detail"], answer
     # The half-finished sign-in is in the person's tab, and nobody chose for them.
@@ -99,6 +108,7 @@ def test_a_page_that_shows_nothing_either_way_is_not_called_signed_in(rig):
 def test_the_sign_in_page_says_the_same(rig):
     from agent_auth.approvals.ask_page import PATH
 
+    rig.site.ways = BY_MAIL
     ask = rig.context.new_page()
     try:
         ask.goto(str(rig.daemon.base_url).rstrip("/") + PATH)
@@ -109,3 +119,107 @@ def test_the_sign_in_page_says_the_same(rig):
         assert "Not signed in yet" in said and "fill_in_my_browser" not in said
     finally:
         ask.close()
+
+
+# -- finishing it from the phone, with the code typed in agent-auth's own browser
+
+
+def asked(rig, model, seen=()):
+    """The next request on the phone, which has to be of this kind."""
+    envelope = until(lambda: next((w["envelope"] for w in rig.relay.get(f"/v1/mailboxes/{rig.mailbox}/requests").json()["requests"]
+                                   if w["envelope"]["request"]["id"] not in seen), None), 60, "the phone")
+    return model.model_validate(envelope)
+
+
+def reply(rig, signed, answer) -> None:
+    r = rig.relay.post(f"/v1/mailboxes/{rig.mailbox}/requests/{signed.request.id}/decision", json={"envelope": answer})
+    assert r.status_code == 202, r.text
+
+
+def fill_answer(rig, signed, **kw) -> dict:
+    from agent_auth.approvals.fill import wire
+
+    said = phone_decide_fill(rig.phone, signed, rig.pin, **kw)
+    return {"decision": wire(said.decision), "sig": said.sig}
+
+
+def up_to_the_choice(rig):
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}/login")
+    first = rig.phone_answers_session()
+    return answer, asked(rig, SignedFillRequest, {first.request.id})
+
+
+def up_to_the_code(rig):
+    answer, choice = up_to_the_choice(rig)
+    reply(rig, choice, fill_answer(rig, choice, text_instead=True))
+    return answer, asked(rig, SignedRequest, {choice.request.id})
+
+
+def test_a_texted_code_finishes_the_sign_in_and_never_enters_chrome(rig):
+    seen_in_chrome: list[str] = []
+    rig.page.on("request", lambda r: seen_in_chrome.append(f"{r.method} {r.url} {r.post_data or ''}"))
+    answer, choice = up_to_the_choice(rig)
+    # The owner sees the site's own words, and nothing has been sent yet.
+    assert choice.request.text_offer.button == "Text to my phone" and choice.request.keys == []
+    assert rig.site.sent() == [] and not answer
+    reply(rig, choice, fill_answer(rig, choice, text_instead=True))
+    code = asked(rig, SignedRequest, {choice.request.id})
+    assert rig.site.sent() == ["text"]
+    assert code.request.wants_otp and [m.value for m in code.request.methods] == ["otp"] and code.request.keys == []
+    reply(rig, code, rig.phone.decide(code, otp=rig.site.code).model_dump(mode="json"))
+    until(lambda: answer, 60, "the agent's answer")
+    assert answer["status"] == "signed_in", answer
+    rig.page.wait_for_url("**/home", timeout=5000)
+    assert "Your health at a glance" in rig.page.inner_text("body")
+    [check] = [form for path, form in rig.site.posts if path.endswith("/check")]
+    assert check == {"code": rig.site.code}, "and the device was not trusted"
+    assert not [r for r in seen_in_chrome if rig.site.code in r or r.startswith("POST")]
+    assert rig.site.code not in json.dumps(answer) + (rig.home / "audit.jsonl").read_text()
+
+
+def test_a_wrong_code_asks_the_phone_again(rig):
+    answer, code = up_to_the_code(rig)
+    reply(rig, code, rig.phone.decide(code, otp="000000").model_dump(mode="json"))
+    again = asked(rig, SignedRequest, {code.request.id})
+    reply(rig, again, rig.phone.decide(again, otp=rig.site.code).model_dump(mode="json"))
+    until(lambda: answer, 60, "the agent's answer")
+    assert answer["status"] == "signed_in" and rig.site.sent() == ["text"], answer
+
+
+def test_an_agent_that_leaves_takes_the_question_about_the_code_along(rig):
+    from agent_auth.approvals.ask_page import PATH
+
+    ask = rig.context.new_page()
+    ask.goto(str(rig.daemon.base_url).rstrip("/") + PATH)
+    ask.get_by_role("button", name=f"Sign in to {rig.site.origin} as work").click()
+    first = rig.phone_answers_session()
+    asked(rig, SignedFillRequest, {first.request.id})
+    ask.close()
+    until(lambda: not rig.pending_ids(), 5, "the request to leave the phone")
+    assert rig.site.sent() == []
+
+
+APP = """<title>Portal</title><h1>Approve the sign-in</h1><p>We sent a notification. Approve the request on your phone.</p>
+<script>setInterval(async () => { if ((await (await fetch("/approved")).text()) === "yes") location = "/home"; }, 300)</script>"""
+
+
+def test_a_prompt_in_the_sites_own_app_is_waited_for(rig):
+    rig.site.ways = APP
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}/login")
+    rig.phone_answers_session()
+    until(rig.site.posts.__len__, 30, "the password to be sent")
+    time.sleep(2)
+    assert not answer and rig.pending_ids() == [], "the owner is asked by the site, not twice"
+    rig.site.approve_all()
+    until(lambda: answer, 60, "the agent's answer")
+    assert answer["status"] == "signed_in", answer
+
+
+# Last: a no quiets the site.
+def test_a_no_to_the_text_or_to_the_code_is_told_as_one(rig):
+    answer, choice = up_to_the_choice(rig)
+    reply(rig, choice, fill_answer(rig, choice, verdict=Verdict.DENY))
+    until(lambda: answer, 30, "the agent's answer")
+    assert answer["status"] == "denied" and "It is not signed in" in answer["detail"], answer
+    assert rig.site.sent() == [] and rig.pending_ids() == []
+    assert rig.page.url.endswith("/login"), "nothing was handed over"

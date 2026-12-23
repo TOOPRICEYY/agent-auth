@@ -9,7 +9,7 @@ import { NextRequest } from "@/approvals/NextRequest";
 import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
 import { hasPhoneCode } from "@/approvals/phoneCode";
 import { useRequest } from "@/approvals/useRequest";
-import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildTextInstead, continuesTexting, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
+import { type BrowserCard, askedByAgent, asksForTextedCode, browserMatches, buildFillDecision, buildTextInstead, continuesTexting, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
 import { buildSessionDecision, sessionAskedBy, sessionWith } from "@/session/session";
 import { findBrowser, pinBrowser } from "@/storage/browserStore";
@@ -46,7 +46,9 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
   return (
     <NextRequest
       pairing={pairing}
-      isNext={(f) => f.kind === "fill" && continuesTexting(asked, f.signed.request)}
+      isNext={(f) =>
+        (f.kind === "fill" && continuesTexting(asked, f.signed.request)) || (f.kind === "approval" && asksForTextedCode(asked, f.signed.request))
+      }
       words={asked.text_offer ? `Asking ${asked.origin} to text you the code…` : `Opening the text option on ${asked.origin}…`}
       waitMs={TEXT_WAIT_MS}
       nothing={{

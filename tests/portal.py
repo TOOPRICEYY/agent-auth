@@ -19,6 +19,7 @@ WAYS = """<title>Portal - Extra Security Required</title><h1>Verify your identit
 <form method="post" action="/Authentication/SecondaryValidation/send">
 <button name="way" value="text">Text to my phone</button><button name="way" value="email">Send to my email</button></form>
 <a href="/Authentication/Logout">Log out</a><footer><a href="/contact">Email us</a></footer>"""
+BY_MAIL = WAYS.replace('<button name="way" value="text">Text to my phone</button>', "")
 CODE = """<title>Portal - Extra Security Required</title><h1>Verify your identity</h1>
 <p>We sent a code by {way}. Enter it below.</p>
 <form method="post" action="/Authentication/SecondaryValidation/check"><input name="code" autocomplete="one-time-code">
@@ -36,6 +37,7 @@ class Portal:
         self.code = "482913"
         self.home = HOME
         self.second_step = True
+        self.ways = WAYS
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -62,10 +64,17 @@ class Portal:
                         return self._send(site.home)
                     return self._send(LOGIN)
                 if path == "/Authentication/SecondaryValidation" and self._sid in site.half:
-                    return self._send(WAYS)
+                    return self._send(site.ways)
                 if path == "/Authentication/SecondaryValidation/code" and self._sid in site.half:
                     return self._send(CODE.format(way="text message" if site.sent()[-1] == "text" else "e-mail"))
+                if path == "/approved":
+                    return self._send_text("yes" if self._sid in site.full else "no")
                 self._send("", 303, Location="/login")
+
+            def _send_text(self, text: str):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(text.encode())
 
             def do_POST(self):
                 form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
@@ -92,6 +101,11 @@ class Portal:
         self.port = self._server.server_address[1]
         self.origin = f"http://localhost:{self.port}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def approve_all(self) -> None:
+        """The owner said yes in the site's own app."""
+        self.full |= self.half
+        self.half.clear()
 
     def sent(self) -> list[str]:
         """The ways a code was asked to be sent, in order."""
