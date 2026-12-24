@@ -49,6 +49,7 @@ jobs:
         with:
           name: seen-${{ matrix.part }}
           path: seen
+          overwrite: true # else a part run again leaves both of its notes, and "whole" goes by the old one
 
   whole:
     # Green only if the parts together ran every test there is, each once, and none skipped itself.

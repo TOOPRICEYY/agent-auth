@@ -33,11 +33,12 @@ import httpx
 REPO = Path(__file__).resolve().parents[1]
 AGENT = "aa-agent"
 PHONE_USER = "aa-phone"
-SERVICE = "agentauth"
-RELAY_USER = "agentauthrelay"
+MAC = sys.platform == "darwin"  # only tests/upgrade_e2e.py uses this file on one
+SERVICE = "_agentauth" if MAC else "agentauth"
+RELAY_USER = "_agentauthrelay" if MAC else "agentauthrelay"
 B = "/opt/agent-auth/bin/agent-auth"
 VENV_PY = "/opt/agent-auth/venv/bin/python"
-S_HOME = Path("/var/lib/agent-auth/.agent-auth")
+S_HOME = Path("/var/db" if MAC else "/var/lib") / "agent-auth/.agent-auth"
 RELAY_HOST = "relay.sandbox.test"
 RELAY_HTTPS = 8443
 RELAY_URL = f"https://{RELAY_HOST}:{RELAY_HTTPS}"
@@ -64,15 +65,27 @@ def as_service(*args: str, input: str | None = None, check=True, timeout=300) ->
     return run(["sudo", "-H", "-u", SERVICE, B, *args], input=input, check=check, timeout=timeout)
 
 
+def shell_as(user: str, cmd: str) -> list[str]:
+    """The command line that has this account's shell run `cmd`."""
+    if MAC:
+        return ["sudo", "-n", "-H", "-u", user, "/bin/bash", "-c", cmd]
+    # GitHub's machines name its own account's folder there for every account (/etc/environment).
+    return ["su", user, "-s", "/bin/bash", "-c", f"unset XDG_CONFIG_HOME; {cmd}"]
+
+
 def as_agent(cmd: str, check=True, timeout=120) -> subprocess.CompletedProcess:
-    return run(["su", AGENT, "-s", "/bin/bash", "-c", f"cd /tmp && {cmd}"], check=check, timeout=timeout)
+    return run(shell_as(AGENT, f"cd /tmp && {cmd}"), check=check, timeout=timeout)
 
 
 def ensure_user(name: str) -> None:
     try:
         pwd.getpwnam(name)
     except KeyError:
-        run(["useradd", "-m", "-s", "/bin/bash", name])
+        run(["sysadminctl", "-addUser", name] if MAC else ["useradd", "-m", "-s", "/bin/bash", name])
+    home = Path(pwd.getpwnam(name).pw_dir)
+    if not home.is_dir():
+        home.mkdir()
+        shutil.chown(home, name)
 
 
 def free_port() -> int:
@@ -308,7 +321,7 @@ def write_service_file(name: str, text: str) -> None:
 class VirtualPhone:
     """apps/mobile/sandbox/virtual-phone.ts, run as its own account, reached over loopback HTTP."""
 
-    def __init__(self, name: str, port: int, ca_pem: Path, topic: str, kind: str = "phone", machine: str = ""):
+    def __init__(self, name: str, port: int, ca_pem: Path, topic: str, kind: str = "phone", machine: str = "", push: str = "ntfy"):
         self.name, self.port, self.topic = name, port, topic
         state = WORK / f"phone-{name}"
         state.mkdir(parents=True, exist_ok=True)
@@ -320,6 +333,7 @@ class VirtualPhone:
             "PHONE_PORT": str(port),
             "PHONE_NAME": name,
             "PHONE_PUSH_TOPIC": topic,
+            "PHONE_PUSH": push,
             "PHONE_KIND": kind,
             "PHONE_MACHINE": machine,
             # The phone trusts the relay's certificate as an iPhone trusts Tailscale's: a public CA.
@@ -415,7 +429,8 @@ class Agent:
 
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
-        params = StdioServerParameters(command="su", args=[AGENT, "-s", "/bin/sh", "-c", f"cd /tmp && exec {B} mcp"], env={"PATH": "/usr/bin:/bin"})
+        command, *args = shell_as(AGENT, f"cd /tmp && exec {B} mcp")
+        params = StdioServerParameters(command=command, args=args, env={"PATH": "/usr/bin:/bin"})
         self._ready = threading.Event()
         self._done = None
         self.session = None

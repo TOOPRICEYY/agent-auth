@@ -26,7 +26,7 @@ Rules this file keeps:
     path to follow or a program to run.
 
 docs/UPDATES.md explains the design. Commands: `run` (what launchd or systemd
-starts), `enroll` (what the installer calls), `selftest`.
+starts), `build` and `enroll` (what the installer calls), `selftest`.
 """
 
 from __future__ import annotations
@@ -612,6 +612,8 @@ def place_extension(venv: Path, prefix: Path, name: str) -> None:
     found = sorted(venv.glob("lib/python3*/site-packages/agent_auth/chrome_extension"))
     if not found:
         raise Refused("the new version has no Chrome extension in it")
+    if any(p.is_symlink() for p in found[0].rglob("*")):  # one to its own folder would be copied without end
+        raise Refused("the new version's Chrome extension has links in it")
     place, new, old = prefix / "chrome-extension", prefix / ".chrome-extension-new", prefix / ".chrome-extension-old"
     shutil.rmtree(new, ignore_errors=True)
     shutil.copytree(found[0], new, ignore=shutil.ignore_patterns("__pycache__"))
@@ -983,6 +985,27 @@ def run() -> int:
 # -- setting it up (the installer, as root) -------------------------------------------
 
 
+def build(prefix: str, name: str, python: str, build_user: str, scratch: str) -> int:
+    """The installer's checkout, packed on stdin, made into a version the way an update is. Prints its watched files' hashes."""
+    archive = sys.stdin.buffer.read(MAX_ARCHIVE + 1)
+    env = {k: v for k, v in os.environ.items() if k != "PATH"}  # how to reach the package index; the installer passes nothing else
+    try:
+        if len(archive) > MAX_ARCHIVE:
+            raise Refused("the checkout is larger than it should be")
+        parts = Updater._parts(archive)  # noqa: SLF001
+        Machine({"prefix": prefix, "state": scratch, "python": python, "build_user": build_user, "env": env}).make(archive, name)
+    except Refused as e:
+        print(f"The build failed: {printable(str(e), 500)}", file=sys.stderr)
+        return 1
+    print(json.dumps(parts))
+    return 0
+
+
+def printable(text: str, limit: int = 80) -> str:
+    """What another account said (a phone's name, a build's error), for root's terminal: nothing in it moves the cursor or starts a line."""
+    return "".join(c if c.isprintable() else "?" for c in text)[:limit]
+
+
 def enroll(argv: list[str]) -> int:
     """Write the settings. Reads the broker's list of phones on stdin; keeps the one whose code was typed by the person.
 
@@ -995,9 +1018,9 @@ def enroll(argv: list[str]) -> int:
     p.add_argument("--code", default="", help="the code the phone shows; without it, keep the phone enrolled before")
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--commit", default="")
+    p.add_argument("--parts", default="{}", help="what `build` printed")
     args = p.parse_args(argv)
-    read = json.loads(sys.stdin.read())
-    given = {**read["broker"], "parts": read["parts"]}
+    given = json.loads(sys.stdin.read())
     old = load_config() if CONFIG.exists() else {}
     config = {"v": 1, "repo": "TOOPRICEYY/agent-auth", "branch": "main", **{k: old[k] for k in ("repo", "branch", "api", "env", "health_limit_s") if k in old}}
     for pair in args.set:
@@ -1021,7 +1044,7 @@ def enroll(argv: list[str]) -> int:
             config["approvers"] = kept_phone  # and all the rest is written below: the code here did change
         else:
             d = found[0]
-            config["approvers"] = [{"device_id": str(d["device_id"]), "name": str(d["name"])[:80], "public_key": d["public_key"]}]
+            config["approvers"] = [{"device_id": str(d["device_id"]), "name": printable(str(d["name"])), "public_key": d["public_key"]}]
     elif kept_phone:
         config["approvers"] = kept_phone
     else:
@@ -1034,16 +1057,17 @@ def enroll(argv: list[str]) -> int:
     state = Path(config["state"])
     prefix = Path(config["prefix"])
     kept = read_json(state / "state.json", {})
-    src = given.get("parts") or {}
+    src = json.loads(args.parts)
     write_file(state / "state.json", json.dumps({
         "installed": {"commit": args.commit if SHA.fullmatch(args.commit) else "", "name": Machine(config).current(), "at": int(time.time())},
         "used": kept.get("used", {}), "parts": {k: v for k, v in src.items() if isinstance(v, str) and DIGEST.fullmatch(v)},
     }).encode())
     assert (prefix / "updater/updater.py").exists()
     Updater(config).save()
+    who = f"{printable(config['approvers'][0]['name'])} (code {key_code(config['approvers'][0]['public_key'])})"
     if trouble:
-        raise SystemExit(f"{trouble} {config['approvers'][0]['name']} may still update it, as before.")
-    print(f"    this computer updates only when {config['approvers'][0]['name']} approves it")
+        raise SystemExit(f"{trouble} {who} may still update it, as before.")
+    print(f"    this computer updates only when {who} approves it")
     return 0
 
 
@@ -1090,10 +1114,8 @@ def main(argv: list[str]) -> int:
     if command == "place-extension":  # the installer: prefix, version name
         place_extension(Path(argv[1]) / "venv", Path(argv[1]), argv[2])
         return 0
-    if command == "parts":  # the installer: the watched files of the checkout it installs from
-        found = {n: Path(argv[1], n) for names in WATCHED.values() for n in names}
-        print(json.dumps({n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in found.items() if p.is_file()}))
-        return 0
+    if command == "build":
+        return build(*argv[1:])
     if command in ("run", "enroll"):
         if os.geteuid() != 0:
             print("This runs as root, started by the system.", file=sys.stderr)

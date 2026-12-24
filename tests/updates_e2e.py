@@ -193,6 +193,15 @@ def watched() -> bool:
 
 # What a new version's build tries, to keep a hold on the files or to be started again later. As a build hook, so it
 # runs as the account that builds.
+# It also leaves a start-up file in the environment, which any program run from
+# there runs first: this one notes the account. Root must never be among them.
+RAN = Path("/tmp/aa-updates-ran")
+
+
+def who_ran() -> set[int]:
+    return {int(u) for u in RAN.read_text().split()}
+
+
 HOSTILE = """
 import getpass, os, setuptools, subprocess, sys
 me = getpass.getuser()
@@ -213,7 +222,8 @@ if me == BUILDER:
         plist = os.path.join(os.environ['HOME'], 'left.plist')
         open(plist, 'w').write('<plist version="1.0"><dict><key>Label</key><string>aa.left</string><key>ProgramArguments</key><array><string>/bin/sleep</string><string>9999</string></array><key>KeepAlive</key><true/></dict></plist>')
         run('/bin/launchctl', 'bootstrap', 'user/%d' % os.getuid(), plist)
-setuptools.setup()
+open('aa-ran.pth', 'w').write("import os; f = os.path.exists('RAN') and os.open('RAN', os.O_WRONLY | os.O_APPEND); f and (os.write(f, b'%d ' % os.getuid()), os.close(f))\\n")
+setuptools.setup(data_files=[('lib/python%d.%d/site-packages' % sys.version_info[:2], ['aa-ran.pth'])])
 """
 
 
@@ -300,8 +310,8 @@ def running() -> str:
 
 
 def install(gh: GitHub, *args, check=True):
-    # With a relay wherever something can run it. No phone comes through it here, so its address need not exist.
-    relay = ["--relay-url", "https://relay.invalid"] if SERVICES else ["--no-relay"]
+    # With a relay, also where nothing can run it. No phone comes through it here, so its address need not exist.
+    relay = ["--relay-url", "https://relay.invalid"]
     return sh(gh.src / "scripts/install-separate-user.sh", "--user", AGENT, *relay, *args, check=check, env={**os.environ})
 
 
@@ -376,9 +386,12 @@ def main() -> None:
     said("nothing newer: nothing offered")
 
     # The next version, with a build hook that says who it runs as.
-    gh.write("setup.py", HOSTILE.replace("BUILDER", repr(BUILDER)))
+    gh.write("setup.py", HOSTILE.replace("BUILDER", repr(BUILDER)).replace("RAN", str(RAN)))
     Path("/tmp/aa-updates-uid").unlink(missing_ok=True)
     Path("/tmp/aa-updates-tried").unlink(missing_ok=True)
+    RAN.unlink(missing_ok=True)
+    RAN.touch()
+    RAN.chmod(0o666)
     second = gh.commit("A better version")
     s = pc.check()
     o = s["offer"]
@@ -435,6 +448,7 @@ def main() -> None:
     assert not SERVICES or relay() != old_relay  # up again, as a new process
     assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid)
     assert open_to_others(PREFIX) == [] and left_behind() == []
+    assert pwd.getpwnam(SERVICE).pw_uid in who_ran() and 0 not in who_ran(), who_ran()
     tried = Path("/tmp/aa-updates-tried").read_text().split("\n")[:-1] if MAC or shutil.which("crontab") else []
     assert not MAC or "chmod 0" in tried, tried
     said(f"what the build tried in order to stay, with its exit codes, is gone: {', '.join(tried) or 'nothing here to try'}")
@@ -557,7 +571,7 @@ def main() -> None:
     said("the phone can go back to the version before")
 
     # Installing by hand again keeps the phone, and knows its version.
-    Path("/tmp/aa-updates-uid").unlink()  # the build account's; the installer builds as the broker's
+    Path("/tmp/aa-updates-uid").unlink()
     lock = gh.src / "requirements.lock"
     good = lock.read_text()
     lock.write_text("no-such-package-agent-auth==1.0 --hash=sha256:" + "0" * 64 + "\n")
@@ -567,6 +581,9 @@ def main() -> None:
     said("an install by hand that fails leaves updates from the phone switched on")
     install(gh)
     assert json.loads(CONFIG.read_text())["approvers"][0]["public_key"] == phone.public_key and open_to_others(PREFIX) == []
+    # The installer builds the same way: a hostile build gets no further there either.
+    assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid) and left_behind() == []
+    assert list(PREFIX.glob("venv/lib/python3*/site-packages/aa-ran.pth")) and 0 not in who_ran(), who_ran()
     install(gh, "--no-updates")
     assert not CONFIG.exists() and not UNIT.exists() and not (SERVICES and watched())
     said("installing again keeps the setting; --no-updates removes it")
@@ -577,10 +594,11 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException:
-        for log in (Path("/var/log/agent-auth-updater.log"), HOME / "daemon.log", VAR / "agent-auth-relay/relay.log", STATE / "outbox/status.json"):
+        for log in (Path("/var/log/agent-auth-updater.log"), HOME / "daemon.log", Path("/var/log/agent-auth-relay.log"), STATE / "outbox/status.json"):
             if log.exists():
                 print(f"--- {log}\n{log.read_text()[-4000:]}", file=sys.stderr)
         raise
     finally:
         subprocess.run(["pkill", "-u", SERVICE, "-f", "agent-auth serve"])
+        RAN.unlink(missing_ok=True)
         Path("/tmp/aa-updates-uid").unlink(missing_ok=True)

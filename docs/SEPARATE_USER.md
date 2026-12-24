@@ -81,14 +81,24 @@ afterwards, installing packages into that Python needs `sudo`.
 Run the installer again from a fresh clone, or set up
 [updates approved on your phone](UPDATES.md) once with `--updates-from CODE`
 and never sit at the computer for it again. That adds one part that runs as
-root, the updater, and one more account, for building.
+root, the updater.
+
+The version that was there is set aside until the new one's relay answers, and
+on a Mac its broker (on Linux an agent starts that later). If they do not, and
+the old ones did, the installer puts the old version back with its service
+definitions, starts it, and says so. It does the same when it is interrupted,
+and after a power cut when it is run again. (Run it again soon after one: the
+next run goes back to the old version first, then installs the new one.) The vault,
+the paired phones and the relay's mailboxes stay where they are throughout.
+`tests/upgrade_e2e.py` does this with an install in use, on a Mac too.
 
 ### What runs as root during the install
 
 The installer is root, so anything it runs is root. The rule it follows is
 that only the system's own tools run as root, and everything that came from
-somewhere else runs as the service account, which is the most that code would
-ever get once the broker is running:
+somewhere else runs as an account made for building, which owns nothing. It is
+not the broker's account: if that one had been taken over, a program left in
+it could change what is being built, and with it what root runs next:
 
 - Bare commands (`chown`, `tar` and so on) are looked up only in the system
   directories. `sudo` on macOS keeps your `PATH`, and a tool planted in a
@@ -97,8 +107,13 @@ ever get once the broker is running:
   directory above it are known to be out of your reach. A Python you could
   modify is rejected without being started.
 - Creating the environment, `pip`, and the package's build code run as the
-  service account, on a copy of the source it made for itself. Root then
-  takes ownership of the result and strips set-uid bits.
+  build account, on a copy of the source it made for itself. The result comes
+  back as data and root writes the files out anew, the same way as for an
+  update approved on the phone (it is the same code, in `scripts/updater.py`).
+- Being owned by root does not make that result trusted, so root never runs
+  anything in it, its Python included. What the installer needs of the relay's
+  code (its service definition, its HTTPS address) comes straight from the
+  checkout, like the installer itself, and runs with the verified Python.
 
 The script itself is the exception, and cannot be otherwise. Run it from a
 copy of this repository you trust: installing from a checkout an agent has
