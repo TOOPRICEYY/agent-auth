@@ -100,6 +100,7 @@ class Site:
         self.sessions: set[str] = set()  # session ids this site issued
         self.require_session = False  # True: /home is behind the login too
         self.reject_sessions = False  # True: a session works for one page only, as if tied to the browser that made it
+        self.clock = ""  # put before every page: Rig has the pages' own timers keep step with the rest (quick.py)
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -112,7 +113,7 @@ class Site:
                     self.send_header("Location", location)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
-                self.wfile.write(f"<!doctype html><title>t</title>{body}".encode())
+                self.wfile.write(f"<!doctype html>{site.clock}<title>t</title>{body}".encode())
 
             def _signed_in(self) -> bool:
                 jar = SimpleCookie(self.headers.get("Cookie", ""))

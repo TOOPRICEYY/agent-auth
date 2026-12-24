@@ -16,7 +16,6 @@ import json
 import os
 import secrets
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -30,6 +29,8 @@ relay_app = pytest.importorskip("agent_auth_relay.app")
 
 from conftest import Phone, chromium_path, phone_decide_fill, phone_decide_session, playwright_browsers_for  # noqa: E402
 from fakesite import PASSWORD, SEED, USERNAME, Site  # noqa: E402
+from ports import free_port  # noqa: E402
+from quick import PAGE_CLOCK, No, no_for, quick_daemon, quicken_extension  # noqa: E402
 
 from agent_auth import native_host, state  # noqa: E402
 from agent_auth.approvals import signing  # noqa: E402
@@ -68,12 +69,6 @@ EXT_ID = native_host.EXTENSION_ID
 EXT = f"chrome-extension://{EXT_ID}"
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def until(check, timeout=20.0, what="condition"):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -88,12 +83,15 @@ class Rig:
     """Everything running, with the handles a test needs."""
 
     chrome_args: list[str] = []
+    no_s = 8  # how long a "no" keeps things quiet; conftest waits that out before the next test
+    daemon_waits = ""  # further lines for the sitecustomize of its daemon (quick.py)
 
     def __init__(self, tmp: Path, site=None):
         import uvicorn
         from playwright.sync_api import sync_playwright
 
         self.site = site or Site()
+        self.site.clock = PAGE_CLOCK
         # The same server under its other name: a different origin as far as a browser is concerned.
         self.other_origin = f"http://127.0.0.1:{self.site.port}"
 
@@ -102,7 +100,8 @@ class Rig:
         self._relay = uvicorn.Server(uvicorn.Config(relay_app.create_app(), host="127.0.0.1", port=relay_port, log_level="error"))
         threading.Thread(target=self._relay.run, daemon=True).start()
         relay_url = f"http://127.0.0.1:{relay_port}"
-        self.relay = httpx.Client(base_url=relay_url, trust_env=False, timeout=10)
+        self.relay = httpx.Client(base_url=relay_url, trust_env=False, timeout=10,
+                                  event_hooks={"request": [lambda sent: No.seen(sent, self.no_s)]})
         until(lambda: self._relay.started, what="the relay")
         box = self.relay.post("/v1/mailboxes").json()
         self.mailbox = box["mailbox_id"]
@@ -129,6 +128,7 @@ class Rig:
 
         # -- the daemon, as its own process
         port = free_port()
+        self.quick = tmp / "quick"
         env = {
             **os.environ,
             "AGENT_AUTH_HOME": str(self.home),
@@ -139,6 +139,7 @@ class Rig:
             **playwright_browsers_for(tmp),
             "NO_PROXY": "127.0.0.1,localhost",
             "no_proxy": "127.0.0.1,localhost",
+            "PYTHONPATH": os.pathsep.join(filter(None, [quick_daemon(self.quick, self.daemon_waits + no_for(self.no_s)), os.environ.get("PYTHONPATH")])),
         }
         # The token every local caller presents. Normally made on first use; made here so the test holds it too.
         (self.home / ".chromium").write_text("ok\n")  # already installed; do not fetch it again
@@ -167,6 +168,7 @@ class Rig:
         manifest["host_permissions"] = ["http://localhost/*", "http://127.0.0.1/*"]
         manifest["permissions"] = [*manifest["permissions"], "cookies"]  # granted on the options page in real use
         (ext / "manifest.json").write_text(json.dumps(manifest))
+        quicken_extension(ext)
         profile = tmp / "profile"
         self.tmp = tmp
         launcher = tmp / "native-host"
@@ -344,8 +346,10 @@ class Rig:
 @pytest.fixture(autouse=True)
 def _a_fresh_prompt_budget(rig):
     """One daemon serves every test here, and together they ask the phone far more often than
-    the broker lets anyone ask in ten minutes (agent_auth/policy/budget.py). Each test starts the count again."""
-    (rig.home / "prompts.json").unlink(missing_ok=True)
+    the broker lets anyone ask in ten minutes (agent_auth/policy/budget.py). Each test starts the count again,
+    and without a page where signing in worked before."""
+    for name in ("prompts.json", "sign-in-pages.json"):
+        (rig.home / name).unlink(missing_ok=True)
 
 
 @pytest.fixture(scope="module")
@@ -675,6 +679,7 @@ def test_a_site_that_does_not_take_the_session_is_reported_so_the_agent_can_fill
 
 
 def test_a_hand_over_with_no_tab_on_the_site_changes_nothing(rig):
+    rig.context.clear_cookies()
     rig.page.goto(f"{rig.other_origin}/blank")
     front = rig.context.new_page()
     front.goto(f"{rig.other_origin}/login")
@@ -687,7 +692,6 @@ def test_a_hand_over_with_no_tab_on_the_site_changes_nothing(rig):
     front.close()
 
 
-# Last: a Deny quiets the agent on the site for a minute, which would stop the tests after it.
 def test_a_page_in_this_chrome_gets_a_passkey_the_broker_signs_after_the_phone_approves(rig):
     import base64
     import hashlib

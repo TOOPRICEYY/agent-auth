@@ -201,7 +201,6 @@ def test_no_other_page_can_draw_read_frame_or_press_it(rig):
         hostile.server.shutdown()
 
 
-# Last: it quiets the site.
 def test_a_deny_is_said_and_keeps_the_page_from_asking_again(rig):
     open_page(rig)
     sign_in_button(rig, "spare").click()

@@ -6,6 +6,7 @@ import pytest
 
 pytest.importorskip("agent_auth_relay.app")
 
+from quick import s  # noqa: E402
 from test_extension_e2e import _SKIP, until  # noqa: E402
 from test_extension_text_me import _fresh, rig  # noqa: E402, F401
 
@@ -52,7 +53,7 @@ def test_a_clock_on_the_page_does_not_ring_again(rig):  # noqa: F811
     answer, first = start(rig, "/text/link")
     one = asked(rig, first.request.id)
     assert one.ask.kind == "wait" and one.ask.show == "" and "g•••@x.example" in one.ask.says
-    rig.page.wait_for_timeout(8000)
+    rig.page.wait_for_timeout(s(8000))
     assert rig.pending_ids() == [one.id] and not answer
     until(lambda: answer, 40, "the agent's answer")
     assert answer["status"] == "filled" and not rig.pending_ids(), answer

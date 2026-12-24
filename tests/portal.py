@@ -42,6 +42,7 @@ class Portal:
         self.home = HOME
         self.second_step = True
         self.ways = WAYS
+        self.clock = ""  # put before every page: Rig has the pages' own timers keep step with the rest (quick.py)
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -54,7 +55,7 @@ class Portal:
                 for name, value in headers.items():
                     self.send_header(name.replace("_", "-"), value)
                 self.end_headers()
-                self.wfile.write(f"<!doctype html>{body}".encode())
+                self.wfile.write(f"<!doctype html>{site.clock}{body}".encode())
 
             @property
             def _sid(self) -> str:

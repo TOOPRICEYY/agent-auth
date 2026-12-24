@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import json
 import plistlib
-import socket
 import stat
 import threading
 import time
@@ -21,6 +20,7 @@ relay_app = pytest.importorskip("agent_auth_relay.app")
 from agent_auth_relay.store import Store  # noqa: E402
 
 from agent_auth import admin, relay_service, state  # noqa: E402
+from ports import free_port  # noqa: E402
 
 
 # --- the relay itself ----------------------------------------------------------
@@ -166,9 +166,7 @@ def running_relay(tmp_path, monkeypatch):
 
     monkeypatch.setenv("RELAY_ADMIN_TOKEN", "admin-token")
     monkeypatch.setenv("RELAY_PUSH", "none")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     store = Store(tmp_path / "mailboxes.json")
     server = uvicorn.Server(uvicorn.Config(relay_app.create_app(store), host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
@@ -357,9 +355,7 @@ def test_a_relay_that_cannot_load_its_apns_key_says_so(tmp_path, monkeypatch, ke
 
 def test_check_reports_a_relay_that_is_down_and_funnel(home, tmp_path, monkeypatch):
     _fake_tailscale(tmp_path, monkeypatch, funnel=True)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     _install(home, port)
     _, problems = relay_service.check(relay_service.load(home))
     assert any("does not answer on http://127.0.0.1" in p for p in problems)

@@ -18,6 +18,7 @@ from agent_auth.approvals.models import SignedFillRequest
 from fakesite import LOGIN, PASSWORD, USERNAME
 from failure_rig import titled, until
 from portal import HOME
+from quick import s
 from test_attack_signin import Evil
 from test_extension_e2e import _SKIP, EXT_ID
 
@@ -295,7 +296,7 @@ def test_a_page_that_renews_its_session_while_it_is_closed(rig):
     rig.site.home = HOME + renew
 
     def slow(h):
-        time.sleep(3)
+        time.sleep(s(3))
         h._send("ok", 200, Set_Cookie="portal=RENEWED; Path=/; HttpOnly")
 
     rig.pages["POST", "/renew"] = slow
@@ -306,7 +307,7 @@ def test_a_page_that_renews_its_session_while_it_is_closed(rig):
     rig.b_opens(f"{rig.site.origin}/quiet")
     said = rig.told(page)
     assert "Another Incognito window" in said, said
-    time.sleep(5)
+    time.sleep(s(5) + 0.5)
     assert any(p == "/renew" for p, _ in rig.posted), "the page's last request never came"
     assert [c["value"] for c in rig.jar()] == [], said
 
