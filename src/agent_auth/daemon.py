@@ -53,7 +53,7 @@ from agent_auth.approvals import ask_page
 from agent_auth.hardening import check_request, harden_process, needs_admin, needs_browser
 
 log = logging.getLogger("agent_auth.daemon")
-NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+NAME_RE = re.compile(r"(?!\.{1,2}\Z)[a-zA-Z0-9._-]{1,64}\Z")  # a folder is named after it, so neither "." nor ".."
 META_PATH = HOME / "meta.json"
 # True unless the user attached a browser they started themselves. The name is
 # historical: isolated profiles used to be the opt-in, now they are the rule.
@@ -128,12 +128,20 @@ def _save_meta(data: dict) -> None:
 
 def _check_name(name: str) -> str:
     if not NAME_RE.match(name):
-        raise HTTPException(400, "name must be 1-64 chars: letters, digits, . _ -")
+        raise HTTPException(400, "name must be 1-64 chars: letters, digits, . _ - and not just dots")
     return name
 
 
+def _who(client: str) -> str:
+    """What a caller calls itself, as the phone and the log may show it. Not the name that stands for the person's own Chrome."""
+    from agent_auth.approvals.fill import plain
+
+    said = plain(client)[:60]
+    return said if said and said != "chrome-extension" else "unknown"
+
+
 def _profile(name: str) -> Path:
-    return ensure_home() / "profiles" / name
+    return ensure_home() / "profiles" / _check_name(name)  # whoever asks: these folders are also deleted
 
 
 def _touch(name: str, url: str | None = None) -> dict:
@@ -858,7 +866,7 @@ def _run_handoff(name: str, body: SignInIn, origin: str, page, channel) -> dict:
         origin=origin,
         session=name,
         reason=body.reason or "The agent needs you to sign in.",
-        agent=AgentInfo(client=body.client, session=name),
+        agent=AgentInfo(client=_who(body.client), session=name),
         answer_within_s=broker.policy.answer_within_s,
     )
 
@@ -1221,7 +1229,7 @@ async def _login(name: str, body: LoginIn):
             session=name,
             page=page,
             account=account,
-            agent=AgentInfo(client=body.client, session=name),
+            agent=AgentInfo(client=_who(body.client), session=name),
             reason=_page_note(origin, body.url, body.reason),
         )
         if outcome.status == "signed_in":
