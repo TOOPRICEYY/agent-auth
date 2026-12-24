@@ -34,12 +34,23 @@ Python side (needs [uv](https://docs.astral.sh/uv/)):
 ```bash
 uv venv && source .venv/bin/activate
 uv pip install -e '.[dev,qr]' -e services/relay
-python -m pytest
+python -m pytest -n 6 --dist worksteal
 ```
+
+`-n 6` runs six tests at once; each has its own ports, Chrome profile, broker and
+state folder. Plain `python -m pytest` runs them one after another.
+
+A sign-in is mostly waiting, so the tests that run the real extension and the
+real broker let every wait pass four times as fast
+([tests/quick.py](tests/quick.py)). That is done to the test's own copies; the
+product has no setting for it. In such a test, write a delay as the product's
+seconds: `time.sleep(s(15))`. `AGENT_AUTH_TEST_PACE=1` runs with the real times,
+as CI does every night. After changing a wait in the product, run that too.
 
 Browser tests need a Chromium. They use `AGENT_AUTH_TEST_CHROMIUM` if set, or
 Playwright's own (`python -m playwright install chromium`), and are skipped if
-neither is found. CI runs them, so do not rely on the skip.
+neither is found. CI runs the suite in parts and fails if any test did not run or
+skipped itself ([tests/shards.py](tests/shards.py)), so do not rely on the skip.
 
 Mobile app (Node 22, as in CI):
 

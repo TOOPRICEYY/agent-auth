@@ -18,6 +18,7 @@ import pytest
 
 from conftest import chromium_path, playwright_browsers_for
 from fakesite import Site
+from quick import daemons, quick_daemon
 from roughnet import free_port
 
 pytestmark = [
@@ -55,7 +56,7 @@ class Machine:
     def __init__(self, home):
         self.home, self.port = home, free_port()
         self.env = {**os.environ, "AGENT_AUTH_HOME": str(home), "AGENT_AUTH_PORT": str(self.port), "AGENT_AUTH_CHANNEL": "chromium",
-                    "AGENT_AUTH_SYSTEM_CONFIG": str(home.parent / "no-system-config")}
+                    "AGENT_AUTH_SYSTEM_CONFIG": str(home.parent / "no-system-config"), "PYTHONPATH": quick_daemon(home.parent / "quick")}
         self.procs: list[subprocess.Popen] = []
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", trust_env=False, timeout=60)
 
@@ -84,24 +85,11 @@ class Machine:
             time.sleep(0.1)
         raise AssertionError("the daemon did not come up:\n" + (self.home.parent / "daemon.log").read_text()[-2000:])
 
-    def daemons(self) -> list[int]:
-        """Every daemon on this port, however it was started."""
-        found = []
-        for p in filter(str.isdigit, os.listdir("/proc")):
-            if "agent_auth serve" in command(int(p)):
-                try:
-                    with open(f"/proc/{p}/environ") as f:
-                        if f"AGENT_AUTH_PORT={self.port}\0" in f.read():
-                            found.append(int(p))
-                except OSError:
-                    continue
-        return found
-
     def close(self):
         for p in self.procs:
             if p.poll() is None:
                 p.kill()
-        for pid in self.daemons():
+        for pid in daemons(self.home.parent / "quick"):
             os.kill(pid, signal.SIGKILL)
 
 

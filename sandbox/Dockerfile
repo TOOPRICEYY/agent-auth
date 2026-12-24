@@ -49,9 +49,10 @@ COPY apps/mobile/package.json apps/mobile/package-lock.json apps/mobile/
 RUN cd apps/mobile && npm ci --no-audit --no-fund
 
 COPY . .
+# Only what others can write is changed: chmod -R would copy every file of the layers below into this one.
 RUN /opt/sandbox-venv/bin/pip install --no-deps -e . -e services/relay \
     && cd apps/mobile && node sandbox/build.mjs \
-    && chmod -R go-w /opt /src
+    && find /opt /src -perm /022 ! -type l -exec chmod go-w {} +
 
 ENV AGENT_AUTH_SANDBOX=1 SANDBOX_OUT=/out PATH=/opt/sandbox-venv/bin:$PATH
 ENTRYPOINT ["/src/sandbox/entrypoint.sh"]
