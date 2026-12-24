@@ -124,9 +124,14 @@ def test_a_fill_goes_into_the_page_the_agent_named_or_asks(rig, theirs):
     assert rig.site.posts[-1][1] == {"username": USERNAME, "password": PASSWORD}
 
 
-# Last: a no quiets the site.
 def test_a_page_chosen_wrongly_is_shown_on_the_phone(rig, theirs):
-    """And said to be another one than the page where signing in worked before (the first test's)."""
+    """And said to be another one than the page where signing in worked before."""
+    ask = press(rig)
+    ask.get_by_role("button", name="Sign in on the page /login").click()
+    rig.phone_answers_session()
+    until(lambda: "signed in" in ask.inner_text("#status"), 60, "the page to say so")
+    ask.close()
+    rig.context.clear_cookies()
     rig.page.goto("about:blank")  # theirs is the only one
     ask = press(rig)
     signed = rig.phone_answers_session(Verdict.DENY)

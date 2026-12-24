@@ -190,7 +190,6 @@ def test_a_no_on_the_phone(rig):
 
 
 def test_a_no_to_the_code(rig):
-    time.sleep(7)  # the pause after the "no" of another test
     page = rig.press()
     first = rig.in_the_window()
     rig.fills(first)
@@ -201,7 +200,6 @@ def test_a_no_to_the_code(rig):
 
 
 def test_no_answer(rig):
-    time.sleep(7)
     rig.answer_within(4)
     page = rig.press()
     rig.in_the_window()
@@ -275,7 +273,6 @@ def test_a_captcha_instead_of_a_code(rig):
 
 def test_a_session_tied_to_the_browser_that_made_it(rig):
     """The site lets agent-auth's own browser in, but takes no session of its from another browser."""
-    time.sleep(7)  # the pause after the "no" of another test
     made = {}
 
     def tied(method, path, h):

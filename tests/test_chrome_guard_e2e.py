@@ -23,6 +23,7 @@ pytest.importorskip("agent_auth_relay.app")
 
 import test_extension_e2e as e2e  # noqa: E402
 from fakesite import PASSWORD, Site  # noqa: E402
+from quick import s  # noqa: E402
 from mcp import ClientSession, StdioServerParameters, stdio_client  # noqa: E402
 
 SERVER = os.environ.get("AGENT_AUTH_TEST_CDM", "")
@@ -184,7 +185,7 @@ def test_without_the_guard_the_attacks_work(rig):
         assert got["status"] == "filled" and not t.saw()
         # For its first seconds after sending, the extension empties a box that shows the password (LEFTOVER_MS in
         # page.js). That is there for the eye beside a password box; it does not stop an agent that waits.
-        await asyncio.sleep(7)
+        await asyncio.sleep(s(7) + 0.5)
         assert await t.press(page, "Back")
         await t("take_snapshot", pageId=page)
         assert t.saw()  # what the page kept

@@ -8,6 +8,7 @@ import pytest
 
 from agent_auth.approvals.models import Verdict
 from failure_rig import FailureRig, until
+from quick import No
 from test_extension_e2e import _SKIP
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -47,7 +48,7 @@ def test_no(rig, stage):
     rig.again(page)
     again = rig.told(page, 20)
     assert not rig.pending_ids() and "again in" in again, again
-    time.sleep(8)
+    No.wait_out()
     rig.again(page)
     until(lambda: rig.pending_ids() or not rig.said(page).startswith(("Asking", "Waiting")), 30, "the phone")
     assert rig.pending_ids(), rig.told(page)
@@ -66,7 +67,7 @@ def test_an_approval_without_a_code(rig):
 
 def test_the_owner_answers_after_the_time_is_over(rig):
     """The tap comes in the moment the request runs out."""
-    rig.answer_within(8)
+    rig.answer_within(4)
     page, asked = rig.up_to("code")
     said = rig.told(page, 40)
     r = rig.relay.post(f"/v1/mailboxes/{rig.mailbox}/requests/{asked.request.id}/decision", json={"envelope": rig.phone.decide(asked, otp=rig.site.code).model_dump(mode="json")})
