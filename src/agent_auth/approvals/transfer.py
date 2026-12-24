@@ -36,7 +36,7 @@ import time
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth.approvals import signing
-from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
+from agent_auth.approvals.asking import check_answer
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     TRANSFER_TTL_S,
@@ -104,17 +104,10 @@ def accept(
     """
     now = int(time.time()) if now is None else now
     request, decision = signed_request.request, signed_decision.decision
-    device = devices.get(decision.device_id)
-    if device is None or device.device_id != request.device_id:
+    if decision.device_id != request.device_id:
         raise TransferRejected("answer is not from the phone that was asked")
-    if not signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
-        raise TransferRejected("bad signature")
-    if decision.request_id != request.id:
-        raise TransferRejected("answer is for a different request")
-    if decision.request_hash != sha256_b64u(canonical_bytes(request.model_dump(mode="json"))):
-        raise TransferRejected("answer does not match the request contents")
-    if now >= request.expires_at:
-        raise TransferRejected("answer arrived after the request expired")
+    # No site is involved, so there is no policy to ask.
+    check_answer(request, signed_decision, devices, now=now, rejected=TransferRejected)
     if decision.verdict is Verdict.DENY:
         raise TransferDenied("the transfer was denied on the phone")
     asked = {i.item for i in request.items}

@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-import time
-from collections.abc import Callable
 from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -18,9 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.accounts import AccountSwitched
-from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
-from agent_auth.approvals.devices import Device, DeviceRegistry
+from agent_auth.approvals.asking import Desk, check_answer, open_keys
 from agent_auth.approvals.fill import plain
 from agent_auth.approvals.models import (
     AgentInfo,
@@ -36,8 +32,7 @@ from agent_auth.approvals.models import (
     WrappedKey,
     SealedCode,
 )
-from agent_auth.audit.log import AuditLog
-from agent_auth.policy.budget import ANSWER_WITHIN_S, PromptBudget, spend_from
+from agent_auth.policy.budget import PromptBudget
 
 ONCE_S = 120  # how long a once-only approval may be used, from the moment it is given
 # After a Deny, the same origin+account cannot ask again for this long. This is
@@ -81,42 +76,16 @@ def outcome_of(error: ApprovalError) -> str:
     return "denied"
 
 
-class ApprovalService:
-    def __init__(
-        self,
-        *,
-        broker_id: str,
-        key: ec.EllipticCurvePrivateKey,
-        devices: DeviceRegistry,
-        channels: list[ApprovalChannel] | Callable[[], list[ApprovalChannel]],
-        audit: AuditLog,
-        clock: Callable[[], float] = time.time,
-        may_approve: Callable[[Device, str], bool] | None = None,
-        locked: Callable[[], bool] | None = None,
-        budget=None,
-        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
-    ):
-        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
-        # How often the phone may be rung at all (agent_auth.policy.budget). None: no limit beyond this class's own.
-        self._budget = budget
-        # Lockout (agent_auth.policy.lockout): while it returns True, nothing is asked and no grant is used.
-        self._locked = locked or (lambda: False)
-        # Policy: which approvers a site accepts (PolicyEngine.may_approve).
-        self._may_approve = may_approve or (lambda device, origin: True)
-        self.broker_id = broker_id
-        self._key = key
-        self._devices = devices
-        # A list, or something to call for the current list: the daemon uses the
-        # latter so that pairing takes effect without restarting it.
-        self._channel_source = channels if callable(channels) else (lambda: channels)
-        self._audit = audit
-        self._clock = clock
+class ApprovalService(Desk):
+    log = "approval"
+    unavailable = ApprovalUnavailable
+    rejected = ApprovalRejected
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
         self._grants: list[Grant] = []
-        self._used: set[str] = set()  # request ids that already produced a decision
-        self._cooldown: dict[tuple[str, str], int] = {}
         # One-time private keys, one per outstanding request, never written to disk.
         self._reply_keys: dict[str, ec.EllipticCurvePrivateKey] = {}
-        self._pending = 0
         # Requests on their way to an approver now, for the admin apps' "waiting" list.
         self._inflight: dict[str, ApprovalRequest] = {}
         self._waits: dict[str, list[asyncio.Task]] = {}  # by request id: what listens for its answer
@@ -283,23 +252,11 @@ class ApprovalService:
             self._audit.append("approval.locked_out", request_id=request.id, origin=request.origin, account=request.account)
             raise ApprovalDenied("agent-auth was locked from an approver app while this request was waiting")
 
-        device = self._devices.get(decision.device_id)
-        if device is None:
-            raise ApprovalRejected("decision from an unknown device")
-        if not signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
-            raise ApprovalRejected("bad decision signature")
-        if not self._may_approve(device, request.origin):
-            # Checked for a Deny too: an approver that may not say yes to a
-            # site should not be able to lock it out for ten minutes either.
-            raise ApprovalRejected("policy does not accept this approver for this site")
-        if decision.request_id != request.id:
-            raise ApprovalRejected("decision is for a different request")
-        if decision.request_hash != sha256_b64u(canonical_bytes(request.model_dump(mode="json"))):
-            raise ApprovalRejected("decision does not match the request contents")
+        device = check_answer(
+            request, signed_decision, self._devices, now=now, rejected=ApprovalRejected, may_approve=self._may_approve, body=self.body
+        )
         if request.id in self._used:
             raise ApprovalRejected("request already decided (replay)")
-        if now >= request.expires_at:
-            raise ApprovalRejected("decision arrived after the request expired")
         if decision.decided_at < request.created_at - 60:
             raise ApprovalRejected("decision predates the request")
 
@@ -368,55 +325,50 @@ class ApprovalService:
             return {}, None
         if reply_private is None:
             raise ApprovalRejected("no reply key is held for this request")
-        try:
-            released = {
-                k.item: sealed.open_box(
-                    reply_private, sealed.SealedBox(epk=k.epk, ct=k.ct), sealed.reply_key_info(request.id, k.item)
-                )
-                for k in decision.keys
-                if k.item in needed
-            }
-            otp = None
-            if decision.otp is not None:
-                box = sealed.SealedBox(epk=decision.otp.epk, ct=decision.otp.ct)
+        released = open_keys(reply_private, request, decision, ApprovalRejected)
+        otp = None
+        if decision.otp is not None:
+            box = sealed.SealedBox(epk=decision.otp.epk, ct=decision.otp.ct)
+            try:
                 otp = sealed.open_box(reply_private, box, sealed.otp_info(request.id)).decode()
-        except (sealed.OpenError, UnicodeDecodeError) as e:
-            raise ApprovalRejected("approval arrived but its sealed contents did not open") from e
+            except (sealed.OpenError, UnicodeDecodeError) as e:
+                raise ApprovalRejected("approval arrived but its sealed contents did not open") from e
         missing = needed - set(released)
         if missing:
             raise ApprovalRejected(f"approval did not release {len(missing)} of the keys this login needs")
         return released, otp
 
-    @property
-    def _channels(self) -> list[ApprovalChannel]:
-        return self._channel_source()
+    # -- asking (Desk) --------------------------------------------------
 
-    def _counts(self, request, signed_decision: SignedDecision) -> bool:
-        """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
-        decision = signed_decision.decision
-        device = self._devices.get(decision.device_id)
-        if device is not None and signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
-            why = cannot_serve(request, decision, self._devices)
-            if why is None:
-                return True
-            self._audit.append("approval.ignored", request_id=decision.request_id, device=decision.device_id, why=why)
-            return False
-        self._audit.append("approval.ignored", request_id=decision.request_id, device=decision.device_id,
-                           why="not an approver" if device is None else "bad signature")
-        return False
+    def _nobody_answered(self) -> Exception:
+        return ApprovalTimeout("nobody answered the approval request in time")
+
+    def _out(self, request: ApprovalRequest) -> None:
+        self._inflight[request.id] = request
+
+    def _listening(self, request: ApprovalRequest, waits: list[asyncio.Task]) -> None:
+        self._waits[request.id] = waits
+
+    def _taken_back(self, request: ApprovalRequest) -> Exception | None:
+        return AccountSwitched(self._switched[request.id]) if request.id in self._switched else None
+
+    def _over(self, request: ApprovalRequest) -> None:
+        for kept in (self._inflight, self._waits, self._switched, self._reply_keys):
+            kept.pop(request.id, None)
 
     async def request(self, *, timeout_s: float | None = None, also_from: PromptBudget | None = None, **kwargs) -> Grant:
         """Ask the human and wait: as long as the owner set, or `timeout_s` if that is shorter. Returns a Grant or raises an ApprovalError.
 
         `also_from`: a limit of the asker's own, spent and given back along with the shared one.
         """
-        budgets = [b for b in (also_from, self._budget) if b is not None]
+        origin, account = kwargs.get("origin", ""), kwargs.get("account", "")
         if self._locked():
-            self._audit.append("approval.locked_out", origin=kwargs.get("origin", ""), account=kwargs.get("account", ""))
+            self._audit.append("approval.locked_out", origin=origin, account=account)
             raise ApprovalDenied("agent-auth is locked from an approver app; every sign-in is refused until it is lifted")
-        if not self._channels:
+        channels = self._channels
+        if not channels:
             raise ApprovalUnavailable("no approval channel configured; run `agent-auth pair`")
-        signed_channels = [c for c in self._channels if c.signed]
+        signed_channels = [c for c in channels if c.signed]
         if not signed_channels:
             # Unsigned channels need their own acceptance path and a policy
             # opt-in. Not built yet; refuse rather than weaken the check.
@@ -424,21 +376,13 @@ class ApprovalService:
 
         # Every refusal comes before the request is built: building one makes
         # a reply key and holds it, and a refused request must leave nothing.
-        now = int(self._clock())
-        until = self._cooldown.get((kwargs.get("origin", ""), kwargs.get("account", "")), 0)
-        if now < until:
-            raise ApprovalDenied(f"denied recently; this account can ask again in {until - now}s")
-        if self._pending >= MAX_PENDING:
+        if wait := self._cooling(origin, account):
+            raise ApprovalDenied(f"denied recently; this account can ask again in {wait}s")
+        if len(self._inflight) >= MAX_PENDING:
             raise ApprovalUnavailable("too many approval requests are already waiting")
-        if why := spend_from(budgets, kwargs.get("origin", "")):
-            self._audit.append("approval.over_budget", origin=kwargs.get("origin", ""))
-            raise ApprovalUnavailable(f"{why}. Do not retry; tell the user.")
+        budgets = self._spend(origin, also_from)
         signed_request = self.build_request(answer_within_s=timeout_s, **kwargs)
         request = signed_request.request
-        timeout_s = request.expires_at - request.created_at
-
-        self._pending += 1
-        self._inflight[request.id] = request
         self._audit.append(
             "approval.requested",
             request_id=request.id,
@@ -448,51 +392,9 @@ class ApprovalService:
             agent=request.agent.model_dump(),
         )
         try:
-            try:
-                await asyncio.gather(*(c.deliver(signed_request) for c in signed_channels))
-            except ChannelUnavailable as e:
-                if not e.may_have_rung:
-                    for budget in budgets:
-                        budget.refund()  # nothing rang
-                raise
-            waits = [asyncio.create_task(wait_counted(c, request.id, timeout_s, admit=partial(self._counts, request))) for c in signed_channels]
-            self._waits[request.id] = waits
-            try:
-                for finished in asyncio.as_completed(waits):
-                    try:
-                        signed_decision = await finished
-                    except asyncio.CancelledError:
-                        if request.id not in self._switched or asyncio.current_task().cancelling():
-                            raise  # whoever asked has gone
-                    if request.id in self._switched:
-                        self._audit.append("approval.switched", request_id=request.id, origin=request.origin, account=request.account)
-                        raise AccountSwitched(self._switched[request.id])
-                    if signed_decision is not None:
-                        return self.accept(signed_request, signed_decision)
-            finally:
-                for task in waits:
-                    task.cancel()
-            self._audit.append("approval.timeout", request_id=request.id)
-            if self._budget is not None:
-                self._budget.unanswered(request.origin)
-            raise ApprovalTimeout("nobody answered the approval request in time")
-        except ChannelUnavailable as e:
-            self._audit.append("approval.unavailable", request_id=request.id, why=str(e))
-            raise ApprovalUnavailable(str(e)) from e
-        except MalformedAnswer as e:
-            self._audit.append("approval.rejected", request_id=request.id, why=str(e))
-            raise ApprovalRejected(str(e)) from e
-        except ApprovalRejected as e:
-            self._audit.append("approval.rejected", request_id=request.id, why=str(e))
+            return await self._ask(
+                signed_request, signed_channels, budgets, request.expires_at - request.created_at, partial(self.accept, signed_request)
+            )
+        except AccountSwitched:
+            self._audit.append("approval.switched", request_id=request.id, origin=request.origin, account=request.account)
             raise
-        finally:
-            self._pending -= 1
-            self._inflight.pop(request.id, None)
-            self._waits.pop(request.id, None)
-            self._switched.pop(request.id, None)
-            self._reply_keys.pop(request.id, None)
-            for channel in signed_channels:
-                try:
-                    await channel.cancel(request.id)
-                except Exception:
-                    pass

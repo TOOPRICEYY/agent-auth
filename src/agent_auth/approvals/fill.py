@@ -27,20 +27,19 @@ page can read the field. That is true of every password manager.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import secrets
 import time
 import unicodedata
 from collections.abc import Callable
-from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from agent_auth.approvals import signing
-from agent_auth.approvals.canonical import b64u_decode, canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
+from agent_auth.approvals.asking import Desk, check_answer
+from agent_auth.approvals.canonical import b64u_decode, canonical_bytes
+from agent_auth.approvals.channels.base import ApprovalChannel
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import (
     ChosenFields,
@@ -56,8 +55,7 @@ from agent_auth.approvals.models import (
     Verdict,
     WrappedKey,
 )
-from agent_auth.audit.log import AuditLog
-from agent_auth.policy.budget import ANSWER_WITHIN_S, PromptBudget, spend_from
+from agent_auth.policy.budget import ANSWER_WITHIN_S, PromptBudget
 
 FILL_METHODS = frozenset({Method.PASSWORD, Method.TOTP, Method.OTP})
 # Shorter than the agent's ten minutes: here the person is the one asking, and
@@ -289,19 +287,8 @@ def accept(
     """
     now = int(time.time()) if now is None else now
     request, decision = signed_request.request, signed_decision.decision
-    device = devices.get(decision.device_id)
-    if device is None:
-        raise FillRejected("answer from an unknown device")
-    if not signing.verify(device.public_key, wire(decision), signed_decision.sig):
-        raise FillRejected("bad signature")
-    if not may_approve(device, request.origin) or (request.login_origin and not may_approve(device, request.login_origin)):
-        raise FillRejected("policy does not accept this approver for this site")
-    if decision.request_id != request.id:
-        raise FillRejected("answer is for a different request")
-    if decision.request_hash != sha256_b64u(canonical_bytes(request.model_dump(mode="json"))):
-        raise FillRejected("answer does not match the request contents")
-    if now >= request.expires_at:
-        raise FillRejected("answer arrived after the request expired")
+    allowed = lambda device, origin: may_approve(device, origin) and (not request.login_origin or may_approve(device, request.login_origin))  # noqa: E731
+    device = check_answer(request, signed_decision, devices, now=now, rejected=FillRejected, may_approve=allowed, body=wire)
     if decision.verdict is Verdict.DENY and decision.instead == "text" and request.can_text:
         raise FillTextInstead("the owner wants the site to text a code")
     if decision.verdict is Verdict.DENY and decision.instead == "pick" and request.ask:
@@ -347,62 +334,77 @@ def accept(
     return decision
 
 
-class BrowserFills:
-    """Runs fill requests: one at a time, with a short cooldown after a Deny."""
+class ChromeDesk(Desk):
+    """A Desk for what ends up in the person's own Chrome: one request at a time, with a short cooldown after a Deny."""
 
-    def __init__(
-        self,
-        *,
-        broker_id: str,
-        key: ec.EllipticCurvePrivateKey,
-        devices: DeviceRegistry,
-        channels: list[ApprovalChannel] | Callable[[], list[ApprovalChannel]],
-        audit: AuditLog,
-        may_approve: Callable[[Device, str], bool],
-        clock: Callable[[], float] = time.time,
-        on_never: Callable[[str], None] | None = None,
-        locked: Callable[[], bool] | None = None,
-        budget=None,
-        answer_within_s: Callable[[], int] = lambda: ANSWER_WITHIN_S,
-    ):
-        self._answer_within_s = answer_within_s  # how long a request waits for its answer; asked at each request
-        self._locked = locked or (lambda: False)  # "deny everything" set from an approver app
-        self._budget = budget  # how often the phone may be rung at all (agent_auth.policy.budget)
+    unavailable = FillUnavailable
+    rejected = FillRejected
+    what: str  # what one of its requests is called
+
+    def __init__(self, *, on_never: Callable[[str], None] | None = None, **kwargs):
+        super().__init__(**kwargs)
         self._on_never = on_never  # the owner said: the agent may not ask on this site again
-        self._broker_id = broker_id
-        self._key = key
-        self._devices = devices
-        # A list, or something to call for the current one (the daemon's follows relay.json as phones pair).
-        self._channel_source = channels if callable(channels) else (lambda: channels)
-        self._audit = audit
-        self._may_approve = may_approve
-        self._clock = clock
-        self._busy = False
         self._asking = None  # the request on the phone now
-        self._used: set[str] = set()
-        self._cooldown: dict[tuple[str, str], int] = {}
 
     @property
     def _channels(self) -> list[ApprovalChannel]:
-        return [c for c in self._channel_source() if c.signed]
+        return [c for c in super()._channels if c.signed]
 
     def unanswered(self, request_id: str):
         asking = self._asking
         return asking if asking is not None and asking.id == request_id and request_id not in self._used else None
 
-    def _counts(self, request, answer) -> bool:
-        """Signed by an approver that counts, and of use? An answer from anything else is passed over, not obeyed."""
-        decision = answer.decision
-        device = self._devices.get(decision.device_id)
-        if device is not None and signing.verify(device.public_key, wire(decision), answer.sig):
-            why = cannot_serve(request, decision, self._devices)
-            if why is None:
-                return True
-            self._audit.append("fill.ignored", request_id=decision.request_id, device=decision.device_id, why=why)
-            return False
-        self._audit.append("fill.ignored", request_id=decision.request_id, device=decision.device_id,
-                           why="not an approver" if device is None else "bad signature")
-        return False
+    def _out(self, request) -> None:
+        self._asking = request
+
+    def _over(self, request) -> None:
+        self._asking = None
+
+    def _may_ask(self, origin: str, account: str, browser: FillBrowser, unfit: str | None) -> list[ApprovalChannel]:
+        """The channels to ask over; raises if the request must not be made. `unfit`: what is wrong with it, if anything."""
+        channels = self._channels
+        if not channels:
+            raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
+        if self._locked():
+            raise FillDenied("agent-auth is locked from an approver app")
+        if unfit:
+            raise FillRejected(unfit)
+        check_browser(browser)
+        if wait := self._cooling(origin, account):
+            raise FillDenied(f"denied a moment ago; ask again in {wait}s")
+        if self._asking is not None:
+            # One at a time is what makes the match code meaningful: there is
+            # never a second request on the phone to confuse with yours.
+            raise FillUnavailable(f"another {self.what} is waiting for the phone; answer or deny that one first")
+        return channels
+
+    def _use_once(self, request) -> None:
+        if request.id in self._used:
+            raise FillRejected("request already decided (replay)")
+        self._used.add(request.id)
+
+    def _denied(self, request, answer, cooldown_s: float, **noted) -> None:
+        """After `accept` raised FillDenied: it checked the signature before it looked at the verdict, so what else the answer says is the owner's own."""
+        self._cooldown[(request.origin, request.account)] = int(self._clock()) + cooldown_s
+        never = request.asked_by == "agent" and answer.decision.never_for_agent
+        self._audit.append(f"{self.log}.denied", request_id=request.id, origin=request.origin, **noted, never_for_agent=never)
+        if never and self._on_never:
+            self._on_never(request.origin)
+
+    def _refuse_if_locked(self, request) -> None:
+        """Locked while the phone was asked: nothing is released, as for a login."""
+        if self._locked():
+            self._audit.append(f"{self.log}.locked_out", request_id=request.id, origin=request.origin)
+            raise FillDenied("agent-auth was locked from an approver app while this was waiting")
+
+
+class BrowserFills(ChromeDesk):
+    """Asks the phone for a fill."""
+
+    log = "fill"
+    what = "fill"
+    answer_model = SignedFillDecision
+    body = staticmethod(wire)
 
     async def fill(
         self,
@@ -435,35 +437,20 @@ class BrowserFills:
 
         `own_browser`: `browser` is agent-auth's own, with a key made for this one question.
         """
-        if not self._channels:
-            raise FillUnavailable("no phone is paired for approvals; run `agent-auth pair`")
-        if self._locked():
-            raise FillDenied("agent-auth is locked from an approver app")
-        if set(methods) - FILL_METHODS or not methods:
-            raise FillRejected("only a password, an authenticator code or a code from the phone can be filled")
-        check_browser(browser)
-        now = int(self._clock())
-        until = self._cooldown.get((origin, account), 0)
-        if now < until:
-            raise FillDenied(f"denied a moment ago; ask again in {until - now}s")
-        if self._busy:
-            # One at a time is what makes the match code meaningful: there is
-            # never a second request on the phone to confuse with yours.
-            raise FillUnavailable("another fill is waiting for the phone; answer or deny that one first")
-        budgets = [b for b in (also_from, self._budget) if b is not None]
-        if why := spend_from(budgets, origin):
-            self._audit.append("fill.over_budget", origin=origin)
-            raise FillUnavailable(f"{why}. Do not retry; tell the user.")
-        self._busy = True
+        unfit = bool(set(methods) - FILL_METHODS) or not methods
+        channels = self._may_ask(
+            origin, account, browser, "only a password, an authenticator code or a code from the phone can be filled" if unfit else None
+        )
+        budgets = self._spend(origin, also_from)
         signed = build_request(
-            broker_id=self._broker_id,
+            broker_id=self.broker_id,
             key=self._key,
             origin=origin,
             account=account,
             methods=methods,
             browser=browser,
             keys=keys,
-            now=now,
+            now=int(self._clock()),
             asked_by=asked_by,
             reason=reason,
             tab_title=tab_title,
@@ -482,7 +469,7 @@ class BrowserFills:
             own_browser=own_browser,
             sends_to=sends_to,
         )
-        request = self._asking = signed.request
+        request = signed.request
         timeout_s = timeout_s or request.expires_at - request.created_at
         self._audit.append(
             "fill.requested",
@@ -492,76 +479,29 @@ class BrowserFills:
             methods=[m.value for m in methods],
             asked_by=asked_by,
         )
-        try:
+
+        def read(answer: SignedFillDecision) -> tuple[SignedFillRequest, FillDecision]:
+            self._use_once(request)
             try:
-                await asyncio.gather(*(c.deliver(signed) for c in self._channels))
-            except ChannelUnavailable as e:
-                if not e.may_have_rung:
-                    for budget in budgets:
-                        budget.refund()  # nothing rang
+                decision = accept(signed, answer, self._devices, self._may_approve, int(self._clock()))
+            except FillPicked:
+                self._audit.append("fill.picked", request_id=request.id, origin=origin)
+                raise  # a choice, not a no: nothing has to cool down
+            except FillTextInstead:
+                self._audit.append("fill.text_instead", request_id=request.id, origin=origin)
+                raise  # nor is this
+            except FillDenied:
+                self._denied(request, answer, DENY_COOLDOWN_S, asked_by=asked_by)
                 raise
-            waits = [
-                asyncio.create_task(wait_counted(c, request.id, timeout_s, model=SignedFillDecision, admit=partial(self._counts, request)))
-                for c in self._channels
-            ]
-            try:
-                for finished in asyncio.as_completed(waits):
-                    answer = await finished
-                    if answer is None:
-                        continue
-                    if request.id in self._used:
-                        raise FillRejected("request already decided (replay)")
-                    self._used.add(request.id)
-                    try:
-                        decision = accept(signed, answer, self._devices, self._may_approve, int(self._clock()))
-                    except FillPicked:
-                        self._audit.append("fill.picked", request_id=request.id, origin=origin)
-                        raise  # nor is this
-                    except FillTextInstead:
-                        self._audit.append("fill.text_instead", request_id=request.id, origin=origin)
-                        raise  # a choice, not a no: nothing has to cool down
-                    except FillDenied:
-                        self._cooldown[(origin, account)] = int(self._clock()) + DENY_COOLDOWN_S
-                        # accept() checked the signature before it looked at the
-                        # verdict, so this flag is the owner's own.
-                        never = asked_by == "agent" and answer.decision.never_for_agent
-                        self._audit.append("fill.denied", request_id=request.id, origin=origin, asked_by=asked_by, never_for_agent=never)
-                        if never and self._on_never:
-                            self._on_never(origin)
-                        raise
-                    if self._locked():
-                        # Locked while the phone was asked: nothing is released, as for a login.
-                        self._audit.append("fill.locked_out", request_id=request.id, origin=origin)
-                        raise FillDenied("agent-auth was locked from an approver app while this was waiting")
-                    self._audit.append(
-                        "fill.approved",
-                        request_id=request.id,
-                        origin=origin,
-                        account=account,
-                        device=decision.device_id,
-                        asked_by=asked_by,
-                    )
-                    return signed, decision
-            finally:
-                for task in waits:
-                    task.cancel()
-            self._audit.append("fill.timeout", request_id=request.id)
-            if self._budget is not None:
-                self._budget.unanswered(origin)
-            raise FillUnavailable("nobody answered on the phone in time")
-        except ChannelUnavailable as e:
-            self._audit.append("fill.unavailable", request_id=request.id, why=str(e))
-            raise FillUnavailable(str(e)) from e
-        except MalformedAnswer as e:
-            self._audit.append("fill.rejected", request_id=request.id, why=str(e))
-            raise FillRejected(str(e)) from e
-        except FillRejected as e:
-            self._audit.append("fill.rejected", request_id=request.id, why=str(e))
-            raise
-        finally:
-            self._busy, self._asking = False, None
-            for channel in self._channels:
-                try:
-                    await channel.cancel(request.id)
-                except Exception:
-                    pass
+            self._refuse_if_locked(request)
+            self._audit.append(
+                "fill.approved",
+                request_id=request.id,
+                origin=origin,
+                account=account,
+                device=decision.device_id,
+                asked_by=asked_by,
+            )
+            return signed, decision
+
+        return await self._ask(signed, channels, budgets, timeout_s, read)

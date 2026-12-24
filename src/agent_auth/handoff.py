@@ -51,7 +51,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_auth.approvals import signing
-from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_bytes, sha256_b64u
+from agent_auth.approvals.asking import check_answer, request_hash
+from agent_auth.approvals.canonical import b64u_decode, b64u_encode, canonical_bytes
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.approvals.models import PROTOCOL_VERSION, AgentInfo, Verdict
 from agent_auth.policy.budget import ANSWER_WITHIN_S
@@ -111,10 +112,6 @@ class HandoffDenied(Exception):
     pass
 
 
-def request_hash(request: HandoffRequest) -> str:
-    return sha256_b64u(canonical_bytes(request.model_dump(mode="json")))
-
-
 def build_request(
     *,
     broker_id: str,
@@ -155,17 +152,7 @@ def accept(
     """Check an answer. Returns the approver; raises HandoffRejected or HandoffDenied."""
     now = int(time.time()) if now is None else now
     request, decision = signed_request.request, signed_decision.decision
-    device = devices.get(decision.device_id)
-    if device is None:
-        raise HandoffRejected("answer from a device that is not an approver")
-    if not signing.verify(device.public_key, decision.model_dump(mode="json"), signed_decision.sig):
-        raise HandoffRejected("bad signature")
-    if not may_approve(device, request.origin):
-        raise HandoffRejected("policy does not accept this approver for this site")
-    if decision.request_id != request.id or decision.request_hash != request_hash(request):
-        raise HandoffRejected("answer is for a different request")
-    if now >= request.expires_at:
-        raise HandoffRejected("answer arrived after the request expired")
+    device = check_answer(request, signed_decision, devices, now=now, rejected=HandoffRejected, may_approve=may_approve)
     if decision.verdict is Verdict.DENY:
         raise HandoffDenied("the user declined to sign in from the approver app")
     if not decision.stream_key:
