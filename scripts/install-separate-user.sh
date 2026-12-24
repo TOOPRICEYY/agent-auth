@@ -323,7 +323,7 @@ SETTLED=0
 KEPT="$PREFIX.kept"
 KEPT_FILES="$SUDOERS $BROKER_PLIST $RELAY_PLIST $RELAY_UNIT $CONFIG_DIR/client.json $CONFIG_DIR/client.token \
   $CONFIG_DIR/browser.token $CONFIG_DIR/relay.json $CONFIG_DIR/relay-apns"
-PUT_BACK=1  # 0: something of the old version could not be put back, so the copies stay
+PUT_BACK=1  # 0: a file of the old version could not be put back, so the copies stay
 unlock_tokens() {  # the two files here that are the login user's, who on a Mac can mark them "cannot be changed", for root too
   local f
   [ "$(uname -s)" = "Darwin" ] || return 0
@@ -357,12 +357,12 @@ put_back_files() {  # what belongs to the old version outside $PREFIX, and its s
     fi
   done
   if [ "$(uname -s)" = "Darwin" ]; then
-    [ ! -f "$RELAY_PLIST" ] || start_job "$RELAY_LABEL" "$RELAY_PLIST" || { PUT_BACK=0; echo "The relay could not be started." >&2 || true; }
-    [ ! -f "$BROKER_PLIST" ] || start_job "$BROKER_LABEL" "$BROKER_PLIST" || { PUT_BACK=0; echo "The broker could not be started." >&2 || true; }
+    [ ! -f "$RELAY_PLIST" ] || start_job "$RELAY_LABEL" "$RELAY_PLIST" || { echo "The relay could not be started." >&2 || true; }
+    [ ! -f "$BROKER_PLIST" ] || start_job "$BROKER_LABEL" "$BROKER_PLIST" || { echo "The broker could not be started." >&2 || true; }
   elif [ -d /run/systemd/system ] && [ -f "$RELAY_UNIT" ]; then
     systemctl daemon-reload || true
     systemctl enable agent-auth-relay.service >/dev/null 2>&1 || true
-    systemctl restart agent-auth-relay.service || { PUT_BACK=0; echo "The relay could not be started." >&2 || true; }
+    systemctl restart agent-auth-relay.service || { echo "The relay could not be started." >&2 || true; }
   fi
   BOOT_BEFORE=""  # done here
   [ "$PUT_BACK" = "1" ]
@@ -448,7 +448,7 @@ tidy_up() {
     start_job "$BROKER_LABEL" "$BROKER_PLIST" || true
   fi
   # Without it no update could be approved from the phone, only made here.
-  [ "$result" = "0" ] || start_updater || true
+  [ "$result" = "0" ] || { stop_updater || true; start_updater || true; }  # stopped all the way first, as above
   # Last, and only if all of it is back.
   if [ ! -d "$PREVIOUS" ] && { [ ! -d "$KEPT" ] || all_back; }; then let_go; fi
   rm -f "$LOCK" || true
@@ -1042,14 +1042,13 @@ PLIST
   # An open port says little: it opens before the broker has started. It has to answer, and still answer six seconds later.
   UP=0
   if /usr/bin/env -i "$PYTHON" -I -c '
-import sys, time, urllib.error, urllib.request
-ask = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+import http.client, signal, sys, time
+signal.alarm(170)  # whatever holds the port may answer one byte at a time
 def well():
     try:
-        with ask("http://127.0.0.1:" + sys.argv[1] + "/health", timeout=3) as r:
-            return r.status == 200
-    except urllib.error.HTTPError as e:
-        return e.code == 401
+        c = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=3)
+        c.request("GET", "/health")
+        return c.getresponse().status in (200, 401)
     except Exception:
         return False
 end, since = time.monotonic() + 150, None
