@@ -17,13 +17,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent_auth.auth import detect
+from agent_auth.auth import detect, settle
 from agent_auth.auth.on_page import origin_frames, run
 from agent_auth.policy.engine import origin_of
 
 GIVE_UP_S = 25.0
 IDLE_S = 8.0  # since the last thing that could be pressed
-PRESSED_S = 1.0
+PRESSED_S = 0.3  # at least, after a press; then until the page has stopped working on it
 
 
 @dataclass
@@ -75,11 +75,12 @@ async def work(page: Any, origin: str, way: Way) -> dict | None:
             way.sent = way.sent or bool(last.get("sends"))
             changed, calm = time.monotonic(), 0
             await asyncio.sleep(PRESSED_S)
+            await settle.quiet(page)
             continue
         calm = calm + 1 if way.sent and await detect.asks_for_a_code(page) else 0
         if calm >= 2:
             return {}
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.15)
     return None
 
 

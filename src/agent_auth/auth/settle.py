@@ -154,6 +154,9 @@ async def quiet(page: Any, *, for_s: float = 0.2, within_s: float = 2.5) -> bool
 # thread a free moment, which is when a script-drawn form is drawn and wired up.
 _IDLE = """() => new Promise((done) => {
   if (document.readyState === 'loading') return done(false);
+  // A page that has nothing to draw gets its idle callback late, often only when the time is up. A background
+  // task runs as soon as nothing else is waiting, drawn or not.
+  if (window.scheduler?.postTask) scheduler.postTask(() => done(true), {priority: 'background'}).catch(() => done(true));
   if (!window.requestIdleCallback) return setTimeout(() => done(true), 50);
   requestIdleCallback(() => done(true), {timeout: 500});
 })"""

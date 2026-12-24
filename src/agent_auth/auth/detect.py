@@ -127,6 +127,14 @@ async def _visible(page: Any, selector: str) -> bool:
         return False
 
 
+async def looks_signed_in(page: Any) -> bool:
+    """Whether a page that has settled says so itself, by the extension's own rule (chrome_extension/standing.js)."""
+    try:
+        return bool((await page.evaluate(_standing()))["signedIn"]) and not settle.watch(page).busy()
+    except Exception:  # between two pages, or closed
+        return False
+
+
 async def asks_for_a_code(page: Any) -> bool:
     try:
         await page.evaluate(MARK_DIGITS)
@@ -191,6 +199,7 @@ async def detect(page: Any, entered: bool = False) -> Challenge:
 SETTLE_MS = 6000
 STILL_LOADING_MS = 15000  # the same, for a page that is still waiting for its server
 LOOK_MS = 300
+ENTERED_LOOK_MS = 150  # after something was sent: what the page fetches in answer is watched, so less is left to the clock
 QUIET_LOOKS = 3
 A_WORD = 30  # characters: a page of "Loading…" and nothing to press is not drawn yet
 
@@ -241,5 +250,6 @@ async def detect_settled(page: Any, entered: bool = False) -> Challenge:
             return challenge
         if waited >= (max(SETTLE_MS, STILL_LOADING_MS) if waiting.busy() or (blank and waiting.asking()) else SETTLE_MS):
             return Challenge.UNKNOWN
-        await page.wait_for_timeout(LOOK_MS)
-        waited += LOOK_MS
+        look_ms = ENTERED_LOOK_MS if entered else LOOK_MS
+        await page.wait_for_timeout(look_ms)
+        waited += look_ms

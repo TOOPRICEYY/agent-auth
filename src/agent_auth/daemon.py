@@ -2093,6 +2093,7 @@ async def _hand_over_after_look(
     from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
     from agent_auth.approvals.models import AgentInfo, Method
     from agent_auth.auth import ask_for_text
+    from agent_auth.auth.detect import looks_signed_in
     from agent_auth.auth.page_step import Steps
 
     try:
@@ -2164,6 +2165,7 @@ async def _hand_over_after_look(
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="error_page")
             return ended("failed", "The login was sent, and the site then showed an error page, so it is most likely not signed in. "
                          "The login itself may be right. Do not try again by yourself: tell the user, and ask")
+        settled = not half and await looks_signed_in(page)
         from agent_auth.policy.engine import origin_of
 
         landed = page.url if origin_of(page.url) == origin else origin + "/"
@@ -2201,6 +2203,7 @@ async def _hand_over_after_look(
         "decision": decision.model_dump(mode="json"),
         "session": box.model_dump(),
         "second_step": half,
+        "seen_signed_in": settled,  # our own browser waited for the page to finish: the tab need not be watched as long
         "wants": outcome.wants if half else "",
         "site": _site_name(origin),
     }
