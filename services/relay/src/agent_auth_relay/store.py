@@ -89,6 +89,7 @@ class Mailbox:
     # latest one, kept for state files and code from before there were several.
     push_targets: list[tuple[str, str]] = field(default_factory=list)
     requests: dict[str, PendingRequest] = field(default_factory=dict)
+    listed: asyncio.Event = field(default_factory=asyncio.Event)  # what the apps are shown changed; replaced each time
     pairing: dict | None = None
     paired: asyncio.Event = field(default_factory=asyncio.Event)
     pairing_at: float = 0.0  # when the device posted it
@@ -109,6 +110,11 @@ class Mailbox:
         self.push_targets = [t for t in self.push_targets if t != entry] + [entry]
         del self.push_targets[:-MAX_PUSH_TARGETS]
         self.push_provider, self.push_target = provider, target
+
+    def changed(self) -> None:
+        """Wake every app that waits for the list of requests to change."""
+        self.listed.set()
+        self.listed = asyncio.Event()
 
     def sweep(self) -> None:
         now = time.time()

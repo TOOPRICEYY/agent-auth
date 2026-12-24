@@ -34,6 +34,7 @@ EXTENSION = {
     "background.js": {
         "PAGE_MS": 2_500, "RETRY_MS": 500, "DRAW_MS": 1_000, "STEP_MS": 6_000, "TEXT_MS": 7_000, "TEXT_IDLE_MS": 2_000,
         "PRESSED_MS": 600, "RESULT_MS": 2_500, "SLOW_MS": 9_000, "MOVED_MS": 3_000, "LOAD_MS": 5_000,
+        "CALM_MS": 150, "CODE_CALM_MS": 75, "ASKS_AGAIN_MS": 2_000,
     },
     "page.js": {"LEFTOVER_MS": 1_500, "AUTO_MS": 1_000},
     "lib.js": {"LAST_MOMENT_MS": 3_500},  # codes keep the real time; this has to stay between AUTO_MS and STEP_MS
@@ -64,12 +65,12 @@ def quicken_extension(copy: Path) -> None:
 # module: (name, the least it may become), in seconds, or in milliseconds where the name says so. Not here: limits on
 # work that this computer really does, such as LOOK_FIRST_S in daemon.py, within which a browser has to start.
 DAEMON = {
-    "agent_auth.auth.detect": {"SETTLE_MS": 1_500, "STILL_LOADING_MS": 3_500, "LOOK_MS": 75},
+    "agent_auth.auth.detect": {"SETTLE_MS": 1_500, "STILL_LOADING_MS": 3_500, "LOOK_MS": 75, "ENTERED_LOOK_MS": 40},
     "agent_auth.auth.password": {"SLOW_SITE_MS": 1_500},
     "agent_auth.auth.settle": {"BACKGROUND_S": 1.2, "SLOW_SITE_S": 5.0},
-    "agent_auth.auth.page_step": {"SLOW_S": 3.5, "MOVED_S": 3.5, "DONE_S": 9.0, "LOOK_S": 0.1},
+    "agent_auth.auth.page_step": {"SLOW_S": 3.5, "MOVED_S": 3.5, "DONE_S": 9.0, "LOOK_S": 0.1, "WAITING_LOOK_S": 0.1, "EMPTIED_S": 3.5},
     "agent_auth.auth.named_fields": {"DRAW_S": 1.5, "GO_ON_S": 1.5},
-    "agent_auth.auth.ask_for_text": {"GIVE_UP_S": 6.0, "IDLE_S": 2.0, "PRESSED_S": 0.6},
+    "agent_auth.auth.ask_for_text": {"GIVE_UP_S": 6.0, "IDLE_S": 2.0, "PRESSED_S": 0.15},
     "agent_auth.approvals.agent_fill": {"COLLECT_S": 7.5},
     "agent_auth.approvals.channels.relay": {"DELIVER_FOR_S": 3.5},
 }

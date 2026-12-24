@@ -2106,6 +2106,7 @@ async def _hand_over_after_look(
     from agent_auth.approvals.fill import FillDenied, FillError, FillRejected
     from agent_auth.approvals.models import AgentInfo, Method
     from agent_auth.auth import ask_for_text
+    from agent_auth.auth.detect import calls_answered, looks_signed_in
     from agent_auth.auth.page_step import Steps
 
     try:
@@ -2179,6 +2180,9 @@ async def _hand_over_after_look(
                          "The login itself may be right. Do not try again by yourself: tell the user, and ask")
         from agent_auth.policy.engine import origin_of
 
+        # Not where the sign-in ended on another address: the tab then opens a page that our browser never saw.
+        calls = await calls_answered(page) if not half and origin_of(page.url) == origin and await looks_signed_in(page) else None
+
         landed = page.url if origin_of(page.url) == origin else origin + "/"
         # What that browser would send to the approved origin, and nothing it holds for anywhere else.
         cookies = handover.pick_cookies(await ctx.cookies([origin + "/", landed]))
@@ -2214,6 +2218,7 @@ async def _hand_over_after_look(
         "decision": decision.model_dump(mode="json"),
         "session": box.model_dump(),
         "second_step": half,
+        "signed_in_after_calls": calls,  # our own browser saw the page finish: once the tab has had as many answers, it need not be watched as long
         "wants": outcome.wants if half else "",
         "site": _site_name(origin),
     }
