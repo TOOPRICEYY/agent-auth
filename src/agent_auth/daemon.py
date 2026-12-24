@@ -2569,8 +2569,8 @@ async def browser_agent_fill_window(body: AgentFillWindow):
     if not site.fill_in_browser or not site.agent_fill or not site.allows(Method.PASSWORD) or account is None or not account.has_password:
         return {"status": "off", "detail": f"the owner's rules keep the password for {origin} out of this Chrome"}
     if not body.allowed:
-        # The tab does show the form (background.js, signInPrivately), so it is our browser that the site does not want.
-        broker.turned_away.note(origin, wish.for_sure)
+        if wish.for_sure:
+            broker.turned_away.note(origin, True)
         return {"status": "ok", "site": _site_name(origin)}  # nothing begins yet: the extension looks whether it can
     if not wish.follows and (budget := _page_budget(wish)) and (why := budget.spend(origin)):
         return {"status": "refused", "detail": why}  # the page's own limit, not spent yet if the phone has not rung
@@ -2580,6 +2580,9 @@ async def browser_agent_fill_window(body: AgentFillWindow):
         broker.agent_fills.in_private(body.id, [m.value for m in methods])
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
+    # The tab does show the form (background.js, signInPrivately), so it is our browser that the site does not want. Where
+    # that is not sure it is noted only here, with the other way open: one bad moment must not leave a site with none.
+    broker.turned_away.note(origin, wish.for_sure)
     return {"status": "ok", "methods": [m.value for m in methods], "url": wish.url, "site": _site_name(origin)}
 
 

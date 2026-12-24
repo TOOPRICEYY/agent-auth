@@ -353,8 +353,12 @@ def test_the_user_is_taken_to_the_switch_once_and_not_in_a_guarded_chrome(switch
 
 
 def test_a_site_that_turned_it_away_goes_straight_to_the_window_the_next_time(rig):
-    rig.site.second_step = False
-    for again in (False, True):
+    def looks():
+        log = rig.home / "audit.jsonl"
+        return sum("handover.no_form" in line for line in log.read_text().splitlines()) if log.exists() else 0
+
+    rig.site.second_step, before = False, looks()
+    for _ in range(2):
         rig.page.goto(f"{rig.site.origin}/login")
         began, page = time.time(), rig.press()
         signed = rig.in_the_window()
@@ -363,5 +367,4 @@ def test_a_site_that_turned_it_away_goes_straight_to_the_window_the_next_time(ri
         assert ": signed in." in rig.told(page)
         rig.nothing_left()
         rig.page.context.clear_cookies()
-        looks = [line for line in (rig.home / "audit.jsonl").read_text().splitlines() if "handover.no_form" in line and rig.site.origin in line]
-        assert len(looks) <= 1, f"tried again after {waited:.1f} s"
+        assert looks() - before <= 1, f"tried again after {waited:.1f} s"
