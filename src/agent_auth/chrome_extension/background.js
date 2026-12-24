@@ -440,6 +440,7 @@ async function stillOn(tabId, origin) {
 const NOT_ALLOWED = "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page, under Let the agent ask. The phone was not asked. Do not retry; tell the user.";
 const NO_FORM_EITHER = " The tab in Chrome shows no sign-in form either, so it could not go on from there. Open the site's own sign-in page in that tab and ask once more with that page's address. If the page wants terms accepted first, ask the user.";
 const NO_TAB = "No tab in Chrome is open on that site, so the phone was not asked. Open the site in a tab first.";
+const NO_TAB_HERE = `${NO_TAB} If it is open and the site moved it to another of its addresses, the user has to allow that address too, on the agent-auth extension's options page, under Let the agent ask.`;
 const RETRY_MS = 5_000;
 let agentPort = null;
 
@@ -1377,6 +1378,7 @@ const PRIVATE_ENDS = {
   text_me: "the user wanted the code texted, but how to ask that page for it was not found",
 };
 
+const UNSEEN_COOKIES = "Part of what the site set may be hidden from agent-auth: the user opens the agent-auth extension's options page once and presses “Allow all cookies” under Let the agent ask.";
 const MOST_NOTICES = 3; // one after the other, before the form
 const NOTICE_CHOICES = 3; // "Accept", "Decline" and one more; a page with more to press is a page of its own
 
@@ -1545,13 +1547,16 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
       const [document] = await framesOf(tab.id, v.at).catch(() => []);
       if (document) await inPage({ target: { tabId: tab.id, documentIds: [document] }, func: putStorage, args: [v.at, storage] });
     }
-    if (!set && !storage.length) return await say("failed", "The sign-in in the private window left no session to bring over. Nothing is signed in.");
+    // Chrome shows and sets those without the "Secure" mark only where http:// was granted as well (options.js).
+    const { hostname } = new URL(v.at);
+    const unseen = v.at.startsWith("https:") && !(await chrome.permissions.contains({ origins: [`http://${begun.site ? `*.${begun.site}` : hostname}/*`] })) ? ` ${UNSEEN_COOKIES}` : "";
+    if (!set && !storage.length) return await say("failed", `The sign-in in the private window left no session to bring over. Nothing is signed in.${unseen}`);
     await goTo(tab.id, v.at, landed);
     const how = await tookIt(tab.id, site.origin, begun.site, {});
     return await say(
       how.asking ? "not_accepted" : how.status,
       how.asking
-        ? "The sign-in worked in agent-auth's private window, but the site did not accept that session in the tab. The private window is closed. Tell the user."
+        ? `The sign-in worked in agent-auth's private window, but the site did not accept that session in the tab. The private window is closed. Tell the user.${unseen}`
         : how.said.replace("No password was put into the page.", "The password went into a private window that is closed again, not into the page."),
       how.good,
     );
@@ -1579,6 +1584,27 @@ async function bringOver(cookies, origins) {
   return set;
 }
 
+/**
+ * The tab where this site shows its sign-in form at another of its addresses than the one the agent named, as many do;
+ * the broker has then agreed to go on there, and the phone will show both addresses. Else null, and nothing was changed.
+ */
+async function formAtNeighbour(wish) {
+  const [front] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
+  const tabs = (await chrome.tabs.query({}).catch(() => [])).filter((t) => t.id !== undefined && !t.incognito && !t.discarded);
+  const forms = [];
+  for (const tab of tabs) {
+    const site = await originOf(tab.id);
+    if (!site || site.origin === wish.origin || !isOf(wish.site, new URL(site.origin).hostname) || !(await mayTouch(site.origin))) continue;
+    const documents = await look(tab.id, site.origin);
+    if (documents.some((d) => d.signIn) || (await noticeOn(tab.id, site.origin, documents))) forms.push({ tab, site });
+  }
+  // Two addresses with a form: not guessed at, unless one is the tab in front.
+  const one = new Set(forms.map((f) => f.site.origin)).size === 1 ? forms.find((f) => f.tab.id === front?.id) ?? forms[0] : forms.find((f) => f.tab.id === front?.id);
+  if (!one) return null;
+  const answer = await callHost({ type: "agent_form_at", request: wish.id, url: one.tab.url }).catch(() => null);
+  return answer?.status === "ok" ? one : null;
+}
+
 async function agentSession(wish) {
   const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another request is waiting for the phone in this browser.");
@@ -1587,8 +1613,8 @@ async function agentSession(wish) {
   if (!granted) {
     return done("not_allowed", NOT_ALLOWED);
   }
-  const found = await tabFor(wish.origin, wish.url);
-  if (!found) return done("wrong_tab", NO_TAB);
+  const found = (await tabFor(wish.origin, wish.url)) ?? (await formAtNeighbour(wish));
+  if (!found) return done("wrong_tab", wish.site ? NO_TAB_HERE : NO_TAB);
   if (found.pages) return done("wrong_tab", severalPages(found.pages));
   const { tab, site } = found;
   const tabId = tab.id;
@@ -1632,6 +1658,8 @@ async function agentSession(wish) {
       }
       const documents = await look(tabId, site.origin);
       const formless = !documents.some((d) => d.signIn) && !(await noticeOn(tabId, site.origin, documents));
+      const other = formless && !wish.fields ? await formAtNeighbour(wish) : null;
+      if (other && (await signInPrivately(wish, other.tab, other.site, done, `The site has its sign-in form on ${other.site.origin}. The phone was not asked.`))) return;
       const said = `${answer.detail}${formless ? NO_FORM_EITHER : ""}`;
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("failed", said);

@@ -31,6 +31,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from agent_auth.approvals.accounts import AccountSwitched
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
@@ -106,7 +107,10 @@ class Wish:
         out = {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
         if self.kind == "fill":
             return {**out, **({"step": True} if self.step else {}), **({"fields": self.fields} if self.fields else {})}
-        return {**out, "kind": self.kind, **({"button": self.button} if self.button else {}), **({"fields": self.fields} if self.fields else {})}
+        from agent_auth.policy.same_site import registrable
+
+        site = registrable(urlsplit(self.origin).hostname or "") if self.kind == "session" and not self.login_origin and not self.guard else None
+        return {**out, "kind": self.kind, **({"button": self.button} if self.button else {}), **({"fields": self.fields} if self.fields else {}), **({"site": site} if site else {})}
 
 
 MOST_OFFERS = 3
@@ -475,6 +479,27 @@ class AgentFills:
         wish.claimed = wish.follows = False
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.privately", wish=wish.id, origin=wish.origin, methods=methods)
+        return wish
+
+    def form_is_at(self, wish_id: str, origin: str, url: str, methods: list[str]) -> Wish:
+        """The site has its sign-in form on another of its addresses than the login is stored for: go on there.
+
+        Before the phone was asked for anything there. It will name both addresses, and ask to link them.
+        """
+        wish = self._wish
+        if (
+            wish is None
+            or wish.id != wish_id
+            or wish.kind != "session"
+            or wish.login_origin
+            or wish.origin == origin
+            or wish.outcome.done()
+            or self._clock() >= wish.expires_at
+            or self.blocked(origin)
+        ):
+            raise AgentFillRefused("no such request from the agent is waiting")
+        self._audit.append("agent_fill.form_elsewhere", wish=wish.id, origin=wish.origin, address=origin)
+        wish.login_origin, wish.origin, wish.url, wish.methods = wish.origin, origin, url, methods
         return wish
 
     def notice(self, wish_id: str, ask: dict | None) -> Wish:
