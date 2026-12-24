@@ -42,6 +42,8 @@ const PORT = Number(process.env.PHONE_PORT ?? 7700);
 // The topic this phone registers with the relay. The relay rings
 // NTFY_URL/<topic>, and NTFY_URL points here.
 const TOPIC = process.env.PHONE_PUSH_TOPIC ?? "sandbox-phone";
+// "apns", as the app has it, where only the registration matters: nothing rings then.
+const PUSH = (process.env.PHONE_PUSH ?? "ntfy") as "ntfy" | "apns";
 // "mac" plays a Mac approver at the protocol level (the real one is the Swift
 // app in apps/mac, which this does not run): same messages, its kind and
 // machine signed into pairing and endorsement.
@@ -82,7 +84,7 @@ async function pair(uri: string): Promise<Pairing> {
   const device: PairingDevice = { ...(await deviceCard(identity)), kind: KIND, machine_id: MACHINE };
   const relay = new RelayClient(offer.relay, offer.mailbox, offer.device_token);
   await relay.sendPairing({ ...device, proof: pairingProof(offer.secret, device) });
-  await relay.setPushTarget("ntfy", TOPIC);
+  await relay.setPushTarget(PUSH, TOPIC);
   const pairing: Pairing = {
     deviceId: identity.deviceId,
     deviceName: identity.name,

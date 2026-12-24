@@ -19,13 +19,13 @@ import pytest
 import world as w
 from fakesite import PASSWORD, USERNAME
 
-AGENT_HOME = Path(f"/home/{w.AGENT}")
-PROFILE = AGENT_HOME / ".config/chromium"
+AGENT_HOME = Path("/Users" if w.MAC else "/home") / w.AGENT
+PROFILE = AGENT_HOME / ("Library/Application Support/Chromium" if w.MAC else ".config/chromium")
 EXT_COPY = AGENT_HOME / "agent-auth-extension"
 
 
 def chromium() -> str:
-    found = sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-linux*/chrome")) or sorted(
+    found = sorted(Path("/opt/pw-browsers").glob("chromium-*/chrome-mac*/*.app/Contents/MacOS/*" if w.MAC else "chromium-*/chrome-linux*/chrome")) or sorted(
         Path.home().glob(".cache/ms-playwright/chromium-*/chrome-linux*/chrome")
     )
     if not found:
@@ -44,7 +44,7 @@ class Chrome:
         manifest["host_permissions"] = ["http://localhost/*", "http://127.0.0.1/*"]
         manifest["permissions"] = [*manifest["permissions"], "cookies"]  # granted on the options page in real use
         (EXT_COPY / "manifest.json").write_text(json.dumps(manifest))
-        w.run(["chown", "-R", f"{w.AGENT}:{w.AGENT}", str(EXT_COPY)])
+        w.run(["chown", "-R", w.AGENT, str(EXT_COPY)])
         self.install_out = w.as_agent(f"{w.B} chrome install --browser chromium").stdout
         port = w.free_port()
         args = [
@@ -53,7 +53,7 @@ class Chrome:
             "--no-default-browser-check", "about:blank",
         ]
         self.proc = subprocess.Popen(
-            ["su", w.AGENT, "-s", "/bin/sh", "-c", "cd ~ && exec " + " ".join(f"'{a}'" for a in args)],
+            w.shell_as(w.AGENT, "cd ~ && exec " + " ".join(f"'{a}'" for a in args)),
             stdout=open(w.OUT / "chrome.log", "ab"), stderr=subprocess.STDOUT,
         )
         import httpx

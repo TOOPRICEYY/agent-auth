@@ -299,10 +299,42 @@ stop_builder() {
 }
 
 # An upgrade can fail half way (no network, no disk space). What was here is
-# set aside, not deleted, and comes back unless the new code is complete:
-# without it no agent can sign in and no phone can approve until it is mended.
+# set aside, not deleted, and comes back unless the new code is complete and
+# its relay and broker answer, where the old ones did: without them no agent
+# can sign in and no phone can approve until it is mended.
 PREVIOUS="$PREFIX.previous"
 NEW_CODE=0
+SETTLED=0
+# What this script writes outside $PREFIX before that is known. The vault, the
+# phones and the relay's mailboxes are not here: no step of this script changes them.
+KEPT=""
+KEPT_FILES="$SUDOERS $BROKER_PLIST $RELAY_PLIST $RELAY_UNIT $CONFIG_DIR/client.json $CONFIG_DIR/client.token \
+  $CONFIG_DIR/browser.token $CONFIG_DIR/relay.json $CONFIG_DIR/relay-apns"
+answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+go_back() {  # the new version is in place but does not work: the one before, as it was
+  local f
+  stop_relay || true
+  stop_broker || true
+  rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
+  if [ -e "$PREFIX" ] || ! mv "$PREVIOUS" "$PREFIX"; then
+    echo "$PREFIX could not be cleared. The version that was here before is in $PREVIOUS." >&2
+    return 0
+  fi
+  for f in $KEPT_FILES; do
+    if [ -f "$KEPT$f" ]; then cp -p "$KEPT$f" "$f" || true; else rm -f "$f" || true; fi
+  done
+  if [ "$(uname -s)" = "Darwin" ]; then
+    for f in "$RELAY_PLIST" "$BROKER_PLIST"; do
+      [ ! -f "$f" ] || launchctl bootstrap system "$f" 2>/dev/null || { sleep 2; launchctl bootstrap system "$f"; } || true
+    done
+  elif [ -d /run/systemd/system ] && [ -f "$RELAY_UNIT" ]; then
+    systemctl daemon-reload || true
+    systemctl enable agent-auth-relay.service >/dev/null 2>&1 || true
+    systemctl restart agent-auth-relay.service || true
+  fi
+  echo "" >&2
+  echo "The new version was taken out again. The one that was here before is back in place and was started again." >&2
+}
 BUILD=""
 BOOT_BEFORE=""
 if [ -d "$PREVIOUS" ]; then  # left by a run that was cut off (a power cut, say)
@@ -317,6 +349,8 @@ tidy_up() {
     ( stop_builder ) 2>/dev/null || true
     rm -rf "$BUILD" || true
   fi
+  if [ "$NEW_CODE" = "1" ] && [ "$SETTLED" = "0" ] && [ -d "$PREVIOUS" ]; then go_back; fi
+  [ -z "$KEPT" ] || rm -rf "$KEPT" || true
   if [ "$NEW_CODE" = "0" ] && [ -d "$PREVIOUS" ]; then
     rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
     echo "" >&2
@@ -338,6 +372,15 @@ tidy_up() {
 trap tidy_up EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+
+KEPT="$(mktemp -d)"  # root's alone
+for f in $KEPT_FILES; do
+  if [ -f "$f" ] && [ ! -L "$f" ]; then mkdir -p "$KEPT$(dirname "$f")"; cp -p "$f" "$KEPT$f"; fi
+done
+# Only what worked before can show that the new version is what broke it.
+RELAY_ANSWERED=0; BROKER_ANSWERED=0
+if [ -f "$RELAY_PLIST" ] || [ -f "$RELAY_UNIT" ]; then if answers "$RELAY_PORT"; then RELAY_ANSWERED=1; fi; fi
+if [ -f "$BROKER_PLIST" ] && answers "$PORT"; then BROKER_ANSWERED=1; fi
 
 # An update approved on the phone must not replace the code while this does.
 stop_updater
@@ -629,7 +672,6 @@ if [ -n "$FOUND" ]; then
 fi
 
 NEW_CODE=1
-rm -rf "$PREVIOUS"
 
 echo "==> 3/5 token and config in $CONFIG_DIR"
 mkdir -p "$CONFIG_DIR"
@@ -790,6 +832,10 @@ Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you d
     fi
   fi
   if [ "$STARTED" = "1" ] && ! relay_tool wait --port "$RELAY_PORT"; then
+    if [ "$RELAY_ANSWERED" = "1" ] && [ -d "$PREVIOUS" ]; then
+      echo "The new version's relay does not answer on 127.0.0.1:$RELAY_PORT, and the one before did." >&2
+      exit 1
+    fi
     RELAY_NOTE="The relay was installed but does not answer on 127.0.0.1:$RELAY_PORT. Look in $RELAY_LOG (macOS) or: journalctl -u agent-auth-relay"
   fi
   # HTTPS in front, inside the tailnet only. Tailscale's own program does
@@ -911,11 +957,19 @@ PLIST
   done
   if [ "$UP" = "1" ]; then
     echo "    the broker is running on 127.0.0.1:$PORT and will start again at every boot"
+  elif [ "$BROKER_ANSWERED" = "1" ] && [ -d "$PREVIOUS" ]; then
+    echo "The new version's broker does not answer on 127.0.0.1:$PORT, and the one before did. Its log:" >&2
+    echo "  sudo -H -u $SERVICE_USER /bin/cat $SERVICE_HOME/.agent-auth/daemon.log" >&2
+    exit 1
   else
     BROKER_NOTE="The broker service was installed but does not answer on 127.0.0.1:$PORT yet.
 Its log: sudo -H -u $SERVICE_USER /bin/cat $SERVICE_HOME/.agent-auth/daemon.log"
   fi
 fi
+
+# From here on the new version stays.
+SETTLED=1
+rm -rf "$PREVIOUS"
 
 UPDATE_NOTE=""
 if [ "$UPDATES" = "0" ]; then
