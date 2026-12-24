@@ -263,6 +263,7 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | Document | For |
 |---|---|
 | [docs/GUIDE.md](docs/GUIDE.md) | Setting up and running it: relay, pairing, vault, passkeys, policy, sync, second phone, troubleshooting |
+| [docs/CLIENT.md](docs/CLIENT.md) | Using agent-auth from your own Python program or agent, without MCP |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `policy.toml`, environment variables, files under `~/.agent-auth` |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
 | [docs/SEPARATE_USER.md](docs/SEPARATE_USER.md) | Running the broker as its own OS account, so an agent with a shell cannot tamper with it |

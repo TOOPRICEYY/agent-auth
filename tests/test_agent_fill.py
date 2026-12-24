@@ -466,16 +466,16 @@ async def test_an_extension_not_heard_from_is_reported_soon_and_one_that_may_com
 
 @pytest.mark.parametrize("tool", ["sign_in_my_browser", "fill_in_my_browser"])
 async def test_the_agents_tools_say_which_chrome(monkeypatch, tool):
-    from agent_auth import mcp_server
+    from agent_auth import client, mcp_server
 
     sent = []
 
-    async def post(self, path, json):
+    async def request(self, method, path, json):
         sent.append(json["browser"])
         return httpx.Response(200, json={"status": "filled", "detail": "ok"}, request=httpx.Request("POST", "http://x"))
 
-    monkeypatch.setattr(mcp_server.AsyncDaemonClient, "post", post)
-    monkeypatch.setattr(mcp_server, "auth_headers", dict)
+    monkeypatch.setattr(client.AsyncDaemonClient, "request", request)
+    monkeypatch.setattr(client, "auth_headers", dict)
     call = partial(getattr(mcp_server, tool), SimpleNamespace(session=None))
     assert await call(url=ORIGIN) == "filled: ok"
     monkeypatch.setattr(mcp_server, "MY_BROWSER", "Agent")  # AGENT_AUTH_BROWSER, set once for this agent

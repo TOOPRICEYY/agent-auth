@@ -4,56 +4,49 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 
-import httpx
-
-from agent_auth import auth_headers
-from agent_auth.ensure import AsyncDaemonClient, DaemonClient, ensure_daemon
-from agent_auth.waiting import LONGEST_S, Waits, client_name, hold_for, still_waiting
+from agent_auth.client import AgentAuthError, AsyncClient, Client, Refused
+from agent_auth.ensure import ensure_daemon
+from agent_auth.waiting import Waits, client_name, hold_for, still_waiting
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 
 mcp = MCPServer("agent-auth")
 MY_BROWSER = os.environ.get("AGENT_AUTH_BROWSER") or None  # which linked Chrome this agent drives, where there are several
-http = DaemonClient(auth_headers, timeout=120.0)
+daemon, phone = Client("mcp"), AsyncClient("mcp")  # `phone`: for what the user has to approve
 waits = Waits()
 
 
-def _unreachable(e: httpx.HTTPError) -> str:
+def _trouble(e: AgentAuthError) -> str:
     """A tool must answer in words. An exception reaches the agent as an opaque
     tool failure, which it tends to retry or to report as "denied"."""
-    if isinstance(e, httpx.TimeoutException):
-        return "unavailable: agent-auth took too long to answer. The request may still be waiting on the user's phone; ask them before trying again."
-    return "unavailable: the agent-auth daemon on this computer is not answering. Tell the user; `agent-auth doctor` says what is wrong."
+    return f"Error: {e}" if isinstance(e, Refused) else f"unavailable: {e}"
 
 
-async def _ask_phone(tool: str, ctx: Context, path: str, body: dict) -> str:
-    """Make a request that waits for the user, and say how it ended, or that it has not yet (agent_auth/waiting.py)."""
+def _say(call: Callable, *args, words: Callable = str, **kwargs) -> str:
+    try:
+        return words(call(*args, **kwargs))
+    except AgentAuthError as e:
+        return _trouble(e)
+
+
+async def _ask_phone(ctx: Context, tool: str, *args, reason: str, **kwargs) -> str:
+    """Make a request that waits for the user, and say how it ended, or that it has not yet (agent_auth/waiting.py).
+
+    `tool` is the name of the tool and of the client's method for it.
+    """
 
     async def ask() -> str:
         try:
-            async with AsyncDaemonClient(auth_headers, timeout=LONGEST_S) as client:
-                r = await client.post(path, json=body)
-            r.raise_for_status()
-            d = r.json()
-            return f"{d['status']}: {d.get('detail', '')}".strip()
-        except httpx.HTTPStatusError as e:
-            return f"Error: {_err(e)}"
-        except httpx.HTTPError as e:
-            return _unreachable(e)
+            return str(await getattr(phone, tool)(*args, reason=reason, **kwargs))
+        except AgentAuthError as e:
+            return _trouble(e)
 
-    # Not the reason: an agent that comes back may word it differently, and it is the same request.
-    key = (path, *((k, v) for k, v in sorted(body.items()) if k != "reason"))
+    # Without the reason: an agent that comes back may word it differently, and it is the same request.
+    key = json.dumps([tool, args, kwargs], sort_keys=True)
     return await waits.result(key, ask, hold_for(client_name(ctx.session))) or still_waiting(tool)
-
-
-def _err(e: httpx.HTTPStatusError) -> str:
-    try:
-        d = e.response.json()
-        return d.get("detail") or d.get("message") or e.response.text
-    except Exception:
-        return e.response.text
 
 
 @mcp.tool()
@@ -66,14 +59,7 @@ def sign_in(name: str, url: str, reason: str = "") -> str:
     login for) is shown there. After the user says they are signed in, call
     complete_sign_in. Never ask for a password.
     """
-    try:
-        r = http.post(f"/sessions/{name}/sign-in", json={"url": url, "reason": reason, "client": "mcp"})
-        r.raise_for_status()
-        return r.json()["message"]
-    except httpx.HTTPStatusError as e:
-        return f"Error: {_err(e)}"
-    except httpx.HTTPError as e:
-        return _unreachable(e)
+    return _say(daemon.sign_in, name, url, reason=reason)
 
 
 @mcp.tool()
@@ -81,14 +67,7 @@ def complete_sign_in(name: str) -> str:
     """Call after the user says they finished logging in. Saves the session
     (cookies stay in a local browser profile) and closes the login window.
     """
-    try:
-        r = http.post(f"/sessions/{name}/complete")
-        r.raise_for_status()
-        return r.json()["message"]
-    except httpx.HTTPStatusError as e:
-        return f"Error: {_err(e)}"
-    except httpx.HTTPError as e:
-        return _unreachable(e)
+    return _say(daemon.complete_sign_in, name)
 
 
 @mcp.tool()
@@ -121,8 +100,7 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
     signed in either: look at it.
     If the answer is denied, off or refused, do not retry: tell the user.
     """
-    body = {"url": url, "account": account, "reason": reason, "browser": browser or MY_BROWSER}
-    return await _ask_phone("sign_in_my_browser", ctx, "/browser/agent-session", body)
+    return await _ask_phone(ctx, "sign_in_my_browser", url, account=account, reason=reason, browser=browser or MY_BROWSER)
 
 
 @mcp.tool()
@@ -199,9 +177,9 @@ async def fill_in_my_browser(
     If the answer is denied, off, refused or not_allowed, do not retry: tell
     the user.
     """
-    body = {"url": url, "fill": fill, "account": account, "reason": reason, "browser": browser or MY_BROWSER,
-            "fields": json.dumps(fields, sort_keys=True) if fields else ""}
-    return await _ask_phone("fill_in_my_browser", ctx, "/browser/agent-fill", body)
+    return await _ask_phone(
+        ctx, "fill_in_my_browser", url, fill, account=account, reason=reason, browser=browser or MY_BROWSER, fields=fields or None
+    )
 
 
 @mcp.tool()
@@ -210,55 +188,26 @@ def browse(name: str, url: str | None = None) -> str:
 
     If the result is LOGIN_REQUIRED, call sign_in, wait, complete_sign_in, retry.
     """
-    try:
-        r = http.post(f"/sessions/{name}/browse", json={"url": url})
-        r.raise_for_status()
-        data = r.json()
-        if data.get("login_required"):
-            return data["text"]
-        return f"URL: {data['url']}\n\n{data['text']}"
-    except httpx.HTTPStatusError as e:
-        return f"Error: {_err(e)}"
-    except httpx.HTTPError as e:
-        return _unreachable(e)
+    return _say(daemon.browse, name, url, words=lambda page: page["text"] if page.get("login_required") else f"URL: {page['url']}\n\n{page['text']}")
 
 
 @mcp.tool()
 def list_sessions() -> str:
     """List saved website sessions and whether a login window is open."""
-    try:
-        r = http.get("/sessions")
-        r.raise_for_status()
-        rows = r.json()["sessions"]
-        if not rows:
-            return "No sessions yet."
+    def words(rows: list[dict]) -> str:
         lines = []
         for s in rows:
-            flags = []
-            if s.get("signing_in"):
-                flags.append("signing-in")
-            elif s.get("open"):
-                flags.append("open")
-            flag = f" ({', '.join(flags)})" if flags else ""
+            flag = " (signing-in)" if s.get("signing_in") else " (open)" if s.get("open") else ""
             lines.append(f"- {s['name']}: {s.get('url', '')}{flag}")
-        return "\n".join(lines)
-    except httpx.HTTPStatusError as e:
-        return f"Error: {_err(e)}"
-    except httpx.HTTPError as e:
-        return _unreachable(e)
+        return "\n".join(lines) or "No sessions yet."
+
+    return _say(daemon.sessions, words=words)
 
 
 @mcp.tool()
 def revoke(name: str) -> str:
     """Delete a named session and its local browser profile."""
-    try:
-        r = http.delete(f"/sessions/{name}")
-        r.raise_for_status()
-        return r.json()["message"]
-    except httpx.HTTPStatusError as e:
-        return f"Error: {_err(e)}"
-    except httpx.HTTPError as e:
-        return _unreachable(e)
+    return _say(daemon.revoke, name)
 
 
 @mcp.tool()
@@ -278,24 +227,17 @@ async def login(ctx: Context, name: str, url: str, account: str | None = None, r
     try again), unavailable (no approver can be asked, the detail says why:
     tell the user), failed.
     """
-    body = {"url": url, "account": account, "reason": reason, "client": "mcp"}
-    return await _ask_phone("login", ctx, f"/sessions/{name}/login", body)
+    return await _ask_phone(ctx, "login", name, url, account=account, reason=reason)
 
 
 @mcp.tool()
 def list_accounts(url: str | None = None) -> str:
     """List stored logins (site, label, available methods). Labels only, no secrets."""
-    try:
-        r = http.get("/accounts", params={"url": url} if url else None)
-        r.raise_for_status()
-        rows = r.json()["accounts"]
-        if not rows:
-            return "No stored accounts. Use sign_in so the user can log in themselves."
-        return "\n".join(f"- {a['origin']} [{a['label']}]: {', '.join(a['methods']) or 'none'}{' (default)' if a.get('default') else ''}" for a in rows)
-    except httpx.HTTPStatusError as e:
-        return f"Error: {_err(e)}"
-    except httpx.HTTPError as e:
-        return _unreachable(e)
+    def words(rows: list[dict]) -> str:
+        lines = [f"- {a['origin']} [{a['label']}]: {', '.join(a['methods']) or 'none'}{' (default)' if a.get('default') else ''}" for a in rows]
+        return "\n".join(lines) or "No stored accounts. Use sign_in so the user can log in themselves."
+
+    return _say(daemon.accounts, url, words=words)
 
 
 @mcp.tool()
@@ -308,15 +250,7 @@ def set_default_account(url: str, account: str) -> str:
     sees that you changed it and can change it back; each sign-in is still
     approved on their phone.
     """
-    try:
-        r = http.post("/accounts/default", json={"url": url, "account": account})
-        r.raise_for_status()
-        d = r.json()
-        return f"{d['status']}: {d['detail']}"
-    except httpx.HTTPStatusError as e:
-        return f"Error: {_err(e)}"
-    except httpx.HTTPError as e:
-        return _unreachable(e)
+    return _say(daemon.set_default_account, url, account)
 
 
 def run_mcp() -> None:
