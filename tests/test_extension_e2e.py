@@ -84,6 +84,7 @@ class Rig:
 
     chrome_args: list[str] = []
     no_s = 8  # how long a "no" keeps things quiet; conftest waits that out before the next test
+    set_up = False  # whether its new extension has been through setting up
     daemon_waits = ""  # further lines for the sitecustomize of its daemon (quick.py)
 
     def __init__(self, tmp: Path, site=None):
@@ -215,7 +216,22 @@ class Rig:
         )
         self.browser_key = b64u_encode(bytes(keys["pub"]))
         self.pin = bytes(keys["pin"])
+        self.past_setup()
         self.page = self.context.new_page()
+
+    def past_setup(self):
+        """A new extension opens its page at chrome://extensions once, in front (setUpSwitch). A test's own page would be
+        behind it, where Chrome slows it down by seconds, so that tab has come and gone before a test begins."""
+        if self.set_up:
+            return
+
+        def shown():
+            self.ext_page.wait_for_timeout(50)  # Playwright hears of new tabs only while it is at work
+            return [p for p in self.context.pages if p.url.startswith("chrome://extensions")]
+
+        for page in until(shown, what="the extension to show the switch"):
+            page.close()
+        self.set_up = True
 
     # -- the extension, as its popup drives it
 
