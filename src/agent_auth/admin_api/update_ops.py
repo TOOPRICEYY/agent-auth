@@ -62,8 +62,8 @@ def updates_status(broker, args: dict, ctx: Ctx) -> dict:
 @op("updates.check", Scope.READ, kinds=("phone",), summary="Have the updater look for a newer version; the answer comes in updates.status")
 def updates_check(broker, args: dict, ctx: Ctx) -> dict:
     settings = _settings()
-    said = updates.status(settings)
-    if not said["waiting"] and said.get("phase") != "installing":
+    # Also while it says that it is installing: it may have been cut off in that, and a request is what starts it again.
+    if not updates.status(settings)["waiting"]:
         updates.leave(settings, {"kind": "check"})
     return {"asked": True}
 

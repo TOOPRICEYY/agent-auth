@@ -7,13 +7,12 @@ import { Alert, RefreshControl, ScrollView, Text } from "react-native";
 
 import { explain, useComputer, useRead, useWrite } from "@/admin/hooks";
 import { computerLabel } from "@/storage/pairingStore";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, extensionLine, short } from "@/updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, short } from "@/updates/updates";
 import { Banner, Button, Heading, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
 const POLL_MS = 2500;
 const CHECK_LIMIT_MS = 3 * 60_000;
-const INSTALL_LIMIT_MS = 25 * 60_000;
 const SHOWN = 12;
 
 export default function Updates() {
@@ -24,7 +23,7 @@ export default function Updates() {
   const write = useWrite(client);
   const [waitingFor, setWaitingFor] = useState<"check" | "install" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [checked, setChecked] = useState<{ commit: string; said: Checked }>();
+  const [checked, setChecked] = useState<{ of: string; said: Checked }>();
   const here = useRef(true);
   useEffect(() => {
     here.current = true;
@@ -35,20 +34,21 @@ export default function Updates() {
   const offer = s?.offer ?? null;
   const name = pairing ? computerLabel(pairing) : "this computer";
   const build = Number(Application.nativeBuildVersion) || null;
-  const busy = waitingFor !== null || write.busy || s?.phase === "installing";
+  const underWay = !!s && installing(s, Date.now() / 1000);
+  const busy = waitingFor !== null || write.busy || underWay;
 
   // True only of a look that came after the last change: one that was not kept is still out there.
   const upToDate = !!s?.checked_at && s.checked_at > Math.max(s.installed?.at ?? 0, s.last?.at ?? 0);
 
-  // This phone's own look at GitHub, once per offered version.
-  const offered = offer?.commit;
+  // This phone's own look at GitHub, once per pair of versions.
+  const offered = offer && `${s?.installed?.commit}...${offer.from}...${offer.commit}`;
   useEffect(() => {
-    if (!s || !offered || checked?.commit === offered) return;
+    if (!s || !offered || checked?.of === offered) return;
     let current = true;
-    void askGitHub(s).then((said) => current && setChecked({ commit: offered, said }));
+    void askGitHub(s).then((said) => current && setChecked({ of: offered, said }));
     return () => void (current = false);
   }, [s, offered, checked]);
-  const said = checked && checked.commit === offered ? checked.said : undefined;
+  const said = checked && checked.of === offered ? checked.said : undefined;
 
   const { setData } = status;
   /** Ask again and again until the updater is done. The computer goes quiet for a while when it restarts: that is no failure. */
@@ -57,7 +57,7 @@ export default function Updates() {
       if (!client) return;
       setWaitingFor(what);
       setProblem(null);
-      const end = Date.now() + (what === "check" ? CHECK_LIMIT_MS : INSTALL_LIMIT_MS);
+      const end = Date.now() + (what === "check" ? CHECK_LIMIT_MS : INSTALL_LIMIT_S * 1000);
       try {
         while (here.current && Date.now() < end) {
           await new Promise((r) => setTimeout(r, POLL_MS));
@@ -144,7 +144,7 @@ export default function Updates() {
           )}
 
           <Heading>Newer version</Heading>
-          {waitingFor === "install" || s.phase === "installing" ? (
+          {waitingFor === "install" || underWay ? (
             <Banner tone="ok" text={`${name} is updating. This takes a few minutes, and it stops answering for a moment while it restarts.`} />
           ) : offer ? (
             <Offered offer={offer} said={said} build={build} busy={busy} may={!!s.you_may} onInstall={() => void approve("install")} />
@@ -153,6 +153,9 @@ export default function Updates() {
               {s.error ? "" : upToDate ? `Nothing newer when last looked, ${ago(s.checked_at ?? 0)}.` : s.checked_at ? "Look again to see whether there is a newer one." : "Not looked yet. The computer never looks by itself."}
             </Text>
           )}
+          {s.phase === "installing" && !underWay && waitingFor === null ? (
+            <Banner text="An update there did not finish. Look for a newer version: that starts the updater again, and it puts things in order first." />
+          ) : null}
           {s.error && s.last?.action !== "refused" ? <Banner text={`The last look did not work: ${s.error}.`} /> : null}
           <Button label="Look for a newer version" busy={waitingFor === "check"} disabled={busy} onPress={() => void look()} />
 
@@ -184,8 +187,8 @@ function Offered(props: { offer: Offer; said: Checked | undefined; build: number
   const theme = useTheme();
   const [all, setAll] = useState(false);
   const stop = blocked(offer, said, build);
-  const list = (said?.state === "agrees" && said.commits) || offer.commits;
-  const total = (said?.state === "agrees" && said.total) || offer.total;
+  const list = said?.state === "agrees" ? said.commits : said?.state === "unlisted" ? [] : offer.commits;
+  const total = said?.state === "agrees" ? said.total : said?.state === "unlisted" ? 0 : offer.total;
   const shown = all ? list : list.slice(0, SHOWN);
   return (
     <>
@@ -204,7 +207,7 @@ function Offered(props: { offer: Offer; said: Checked | undefined; build: number
         <Row key={c.sha} title={c.title || short(c.sha)} detail={`${c.by} · ${c.sha.slice(0, 7)}`} />
       ))}
       {list.length > shown.length ? <Button label={`Show all ${list.length}`} onPress={() => setAll(true)} /> : null}
-      <Text style={{ color: theme.muted }}>The titles are what the authors wrote. Install only what you expect to see here.</Text>
+      {list.length ? <Text style={{ color: theme.muted }}>The titles are what the authors wrote. Install only what you expect to see here.</Text> : null}
       {props.may && !stop ? <Button filled label="Install with Face ID" busy={props.busy} disabled={!said} onPress={props.onInstall} /> : null}
     </>
   );

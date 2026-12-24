@@ -95,6 +95,16 @@ def test_only_a_phone_on_the_list_and_only_once(phone):
         updater.check_approval(config(phone), signed(other), now=NOW, used={})
 
 
+def taken_over(tree: Path, to: Path) -> Path:
+    """`tree` as the build account packs it, and as root writes it out."""
+    packed = to.with_suffix(".tar")
+    with open(packed, "wb") as out:
+        subprocess.run([sys.executable, "-I", "-c", updater.PACK, str(tree)], stdout=out, check=True)
+    with open(packed, "rb") as f:
+        updater.unpack(f, to)
+    return to
+
+
 def test_a_tree_from_the_build_account_cannot_reach_outside(tmp_path):
     def tree(name):
         d = tmp_path / name
@@ -103,23 +113,52 @@ def test_a_tree_from_the_build_account_cannot_reach_outside(tmp_path):
         return d
 
     good = tree("good")
+    os.utime(good / "bin/run", (1000, 1000))
     (good / "bin/run").chmod(0o4777)
+    (good / "bin").chmod(0o777)
     (good / "lib").symlink_to("bin")
-    updater.seal(good)
-    assert (good / "bin/run").stat().st_mode & 0o7777 == 0o755
-    out = tree("out")
-    (out / "etc").symlink_to("/etc")
+    out = taken_over(good, tmp_path / "out")
+    st = (out / "bin/run").stat()
+    assert (st.st_mode & 0o7777, st.st_mtime, st.st_nlink) == (0o755, 1000, 1)  # Python compares the time with its compiled files
+    assert (out / "bin").stat().st_mode & 0o7777 == 0o755 and (out / "lib/run").read_text() == "x"
+    etc = tree("etc")
+    (etc / "etc").symlink_to("/etc")
     with pytest.raises(updater.Refused, match="link out"):
-        updater.seal(out)
+        taken_over(etc, tmp_path / "out2")
     two = tree("two")
-    (tmp_path / "mine").write_text("mine")
-    os.link(tmp_path / "mine", two / "mine")
+    os.link(two / "bin/run", two / "mine")
     with pytest.raises(updater.Refused, match="second name"):
-        updater.seal(two)
+        taken_over(two, tmp_path / "out3")
     pipe = tree("pipe")
     os.mkfifo(pipe / "p")
     with pytest.raises(updater.Refused, match="not a file"):
-        updater.seal(pipe)
+        taken_over(pipe, tmp_path / "out4")
+
+
+def member_of(name: str, kind=tarfile.REGTYPE, link: str = "") -> tarfile.TarInfo:
+    m = tarfile.TarInfo(name)
+    m.type, m.linkname = kind, link
+    return m
+
+
+@pytest.mark.parametrize("members", [
+    [member_of("../out")],
+    [member_of("/tmp/aa-out")],
+    [member_of("d", tarfile.SYMTYPE, "/tmp"), member_of("d/out")],
+    [member_of("f"), member_of("f")],
+    [member_of("f", tarfile.SYMTYPE, "/tmp/aa-out"), member_of("f")],
+    [member_of("f", tarfile.CHRTYPE)],
+])
+def test_a_pack_made_by_hand_cannot_either(tmp_path, members):
+    """The build account may send anything, not only what a real tree packs to."""
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as tar:
+        for m in members:
+            tar.addfile(m)
+    packed.seek(0)
+    with pytest.raises(updater.Refused):
+        updater.unpack(packed, tmp_path / "in")
+    assert not (tmp_path / "out").exists() and not Path("/tmp/aa-out").exists()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="access control lists and flags of macOS")
@@ -130,9 +169,9 @@ def test_a_tree_from_the_build_account_keeps_no_hidden_permission(tmp_path):
     for p in (root, root / "f"):
         subprocess.run(["/bin/chmod", "+a", "nobody allow write", p], check=True)
         os.chflags(p, stat.UF_IMMUTABLE)
-    updater.seal(root)
-    assert "allow" not in subprocess.run(["/bin/ls", "-lea", root], capture_output=True, text=True, check=True).stdout
-    os.chflags(root / "f", stat.UF_IMMUTABLE)
+    out = taken_over(root, tmp_path / "out")
+    assert "allow" not in subprocess.run(["/bin/ls", "-lea", out], capture_output=True, text=True, check=True).stdout
+    assert not (out / "f").stat().st_flags
     updater.discard(root)
     assert not root.exists()
 
@@ -147,6 +186,8 @@ def test_the_inbox_is_read_as_data(tmp_path):
     (inbox / "3.json").write_text("[" * 9000)
     (inbox / "4.json").write_text('{"kind": "check"}' + " " * updater.MAX_REQUEST)
     os.mkfifo(inbox / "5.json")
+    (inbox / "7/deep").mkdir(parents=True)
+    (inbox / "7/deep/f").write_text("")
     (inbox / "6.json").write_text('{"kind": "check", "n": 6}')
     assert updater.take_requests(inbox) == [{"kind": "check", "n": 6}]
     assert not list(inbox.iterdir()) and secret.exists()
@@ -169,7 +210,7 @@ class Machine:
         self.prefix, self.answers, self.alive = tmp / "opt", answers, alive
         (self.prefix / "updater").mkdir(parents=True)
         (self.prefix / "updater/updater.py").write_bytes(b"old updater")
-        self.on, self.did, self.updater = "first", [], None
+        self.on, self.did, self.updater, self.here = "first", [], None, True
 
     def fetch(self, path, *, limit=0):
         for start, answer in self.answers.items():
@@ -183,12 +224,16 @@ class Machine:
     def current(self): return self.on
     def make(self, data, name): self.did.append(("make", name))
 
-    def switch(self, name):
+    def switch(self, name, *, back=False):
         self.did.append(("switch", name))
+        if name == getattr(self, "missing", None):
+            raise OSError("no space left")
         self.on = name
 
     def restart(self): self.did.append(("restart",))
-    def healthy(self): return self.alive(self.on)
+    def reached(self): return self.here
+    def mend_extension(self): self.did.append(("mend",))
+    def healthy(self, reached=False): return self.alive(self.on) and (self.reached() or not reached)
     def keep(self, names): self.kept = names
     def replace_updater(self, code): self.updater = code
 
@@ -270,6 +315,73 @@ def test_a_power_cut_half_way(computer, phone, switched):
     assert s["phase"] == "idle" and s["installed"]["commit"] == (B if switched else A) and s["last"]["ok"] is switched
 
 
+def test_an_update_cut_off_while_it_was_built(computer, phone):
+    u = computer()
+    u.handle({"kind": "check"})
+    u.save("installing")
+    v = computer()
+    v.recover()
+    s = status(computer.state)
+    assert s["phase"] == "idle" and "Approve it again" in s["last"]["detail"] and v.m.kept == {"first"}
+    v.handle(approve(v, phone))
+    assert status(computer.state)["last"]["ok"]
+
+
+def test_recovery_always_ends_ready(computer, monkeypatch):
+    u = computer()
+    u.s["pending"] = {"nonsense": 1}
+    u.save("installing")
+    v = computer()
+    monkeypatch.setattr(v.m, "restart", lambda: 1 / 0)
+    v.recover()
+    assert status(computer.state)["phase"] == "idle" and v.s["pending"] is None
+
+
+def test_a_version_that_cuts_the_phone_off_is_taken_back(computer, phone):
+    u = computer()
+    u.m.reached = lambda: u.m.on == "first"  # it answers here, but no longer takes the phone's calls
+    u.handle({"kind": "check"})
+    u.handle(approve(u, phone))
+    assert u.m.on == "first" and not status(computer.state)["last"]["ok"]
+
+
+def test_where_no_relay_was_reached_before_none_is_asked_for(computer, phone):
+    u = computer()
+    u.m.here = False
+    u.handle({"kind": "check"})
+    u.handle(approve(u, phone))
+    assert status(computer.state)["last"]["ok"]
+
+
+def test_a_change_over_that_fails_leaves_the_old_one(computer, phone):
+    u = computer()
+    u.handle({"kind": "check"})
+    u.m.missing = B[:12]
+    u.handle(approve(u, phone))
+    s = status(computer.state)
+    assert u.m.on == "first" and not s["last"]["ok"] and s["installed"]["commit"] == A and "nothing changed" in s["last"]["detail"]
+
+
+def test_when_going_back_fails_too_it_says_what_runs(computer, phone):
+    u = computer(alive=lambda name: False)
+    u.handle({"kind": "check"})
+    u.m.missing = "first"
+    u.handle(approve(u, phone))
+    s = status(computer.state)
+    assert s["installed"]["commit"] == B and s["previous"]["commit"] == A and not s["last"]["ok"] and s["phase"] == "idle"
+
+
+def test_a_published_version_that_vanished_is_not_taken_for_a_local_one(computer):
+    gone = updater.Refused("curl failed: 404")
+    u = computer(compare=gone)
+    u.handle({"kind": "check"})
+    assert status(computer.state)["offer"]["ancestry"] == "unknown"  # never seen on GitHub: put together here
+    computer().handle({"kind": "check"})  # now GitHub knew it
+    u = computer(compare=gone)
+    u.handle({"kind": "check"})
+    assert status(computer.state)["offer"] is None and "no longer knows" in status(computer.state)["error"]
+
+
 def test_a_start_with_nothing_to_do_keeps_the_last_answer(computer):
     u = computer()
     u.handle({"kind": "nonsense"})
@@ -298,6 +410,24 @@ def test_going_back_is_one_step_and_named(computer, phone):
     assert u.m.on == B[:12]
     u.handle({"kind": "apply", **signed(phone, **back, id="y" * 20)})
     assert u.m.on == "first" and u.s["previous"] is None
+
+
+def test_the_link_is_turned_back_even_if_nothing_else_works(tmp_path, monkeypatch):
+    m = updater.Machine({"prefix": str(tmp_path), "state": str(tmp_path)})
+    for v in ("one", "two"):
+        ext = tmp_path / f"versions/{v}/venv/lib/python3.12/site-packages/agent_auth/chrome_extension"
+        ext.mkdir(parents=True)
+        (ext / "manifest.json").write_text('{"version": "0.1.0"}')
+        (tmp_path / f"versions/{v}/venv/bin").mkdir()
+        (tmp_path / f"versions/{v}/venv/bin/agent-auth").write_text("")
+    m.switch("two")
+    place = tmp_path / "chrome-extension"
+    with monkeypatch.context() as broken:
+        broken.setattr(updater, "place_extension", lambda *a: 1 / 0)
+        m.switch("one", back=True)
+    assert m.current() == "one" and updates.extension_version(place).endswith("(two)")
+    m.mend_extension()  # at the updater's next start
+    assert updates.extension_version(place).endswith("(one)")
 
 
 def test_the_extension_folder_stays_and_says_its_version(tmp_path):
@@ -355,6 +485,11 @@ def test_the_broker_only_carries(set_up, phone):
     assert len(list((state / "inbox").iterdir())) == 1  # asked twice, left once
     for f in (state / "inbox").iterdir():
         f.unlink()
+    # Cut off while installing: asking again is what starts the updater.
+    (state / "outbox/status.json").write_text(json.dumps({"phase": "installing", "installed": {"commit": A, "at": 1}}))
+    assert ask(api, app, "updates.check")["ok"]
+    (left,) = (state / "inbox").iterdir()
+    left.unlink()
     good = signed(phone, broker_id=broker.broker_id)
     assert ask(api, app, "updates.approve", good)["error"]["code"] == "needs_presence"  # a read session does not do
     assert ask(api, app, "updates.approve", {**good, "sig": VECTOR["sig"]}, write=True)["error"]["code"] == "bad_signature"

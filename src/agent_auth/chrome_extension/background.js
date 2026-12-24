@@ -1872,10 +1872,13 @@ async function reloadAfterUpdate(onDisk) {
   try {
     if ((await reloadedFor()) === onDisk) return false;
     await setReloadedFor(onDisk);
+    if (busy()) {
+      await setReloadedFor(""); // a sign-in began just now: this version is still to come
+      return false;
+    }
   } catch {
     return false; // could not be remembered: without that it might go round
   }
-  if (busy()) return false;
   chrome.runtime.reload();
   return true;
 }

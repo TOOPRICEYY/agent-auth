@@ -32,8 +32,10 @@ starts), `enroll` (what the installer calls), `selftest`.
 from __future__ import annotations
 
 import base64
+import contextlib
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -257,11 +259,13 @@ class Machine:
         self.build = self.state / "build"
 
     def as_user(self, user: str, args: list[str], *, cwd: str = "/", home: str = "/", stdin: bytes | None = None,
-                limit_s: float = 60, limit_out: int = MAX_JSON, extra: dict | None = None) -> bytes:
-        """Run a program as another account, with nothing of root's: no groups, no environment, no open files."""
+                limit_s: float = 60, limit_out: int = MAX_JSON, extra: dict | None = None, into=None) -> bytes:
+        """Run a program as another account, with nothing of root's: no groups, no environment, no open files.
+
+        What it prints is returned, or left in the file `into`."""
         who = pwd.getpwnam(user)
         env = {"PATH": CLEAN_PATH, "HOME": home, "TMPDIR": home if home != "/" else "/tmp", "LANG": "C.UTF-8", **(extra or {})}
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with contextlib.nullcontext(into) if into else tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             p = subprocess.Popen(
                 args, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=out, stderr=err,
                 user=who.pw_uid, group=who.pw_gid, extra_groups=[], start_new_session=True, umask=0o022,
@@ -282,7 +286,7 @@ class Machine:
             if out.seek(0, 2) > limit_out:
                 raise Refused("a download was larger than it should be")
             out.seek(0)
-            return out.read()
+            return b"" if into else out.read()
 
     def as_builder(self, args: list[str], **k) -> bytes:
         return self.as_user(self.c["build_user"], args, cwd=str(self.build), home=str(self.build), extra=self.c.get("env"), **k)
@@ -360,23 +364,40 @@ class Machine:
         (self.build / "src").mkdir(mode=0o700)
         os.chown(self.build / "src", who.pw_uid, who.pw_gid)
         self.as_builder(["/usr/bin/tar" if Path("/usr/bin/tar").exists() else "/bin/tar", "-xzf", "-", "--strip-components", "1", "-C", str(self.build / "src")], stdin=archive, limit_s=120)
-        target.mkdir(mode=0o755)
+        # Root's folder, which only the build account may enter: no other account can change what is built, or swap it
+        # for a link, while root works with it. The addresses inside have to be the final ones, so it is built in place.
+        target.mkdir(mode=0o700)
+        os.chown(target, -1, who.pw_gid)
+        os.chmod(target, 0o710)
+        venv = target / "venv"
         try:
-            os.chown(target, who.pw_uid, who.pw_gid)
-            src, py = self.build / "src", str(target / "venv/bin/python")
+            venv.mkdir(mode=0o700)
+            os.chown(venv, who.pw_uid, who.pw_gid)
+            src, py = self.build / "src", str(venv / "bin/python")
             pip = [py, "-I", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-cache-dir", "--no-input"]
             deadline = time.time() + BUILD_LIMIT_S
             for args in (
-                [self.c["python"], "-I", "-m", "venv", "--copies", str(target / "venv")],
+                [self.c["python"], "-I", "-m", "venv", "--copies", str(venv)],
                 [*pip, "--require-hashes", "-r", str(src / "requirements.lock"), "-r", str(src / "requirements-build.lock")],
                 [*pip, "--no-deps", "--no-build-isolation", str(src), str(src / "services/relay")],
-                [py, "-I", "-m", "compileall", "-q", str(target / "venv")],
                 # Does it start at all? Asked now, while the old version still runs.
                 [py, "-I", "-c", "import agent_auth.cli, agent_auth.daemon, agent_auth_relay.app"],
             ):
                 self.as_builder(args, limit_s=max(1, deadline - time.time()))
-            self.stop_builder()
-            seal(target)
+            try:
+                self.as_builder([py, "-I", "-m", "compileall", "-q", str(venv)], limit_s=max(1, deadline - time.time()))
+            except Refused:
+                pass  # some package ships a file that does not compile; the installer does not mind either
+            # It comes back as data, and root writes the files. So nothing the build account did to its own ones (owner,
+            # permissions, access control lists, a file it still holds open) is true of those that will run.
+            with tempfile.TemporaryFile(dir=self.state / "staged") as packed:
+                self.as_builder([self.c["python"], "-I", "-c", PACK, str(venv)], limit_s=300, limit_out=MAX_UNPACKED, into=packed)
+                self.stop_builder()
+                discard(venv)
+                packed.seek(0)
+                unpack(packed, venv)
+            os.chown(target, -1, os.getgid())
+            os.chmod(target, 0o755)
         except BaseException:
             self.stop_builder()
             discard(target)
@@ -391,21 +412,38 @@ class Machine:
         except OSError:
             return ""
 
-    def switch(self, name: str) -> None:
-        """Make a built version the one that runs: one link replaced, so there is no moment without one."""
+    def switch(self, name: str, *, back: bool = False) -> None:
+        """Make a built version the one that runs: one link replaced, so there is no moment without one.
+
+        Going `back`, that link is all that has to work: a full disk must not
+        keep a version that does not run in place for the extension's sake.
+        """
         venv = self.prefix / "versions" / name / "venv"
         if not (venv / "bin/agent-auth").exists():
             raise Refused("that version is not on this computer any more")
-        place_extension(venv, self.prefix, name)
+        if not back:
+            place_extension(venv, self.prefix, name)
         link = self.prefix / ".venv-new"
         link.unlink(missing_ok=True)
         link.symlink_to(Path("versions") / name / "venv")
         os.replace(link, self.prefix / "venv")
+        if back:
+            self.mend_extension()
+
+    def mend_extension(self) -> None:
+        """The extension's folder is there and belongs to the version that runs, also after a run that was cut off."""
+        name = self.current()
+        try:
+            manifest = read_json(self.prefix / "chrome-extension/manifest.json", {})
+            if name and not str(manifest.get("version_name", "")).endswith(f"({name})"):
+                place_extension(self.prefix / "versions" / name / "venv", self.prefix, name)
+        except Exception as e:  # noqa: BLE001 - never a reason not to go on
+            print(f"the extension's folder: {e!r}", file=sys.stderr, flush=True)
 
     def keep(self, names: set[str]) -> None:
         for d in (self.prefix / "versions").iterdir():
             if d.name not in names:
-                shutil.rmtree(d, ignore_errors=True)
+                discard(d)
 
     def _stop(self, user: str, pattern: str) -> bool:
         def running() -> bool:
@@ -422,12 +460,13 @@ class Machine:
 
     def restart(self) -> None:
         here = re.escape(str(self.prefix))
+        # The broker first: the new relay must hear only from the new broker, or `reached` would be true of the old one.
+        self._stop(self.c["service_user"], f"{here}/.* serve( --wait)?$")
         if self.c.get("relay_user"):
             if MAC:
                 subprocess.run(["/bin/launchctl", "kickstart", "-k", f"system/{RELAY_LABEL}"], capture_output=True)
             elif Path("/run/systemd/system").is_dir():
                 subprocess.run(["/usr/bin/systemctl", "restart", "agent-auth-relay.service"], capture_output=True)
-        self._stop(self.c["service_user"], f"{here}/.* serve( --wait)?$")
         if MAC:
             subprocess.run(["/bin/launchctl", "kickstart", f"system/{BROKER_LABEL}"], capture_output=True)
         else:
@@ -438,14 +477,24 @@ class Machine:
                 env={"PATH": CLEAN_PATH, "HOME": who.pw_dir}, user=who.pw_uid, group=who.pw_gid, extra_groups=[], start_new_session=True,
             )
 
-    def healthy(self) -> bool:
-        """Broker and relay answer, and still do a few seconds later."""
-        ports = [(self.c["port"], "/health")]
-        if self.c.get("relay_user") and (MAC or Path("/run/systemd/system").is_dir()):
-            ports.append((self.c["relay_port"], "/healthz"))
+    def has_relay(self) -> bool:
+        return bool(self.c.get("relay_user")) and (MAC or Path("/run/systemd/system").is_dir())
+
+    def reached(self) -> bool:
+        """The broker takes its phones' calls from the relay of this computer: the way every update is asked for."""
+        said = answer(self.c["relay_port"], "/healthz") if self.has_relay() else None
+        return bool(said) and said.get("broker") is True
+
+    def healthy(self, reached: bool = False) -> bool:
+        """Broker and relay answer, and still do a few seconds later. With `reached`, the broker also takes calls from
+        the relay again: only the real one can, and without it no phone could ask for anything here any more."""
         end, since = time.time() + self.c.get("health_limit_s", HEALTH_LIMIT_S), 0.0
         while time.time() < end:
-            if all(answers(port, path) for port, path in ports):
+            if (
+                answer(self.c["port"], "/health") is not None
+                and (not self.has_relay() or answer(self.c["relay_port"], "/healthz") is not None)
+                and (not reached or self.reached())
+            ):
                 since = since or time.time()
                 if time.time() - since >= 6:
                     return True
@@ -469,15 +518,17 @@ class Machine:
             discard(self.build)
 
 
-def answers(port: int, path: str) -> bool:
+def answer(port: int, path: str) -> dict | None:
+    """What a service on this computer says; {} if it is up and asks who is calling, None if it is not well."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        opener.open(f"http://127.0.0.1:{port}{path}", timeout=3)
-        return True
+        with opener.open(f"http://127.0.0.1:{port}{path}", timeout=3) as r:
+            said = json.loads(r.read(MAX_REQUEST))
+            return said if isinstance(said, dict) else {}
     except urllib.error.HTTPError as e:
-        return e.code == 401  # it is up, and asks who is calling
-    except (OSError, ValueError):
-        return False
+        return {} if e.code == 401 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
 
 
 def unlock(path: str, st: os.stat_result) -> None:
@@ -498,34 +549,52 @@ def discard(root: Path) -> None:
     shutil.rmtree(root)
 
 
-def seal(root: Path) -> None:
-    """Give a tree another account built to root. Refuse what could reach out of it."""
-    found: list[tuple[str, os.stat_result]] = []
-    for base, dirs, files in os.walk(root):
-        for name in ["."] + dirs + files:
-            p = os.path.join(base, name) if name != "." else base
-            st = os.lstat(p)
-            if stat.S_ISLNK(st.st_mode):
-                real = os.path.realpath(p)
-                if os.path.commonpath([real, os.path.realpath(root)]) != os.path.realpath(root):
-                    raise Refused(f"the build left a link out of its folder: {os.path.relpath(p, root)}")
-            elif stat.S_ISREG(st.st_mode):
-                if st.st_nlink > 1:
-                    raise Refused(f"the build left a file with a second name: {os.path.relpath(p, root)}")
-            elif not stat.S_ISDIR(st.st_mode):
-                raise Refused(f"the build left something that is not a file: {os.path.relpath(p, root)}")
-            found.append((p, st))
-    # Only now, when nothing in it is also something else's, is anything changed.
-    for p, st in found:
-        unlock(p, st)
-        os.lchown(p, os.getuid(), os.getgid())
-        if not stat.S_ISLNK(st.st_mode):
-            os.chmod(p, stat.S_IMODE(st.st_mode) & 0o755 | 0o444 | (0o111 if stat.S_ISDIR(st.st_mode) else 0))
-    if MAC:
-        # Access control lists: a second set of permissions, which ls -l hardly shows and chmod 755 leaves in
-        # place. One that said "the build account may write" would outlive the change of owner.
-        for i in range(0, len(found), 500):
-            subprocess.run(["/bin/chmod", "-h", "-N", *(p for p, _ in found[i : i + 500])], check=True, capture_output=True)
+# Run as the build account, in the Python the settings name: its tree as a tar on stdout.
+PACK = "import sys, tarfile; t = tarfile.open(fileobj=sys.stdout.buffer, mode='w|'); t.add(sys.argv[1], '.'); t.close()"
+
+
+def unpack(packed, root: Path) -> None:
+    """Write out a tree another account packed, as our own plain files. Refuse what could reach out of it.
+
+    `root` is new, in a folder no other account can write to. Every folder in
+    it is one made here, so no path leads through a link.
+    """
+    os.mkdir(root, 0o755)
+    top, folders, links, size = os.path.realpath(root), {""}, [], 0
+    try:
+        with tarfile.open(fileobj=packed, mode="r|") as tar:
+            for m in tar:
+                name = os.path.normpath(m.name)
+                name = "" if name == "." else name
+                parent, _, last = name.rpartition("/")
+                if name.startswith("/") or ".." in name.split("/") or (name and parent not in folders):
+                    raise Refused(f"the build left a path that leads elsewhere: {m.name[:200]}")
+                size += m.size
+                if size > MAX_UNPACKED:
+                    raise Refused("what was built is larger than it should be")
+                path = os.path.join(top, name)
+                if m.isdir():
+                    if name:
+                        os.mkdir(path, 0o755)
+                        folders.add(name)
+                elif m.isreg():
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        shutil.copyfileobj(tar.extractfile(m), f)
+                        os.fchmod(f.fileno(), 0o755 if m.mode & 0o100 else 0o644)
+                    os.utime(path, (m.mtime, m.mtime))  # Python compares it with what its compiled files say
+                elif m.issym():
+                    os.symlink(m.linkname, path)
+                    links.append(path)
+                elif m.islnk():
+                    raise Refused(f"the build left a file with a second name: {name[:200]}")
+                else:
+                    raise Refused(f"the build left something that is not a file: {name[:200]}")
+    except (tarfile.TarError, OSError, EOFError, ValueError) as e:
+        raise Refused(f"what was built could not be taken over ({type(e).__name__})") from e
+    for path in links:
+        if os.path.commonpath([os.path.realpath(path), top]) != top:
+            raise Refused(f"the build left a link out of its folder: {os.path.relpath(path, top)}")
 
 
 def place_extension(venv: Path, prefix: Path, name: str) -> None:
@@ -596,6 +665,7 @@ class Updater:
         here = self.s["installed"]["commit"]
         self.s["checked_at"] = int(self.clock())
         if commit == here:
+            self.s["installed"]["published"] = True
             self.s["offer"] = None
             return
         offer = {"commit": commit, "from": here, "ancestry": "unknown", "commits": [], "total": 0, "files": 0}
@@ -620,9 +690,14 @@ class Updater:
         try:
             diff = self._api(f"compare/{here}...{commit}")
         except Refused as e:
-            if "404" in str(e):  # what runs here was never published: a version put together on this computer
-                return {}
-            raise
+            if "404" not in str(e):
+                raise
+            if self.s["installed"].get("published"):
+                raise Refused(
+                    "GitHub no longer knows the version installed here, which came from there. The repository was replaced "
+                    "or its history was removed, so nobody can tell whether this is newer, and it is not offered"
+                ) from e
+            return {}  # it was never published: a version put together on this computer
         how = diff.get("status")
         if how != "ahead":
             # The branch no longer contains what is installed: it was rewound or rewritten.
@@ -630,6 +705,7 @@ class Updater:
                 "the newest version on GitHub does not build on the one installed here. "
                 "That is what putting back an old, weaker version looks like, so it is not offered"
             )
+        self.s["installed"]["published"] = True
         rows = diff.get("commits") or []
         return {
             "ancestry": "newer",
@@ -703,12 +779,12 @@ class Updater:
             name += "-again"
         self.m.make(archive, name)
         before = self.s["installed"]
-        after = {"commit": offer["commit"], "name": name, "at": now}
+        after = {"commit": offer["commit"], "name": name, "at": now, "published": True}
         self._go(before, after, "install", self._parts(archive))
         if approval["updater_changes"] and self.s["last"]["ok"]:
             try:
                 self.m.replace_updater(member(archive, UPDATER_PATH) or b"")
-            except Refused as e:
+            except Exception as e:  # noqa: BLE001 - the version itself is in and runs
                 self.s["last"]["detail"] = f"Installed, but its new updater did not pass its own check, so the old one stays: {e}"
         self.s["offer"] = None
         (self.dir / "staged" / f"{after['commit']}.tgz").unlink(missing_ok=True)
@@ -721,43 +797,82 @@ class Updater:
 
     def _go(self, before: dict, after: dict, action: str, parts: dict) -> None:
         """Change over, and change back by itself if the new one does not answer."""
-        self.s["pending"] = {"before": before, "after": after, "action": action, "parts": parts}
+        self.s["pending"] = {"before": before, "after": after, "action": action, "parts": parts, "reached": self.m.reached()}
+        os.sync()  # the new files before the word that they are to be used
         self.save("installing")
-        self.m.switch(after["name"])
-        self.m.restart()
+        try:
+            self.m.switch(after["name"])
+            self.m.restart()
+        except Exception as e:  # noqa: BLE001 - whatever it was, what matters now is that one of the two runs
+            print(f"changing over: {e!r}", file=sys.stderr, flush=True)
         self._settle()
 
     def _settle(self) -> None:
         p = self.s["pending"]
         before, after, action = p["before"], p["after"], p["action"]
-        ok = self.m.current() == after["name"] and self.m.healthy()
+        ok = self.m.current() == after["name"] and self.m.healthy(p.get("reached", False))
+        detail = ""
         if ok:
-            self.s["installed"] = after
-            # Only one step back: the version before, and only after going forward.
-            self.s["previous"] = {**before, "parts": self.s["parts"]} if action == "install" else None
-            self.s["parts"] = p["parts"]
-            if action == "rollback":
-                self.s["offer"] = None
-        elif self.m.current() != before["name"]:
-            self.m.switch(before["name"])
-            self.m.restart()
-            self.m.healthy()
+            self._now_runs(p)
+        elif self.m.current() == before["name"]:
+            detail = "It could not be put in place, so nothing changed."
+            self.m.mend_extension()
+        else:
+            detail = "The new version did not answer, so the one before it is running again."
+            try:
+                self.m.switch(before["name"], back=True)
+                self.m.restart()
+                self.m.healthy()
+            except Exception as e:  # noqa: BLE001
+                print(f"going back: {e!r}", file=sys.stderr, flush=True)
+                if self.m.current() != before["name"]:
+                    self._now_runs(p)
+                    detail = "It did not answer as it should, and going back did not work either. It is still in place."
         self.s["pending"] = None
-        self.s["last"] = {
-            "action": action, "ok": ok, "from": before["commit"], "to": after["commit"], "at": int(self.clock()),
-            "detail": "" if ok else "The new version did not answer, so the one before it is running again.",
-        }
-        self.m.keep({n["name"] for n in (self.s["installed"], self.s["previous"]) if n} | {self.m.current()})
+        self.s["last"] = {"action": action, "ok": ok, "from": before["commit"], "to": after["commit"], "at": int(self.clock()), "detail": detail}
+        # Written down first: what is deleted next must not be what this still says is there.
+        self.save("idle")
+        self._tidy()
+
+    def _now_runs(self, p: dict) -> None:
+        self.s["installed"] = p["after"]
+        # Only one step back: the version before, and only after going forward.
+        self.s["previous"] = {**p["before"], "parts": self.s["parts"]} if p["action"] == "install" else None
+        self.s["parts"] = p["parts"]
+        if p["action"] == "rollback":
+            self.s["offer"] = None
+
+    def _tidy(self) -> None:
+        names = {n["name"] for n in (self.s["installed"], self.s["previous"]) if n} | {self.m.current()}
+        try:
+            self.m.keep(names)
+        except OSError as e:
+            print(f"old versions: {e!r}", file=sys.stderr, flush=True)
 
     def recover(self) -> None:
-        """A run that was cut off (a power cut) half way through changing over."""
-        if p := self.s["pending"]:
-            if self.m.current() == p["after"]["name"]:
-                self.m.restart()  # it may still be the old one that is running
-            self._settle()
-        # Started with nothing to do, it repeats what the last run told the phone.
+        """At every start: finish or undo what an earlier run was cut off in (a power cut, a crash), so that the next
+        request finds this ready. It never fails, or no phone could ask for anything again."""
         said = read_json(self.dir / "outbox/status.json", {})
-        self.save("idle", said.get("error", "") if said.get("phase") == "idle" else "")
+        error = said.get("error", "") if said.get("phase") == "idle" else ""
+        try:
+            if self.s["pending"]:
+                try:
+                    self.m.restart()  # what runs may still be the other one
+                except Exception as e:  # noqa: BLE001 - whether it runs is looked at next
+                    print(f"starting again: {e!r}", file=sys.stderr, flush=True)
+                self._settle()
+            elif said.get("phase") == "installing":
+                self.m.clear_build()  # what was building may still be at it
+                error = "it was interrupted before anything changed. Approve it again"
+                self.s["last"] = {"action": "refused", "ok": False, "from": self.s["installed"]["commit"], "to": "", "at": int(self.clock()), "detail": error}
+                self._tidy()
+            self.m.mend_extension()
+        except Exception as e:  # noqa: BLE001
+            print(f"recovering: {e!r}", file=sys.stderr, flush=True)
+            self.s["pending"] = None
+            error = f"an interrupted update could not be tidied up ({type(e).__name__})"
+        # Started with nothing to do, it repeats what the last run told the phone.
+        self.save("idle", error)
 
     def handle(self, request: dict) -> None:
         kind = request.get("kind")
@@ -769,7 +884,7 @@ class Updater:
                 self.apply(request)
             else:
                 raise Refused("that is not something the updater does")
-        except (Refused, OSError, KeyError, subprocess.SubprocessError) as e:
+        except Exception as e:  # noqa: BLE001 - it must be there for the next request, whatever was in this one
             error = str(e) if isinstance(e, Refused) else f"it could not be done ({type(e).__name__})"
             print(f"{kind}: {error}: {e!r}", file=sys.stderr, flush=True)
             if kind == "check":
@@ -796,7 +911,8 @@ def take_requests(inbox: Path) -> list[dict]:
             except (OSError, ValueError, RecursionError):
                 pass
             try:
-                (os.rmdir if stat.S_ISDIR(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode) else os.unlink)(name, dir_fd=folder)
+                # Whatever it is has to go: while something is in there the system starts this again and again.
+                (shutil.rmtree if stat.S_ISDIR(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode) else os.unlink)(name, dir_fd=folder)
             except OSError:
                 pass
     finally:
@@ -853,18 +969,24 @@ def enroll(argv: list[str]) -> int:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", config["repo"]) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", config["branch"]):
         raise SystemExit("That is not a repository and branch.")
     broker_id = given["broker_id"]
+    kept_phone = old.get("approvers") if old.get("broker_id") == broker_id else None
+    trouble = ""
     if args.code:
         want = re.sub(r"[^A-Z2-7]", "", args.code.upper())
         found = [d for d in given["phones"] if key_code(d["public_key"]).replace("-", "") == want]
         if len(want) != 16 or not found:
-            raise SystemExit(
+            trouble = (
                 "No phone paired with this computer has that code. In the app: the computer, then Updates. "
                 "The phone has to be paired first."
             )
-        d = found[0]
-        config["approvers"] = [{"device_id": str(d["device_id"]), "name": str(d["name"])[:80], "public_key": d["public_key"]}]
-    elif old.get("approvers") and old.get("broker_id") == broker_id:
-        config["approvers"] = old["approvers"]
+            if not kept_phone:
+                raise SystemExit(trouble)
+            config["approvers"] = kept_phone  # and all the rest is written below: the code here did change
+        else:
+            d = found[0]
+            config["approvers"] = [{"device_id": str(d["device_id"]), "name": str(d["name"])[:80], "public_key": d["public_key"]}]
+    elif kept_phone:
+        config["approvers"] = kept_phone
     else:
         raise SystemExit("Say which phone may update this computer: --updates-from CODE")
     config["broker_id"] = broker_id
@@ -882,6 +1004,8 @@ def enroll(argv: list[str]) -> int:
     }).encode())
     assert (prefix / "updater/updater.py").exists()
     Updater(config).save()
+    if trouble:
+        raise SystemExit(f"{trouble} {config['approvers'][0]['name']} may still update it, as before.")
     print(f"    this computer updates only when {config['approvers'][0]['name']} approves it")
     return 0
 
@@ -893,9 +1017,33 @@ SELFTEST = ("BE0iiIdY2rUGtwamFMNTajKGKR7wTi-0lGoBO-yed8ndBPO5YkExFPBARDyseZ6b6Xb
 def selftest() -> int:
     key, sig = SELFTEST
     message = canonical({"kind": "selftest", "text": "é", "n": 1, "yes": True})
-    ok = verify(key, message, sig) and not verify(key, message + b" ", sig)
-    print("ok" if ok else "signature checks do not work here")
-    return 0 if ok else 1
+    if not verify(key, message, sig) or verify(key, message + b" ", sig):
+        print("signature checks do not work here")
+        return 1
+
+    class Nothing(Machine):  # a run from start to end on a computer that is not there
+        def current(self): return "one"
+        def clear_build(self): pass
+        def mend_extension(self): pass
+        def fetch(self, path, *, limit=0): return json.dumps({"sha": "1" * 40}).encode()
+
+    with tempfile.TemporaryDirectory(prefix="aa-selftest-") as d:
+        for name in ("inbox", "outbox", "staged"):
+            Path(d, name).mkdir()
+        # This computer's own settings, where it has them: a new updater has to understand those.
+        config = {"prefix": d, "repo": "a/b", "branch": "main", "approvers": [], "broker_id": "", **(load_config() if CONFIG.exists() else {}), "state": d, "service_gid": -1}
+        write_file(Path(d, "state.json"), json.dumps({"installed": {"commit": "1" * 40, "name": "one", "at": 0}}).encode())
+        Path(d, "inbox/1.json").write_text('{"kind": "check"}')
+        updater = Updater(config, Nothing(config))
+        updater.recover()
+        for request in take_requests(Path(d, "inbox")):
+            updater.handle(request)
+        said = read_json(Path(d, "outbox/status.json"), {})
+    if said.get("phase") != "idle" or said.get("error") or not said.get("checked_at"):
+        print(f"a run does not work here: {said.get('error')}")
+        return 1
+    print("ok")
+    return 0
 
 
 def main(argv: list[str]) -> int:

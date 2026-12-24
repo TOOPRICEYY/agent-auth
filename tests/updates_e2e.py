@@ -47,6 +47,7 @@ UNIT = Path("/Library/LaunchDaemons/com.agentauth.updater.plist" if MAC else "/e
 SERVICES = MAC or Path("/run/systemd/system").exists()  # the system starts the updater itself; a container has nothing that does
 WORK = Path("/tmp/aa-updates")
 PORT, RELAY_PORT = 19876, 8787
+RELAY = f"http://127.0.0.1:{RELAY_PORT}"
 
 
 def sh(*args, check=True, **k):
@@ -261,8 +262,34 @@ def relay() -> str:
     """The relay that answers, by process, or "" where there is none to run. A phone reaches the computer through it alone."""
     if not SERVICES:
         return ""
-    assert httpx.get(f"http://127.0.0.1:{RELAY_PORT}/healthz", trust_env=False, timeout=5).json()["ok"] is True
+    assert httpx.get(f"{RELAY}/healthz", trust_env=False, timeout=5).json()["ok"] is True
     return sh("pgrep", "-U", "_agentauthrelay" if MAC else "agentauthrelay", "-f", "agent-auth-relay").stdout.strip()
+
+
+def reached() -> bool:
+    """The broker takes its phones' calls from the relay."""
+    for _ in range(100):
+        if httpx.get(f"{RELAY}/healthz", trust_env=False, timeout=5).json()["broker"]:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def cut_off(when) -> None:
+    """The updater dies in the middle of its work, as in a power cut, and the system starts it again."""
+    if not SERVICES:
+        subprocess.Popen([sys.executable, "-I", PREFIX / "updater/updater.py", "run"], cwd="/", env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+    end = time.time() + 300
+    while not when():
+        assert time.time() < end, "the moment to cut it off never came"
+        time.sleep(0.02)
+    sh("pkill", "-KILL", "-f", f"{PREFIX}/updater/updater.py run")
+    if not SERVICES:
+        updater()
+    while json.loads((STATE / "outbox/status.json").read_text())["phase"] != "idle":
+        assert time.time() < end, "nothing finished what was cut off"
+        time.sleep(0.2)
+    updater() if not SERVICES else time.sleep(1)
 
 
 def running() -> str:
@@ -323,6 +350,13 @@ def main() -> None:
     assert up()
     pc = Computer(phone, broker_id, pub)
     pc.open()
+    if SERVICES:
+        # A mailbox on this computer's own relay, as pairing a phone makes one. The broker finds it by itself.
+        token = (HOME / "relay-admin.token").read_text().strip()
+        box = httpx.post(f"{RELAY}/v1/mailboxes", headers={"Authorization": f"Bearer {token}"}, trust_env=False).json()
+        save = "import sys, json; from agent_auth import HOME; from agent_auth.state import save_relay_config; save_relay_config(HOME, json.loads(sys.argv[1]))"
+        as_user(SERVICE, py, "-I", "-c", save, json.dumps({"base_url": "https://relay.invalid", "local_url": RELAY, "mailbox_id": box["mailbox_id"], "broker_token": box["broker_token"]}))
+        assert reached()
     first = gh.head
     s = pc.status()
     assert s["set_up"] and s["you_may"] and s["installed"]["commit"] == first, s
@@ -452,6 +486,16 @@ def main() -> None:
             assert running() == second[:12] and s["last"]["to"] == no_relay and not s["last"]["ok"], s
             said(f"a version whose relay {what} is replaced by the one before it, relay included")
         gh.write(app, good_app)
+        gh.write("src/agent_auth/daemon.py", cli.replace("    _start_admin_channel()\n", "", 1))
+        deaf = gh.commit("A broker that no longer listens to phones")
+        s = pc.check()
+        pc.approve(pc.approval(s))
+        updater()
+        assert up() and reached()
+        s = pc.status()
+        assert running() == second[:12] and s["last"]["to"] == deaf and not s["last"]["ok"], s
+        said("a version whose broker runs but takes no calls from phones is replaced by the one before it")
+        gh.write("src/agent_auth/daemon.py", cli)
 
     # An older version, put in place of the newest by whoever holds the repository.
     gh.git("checkout", "-q", "-f", "-B", "main", first)
@@ -467,6 +511,23 @@ def main() -> None:
     assert "not the version" in s["error"] and s["offer"] is None, s
     gh.swap = None
     said("a download of another commit is not offered")
+
+    # Cut off in the middle: once while it builds, once right after it changed over.
+    s = pc.check()
+    fine = s["offer"]["commit"]
+    pc.approve(pc.approval(s))
+    cut_off(lambda: (PREFIX / "versions" / fine[:12] / "venv/bin").exists())
+    s = pc.status()
+    assert running() == second[:12] and up() and "interrupted" in s["last"]["detail"], s
+    assert sorted(p.name for p in (PREFIX / "versions").iterdir()) == sorted([first[:12], second[:12]]), s
+    said("cut off while building: nothing changed, what was half built is gone, and the phone is told")
+    pc.approve(pc.approval(s))
+    cut_off(lambda: running() == fine[:12])
+    assert up()
+    s = pc.status()
+    assert running() == fine[:12] and s["installed"]["commit"] == fine and s["last"]["ok"] and fine[:12] in (PREFIX / "chrome-extension/manifest.json").read_text(), s
+    said("cut off while changing over: finished at the next start, without anybody there")
+    second = fine
 
     # An update of the part that runs as root has to be said, and signed.
     up_py = (gh.src / "scripts/updater.py").read_text()

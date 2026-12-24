@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, keyCode } from "../updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode } from "../updates/updates";
 import vector from "../../../../protocol/testvectors/update-v1.json";
 
 const A = "a".repeat(40);
@@ -66,6 +66,28 @@ describe("the phone's own look at GitHub", () => {
     expect(blocked(offer, said, 20)).toMatch(/Do not install/);
   });
 
+  it("sees for itself which files change, whatever the computer says", async () => {
+    const files = [{ filename: "requirements.lock" }, { filename: "x", previous_filename: "scripts/updater.py" }, { filename: "README.md" }];
+    const answers = (more: unknown[]) => github({ [`${B}...main`]: [200, { status: "identical" }], [`${A}...${B}`]: [200, { ...ahead, files: [...files, ...more] }] });
+    const said = await askGitHub(status, answers([]));
+    expect(said).toMatchObject({ changed: ["dependencies", "updater"], allFiles: true });
+    expect(cautions(offer, said).join()).toMatch(/changes the updater.*outside packages/);
+    expect(cautions(offer, await askGitHub(status, answers(Array(300).fill({ filename: "y" })))).join()).toMatch(/not name them all/);
+  });
+
+  it("compares with the version the approval names, not with one the computer picks", async () => {
+    const on = { [`${B}...main`]: [200, { status: "identical" }] as [number, unknown] };
+    const C = "c".repeat(40);
+    const lied = await askGitHub({ ...status, offer: { ...offer, from: C } }, github({ ...on, [`${C}...${B}`]: [200, ahead] }));
+    expect(lied.state).toBe("differs");
+    // A version nobody published: said plainly, and never as "checked".
+    for (const [from, answers] of [["", on], [A, { ...on, [`${A}...${B}`]: [404, {}] as [number, unknown] }]] as const) {
+      const said = await askGitHub({ ...status, installed: { commit: from, at: 1 }, offer: { ...offer, from } }, github(answers));
+      expect(said.state).toBe("unlisted");
+      expect(cautions(offer, said).join()).toMatch(/nobody can check what changes/);
+    }
+  });
+
   it("does not take silence for a yes", async () => {
     const said = await askGitHub(status, github({}));
     expect(said.state).toBe("unreachable");
@@ -73,7 +95,15 @@ describe("the phone's own look at GitHub", () => {
   });
 });
 
+it("does not wait for ever for an update that was cut off", () => {
+  expect(installing({ ...status, phase: "installing", at: 1000 }, 1100)).toBe(true);
+  expect(installing({ ...status, phase: "installing", at: 1000 }, 1000 + 26 * 60)).toBe(false);
+  expect(installing({ ...status, phase: "idle", at: 1000 }, 1100)).toBe(false);
+});
+
+const agrees: Checked = { state: "agrees", commits: [], total: 0, changed: [], allFiles: true };
+
 it("does not offer a version this app is too old for", () => {
-  expect(blocked({ ...offer, min_phone_build: 21 }, { state: "agrees" }, 20)).toMatch(/TestFlight/);
-  expect(blocked({ ...offer, min_phone_build: 20 }, { state: "agrees" }, 20)).toBeNull();
+  expect(blocked({ ...offer, min_phone_build: 21 }, agrees, 20)).toMatch(/TestFlight/);
+  expect(blocked({ ...offer, min_phone_build: 20 }, agrees, 20)).toBeNull();
 });

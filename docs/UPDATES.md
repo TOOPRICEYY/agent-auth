@@ -44,16 +44,25 @@ change. Approve what you expect to see, and not what you do not.
    builds on the installed one, and downloads it. The archive stays in a
    folder only root can open, so what you approve is what is already there.
 3. The phone shows it. It asks GitHub on its own as well: is this version
-   really on the branch, and what is in it? If the answers differ it says so
-   and offers no button.
+   really on the branch, and what changes from the version the approval will
+   name as the installed one? If the answers differ it says so and offers no
+   button. If GitHub does not know the installed version, nothing can be
+   compared, and the phone says that instead of "checked".
 4. **Install with Face ID.** One prompt signs the approval.
 5. The updater checks the signature, builds the new version beside the running
    one, and tries whether it starts. Only then does it change over, by turning
    one link, and restarts the relay and the broker.
 6. If they do not answer, it turns the link back and says so on the phone.
+   The same if the broker answers but no longer takes calls from the relay,
+   where it did before: no phone could reach this computer to mend it.
    The version before also stays, for **Go back to it…**.
 
 A sign-in under way during step 5 is interrupted.
+
+If the power fails in the middle, the updater runs at the next start and puts
+things in order. Before step 5 nothing had changed, and the phone asks you to
+approve again. After it, the updater finds out whether the new version works
+and keeps it or goes back.
 
 ## Who does what
 
@@ -68,12 +77,16 @@ Things that were decided on purpose:
 
 - **The updater does not believe the broker.** It has its own copy of your
   phone's public key, from setup. A broker that was taken over cannot use
-  updates to become root, or to stay after it has been replaced.
+  updates to become root. An update does not clean up after one, though: it
+  replaces the code, and what an intruder left in the broker's own account
+  (its data files, other programs, jobs with cron) can outlast it. If you
+  think the broker was taken over, remove its account and set up again.
 - **No code of a new version runs as root.** It is built by the build account,
-  that account's programs are killed, and the result becomes root's plain
-  files: no links out, no second names, no special permissions, and on a Mac
-  no access control lists or locked files. Jobs it left with cron, launchd or
-  systemd are removed as well.
+  handed over as data (a tar), and that account's programs are killed. Root
+  writes the files out anew, as plain ones: no links out, no second names, no
+  special permissions, and nothing the build account set on its own copies,
+  such as a Mac's access control lists, or still holds open. Jobs it left with
+  cron, launchd or systemd are removed as well.
 - **Except the updater itself.** It is one file, using Python's standard
   library and the system's `openssl` and `curl`. An update can replace it;
   otherwise you would have to go to the computer for that. The approval then
@@ -82,7 +95,9 @@ Things that were decided on purpose:
 - **An approval works once,** for five minutes, from one version to another.
 - **Only forward.** A branch that was rewound or rewritten is not offered:
   putting an old version with a known hole back in place looks just like that.
-  Going back is possible only to the one version that was here before.
+  Going back is possible only to the one version that was here before. A
+  repository that was deleted and made anew is not believed either: once
+  GitHub knew the installed version, it has to go on knowing it.
 - **Everything has a hash.** The outside packages are pinned in
   `requirements.lock`, which is part of what you approve. The build tool is
   now pinned too (`requirements-build.lock`); before, pip fetched whatever

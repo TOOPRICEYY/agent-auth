@@ -50,6 +50,8 @@ export interface UpdateStatus {
   /** Something is left for the updater that it has not taken up yet. */
   waiting?: boolean;
   phase?: "idle" | "checking" | "installing";
+  /** When the updater last wrote any of this. */
+  at?: number;
   error?: string;
   checked_at?: number;
   installed?: Version;
@@ -92,6 +94,14 @@ export function keyCode(publicKey: string): string {
   return (text.match(/.{4}/g) ?? []).join("-");
 }
 
+/** Longer than any update takes. */
+export const INSTALL_LIMIT_S = 25 * 60;
+
+/** An update is under way. One that has said so for too long was cut off, and must not lock the screen for ever. */
+export function installing(status: UpdateStatus, nowS: number): boolean {
+  return status.phase === "installing" && nowS - (status.at ?? 0) < INSTALL_LIMIT_S;
+}
+
 const COMMIT = /^[0-9a-f]{40}$/;
 const GOOD_FOR_S = 300;
 
@@ -128,13 +138,28 @@ export function buildApproval(input: {
 }
 
 /** What GitHub tells this phone itself about the offered version, not by way of the computer. */
-export type Checked = { state: "agrees"; commits?: Commit[]; total?: number } | { state: "differs"; why: string } | { state: "unreachable" };
+export type Checked =
+  | { state: "agrees"; commits: Commit[]; total: number; changed: Offer["changed"]; /** GitHub names no more than so many files. */ allFiles: boolean }
+  /** On the branch, but GitHub does not know the version the computer says it runs, so there is nothing to compare with. */
+  | { state: "unlisted" }
+  | { state: "differs"; why: string }
+  | { state: "unreachable" };
+
+/** The files worth a second look, as in scripts/updater.py. */
+const WATCHED: Record<string, Offer["changed"][number]> = {
+  "requirements.lock": "dependencies",
+  "requirements-build.lock": "dependencies",
+  "scripts/install-separate-user.sh": "installer",
+  "scripts/updater.py": "updater",
+};
+const FILES_NAMED = 300;
 
 type Fetch = (url: string) => Promise<{ status: number; json(): Promise<unknown> }>;
 
 interface Compared {
   status?: string;
   total_commits?: number;
+  files?: { filename?: string; previous_filename?: string }[];
   commits?: { sha: string; commit?: { message?: string; author?: { name?: string }; committer?: { date?: string } } }[];
 }
 
@@ -142,7 +167,8 @@ interface Compared {
  * Ask GitHub directly whether the offered version is on the branch, and what
  * is in it. The computer's account of it came through the broker, so without
  * this a broker that was taken over could describe one version and offer
- * another.
+ * another. It compares with the version the approval will name as the installed
+ * one, which the updater checks: a wrong one there gets nothing installed.
  */
 export async function askGitHub(status: UpdateStatus, get: Fetch = (url) => fetch(url)): Promise<Checked> {
   const { offer, repo, branch } = status;
@@ -154,15 +180,21 @@ export async function askGitHub(status: UpdateStatus, get: Fetch = (url) => fetc
     if (on.status !== 200) return { state: "unreachable" };
     const where = ((await on.json()) as Compared).status;
     if (where !== "identical" && where !== "ahead") return { state: "differs", why: `This version is not on the ${branch} branch of ${repo}.` };
-    if (!COMMIT.test(offer.from)) return { state: "agrees" };
-    const diff = await get(`${compare}${offer.from}...${offer.commit}`);
-    if (diff.status === 404) return { state: "agrees" };
+    const from = status.installed?.commit ?? "";
+    if (offer.from !== from) return { state: "differs", why: "The computer compared this version with another one than it says it runs." };
+    if (!COMMIT.test(from)) return { state: "unlisted" };
+    const diff = await get(`${compare}${from}...${offer.commit}`);
+    if (diff.status === 404) return { state: "unlisted" };
     if (diff.status !== 200) return { state: "unreachable" };
     const body = (await diff.json()) as Compared;
     if (body.status !== "ahead") return { state: "differs", why: "This version does not build on the one installed now." };
     const commits = (body.commits ?? []).slice(-60).reverse();
+    const files = body.files ?? [];
+    const touched = files.flatMap((f) => [f.filename, f.previous_filename]).map((name) => WATCHED[name ?? ""]);
     return {
       state: "agrees",
+      changed: [...new Set(touched.filter((kind) => kind !== undefined))],
+      allFiles: Array.isArray(body.files) && files.length < FILES_NAMED,
       total: body.total_commits ?? commits.length,
       commits: commits.map((c) => ({
         sha: c.sha,
@@ -191,10 +223,15 @@ export function cautions(offer: Offer, checked: Checked | undefined): string[] {
   if (offer.checks === "failed") out.push("Its tests failed on GitHub.");
   else if (offer.checks === "running") out.push("Its tests are still running on GitHub.");
   else if (offer.checks !== "passed") out.push("GitHub has no test result for it.");
-  if (offer.ancestry !== "newer") out.push("The version installed now was never published, so what changed cannot be listed.");
-  if (offer.updater_changes) out.push("It changes the updater, the part that runs with full rights over the computer.");
-  if (offer.changed.includes("dependencies")) out.push("It changes which outside packages are installed.");
-  if (offer.changed.includes("installer")) out.push("It changes the installer. That part only takes effect when the installer is run at the computer.");
+  // The computer's word and this phone's own look: either is enough to say so.
+  const changed = new Set([...offer.changed, ...(checked?.state === "agrees" ? checked.changed : [])]);
+  if (checked?.state === "unlisted" || (checked?.state !== "agrees" && offer.ancestry !== "newer")) {
+    out.push("GitHub does not know the version this computer says it runs, so nobody can check what changes. Install only if you put a version of your own there.");
+  }
+  if (checked?.state === "agrees" && !checked.allFiles) out.push("So many files change that GitHub does not name them all.");
+  if (offer.updater_changes || changed.has("updater")) out.push("It changes the updater, the part that runs with full rights over the computer.");
+  if (changed.has("dependencies")) out.push("It changes which outside packages are installed.");
+  if (changed.has("installer")) out.push("It changes the installer. That part only takes effect when the installer is run at the computer.");
   if (checked?.state === "unreachable") out.push("This phone could not ask GitHub itself, so the list below is the computer's word.");
   return out;
 }

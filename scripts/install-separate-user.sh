@@ -146,14 +146,16 @@ start_updater() {  # start the updater's service as it is defined, if it is
     launchctl bootstrap system "$UPDATER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$UPDATER_PLIST"; }
   elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
     systemctl daemon-reload
+    systemctl enable agent-auth-updater.service >/dev/null 2>&1
     systemctl enable --now agent-auth-updater.path >/dev/null 2>&1
+    systemctl start --no-block agent-auth-updater.service
   fi
 }
 
 remove_updater() {
   stop_updater
   if [ "$(uname -s)" != "Darwin" ] && [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
-    systemctl disable agent-auth-updater.path >/dev/null 2>&1 || true
+    systemctl disable agent-auth-updater.path agent-auth-updater.service >/dev/null 2>&1 || true
   fi
   rm -f "$UPDATER_PLIST" "$UPDATER_UNIT.path" "$UPDATER_UNIT.service"
   [ -d /run/systemd/system ] && systemctl daemon-reload || true
@@ -868,6 +870,9 @@ elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
   <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>WorkingDirectory</key><string>/</string>
   <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
   <key>QueueDirectories</key>
   <array><string>$UPDATE_HOME/inbox</string></array>
   <key>StandardOutPath</key><string>/var/log/agent-auth-updater.log</string>
@@ -883,6 +888,7 @@ PLIST
 Description=agent-auth updater (acts only on an update approved on a phone)
 # Several requests in a few seconds must not make systemd give up on it for good.
 StartLimitIntervalSec=0
+After=agent-auth-relay.service
 
 [Service]
 Type=oneshot
@@ -890,6 +896,13 @@ ExecStart=$PYTHON -I $PREFIX/updater/updater.py run
 WorkingDirectory=/
 # It starts the broker again after an update, and the broker is to stay.
 KillMode=process
+# Killed half way (out of memory, say), it has to come back and finish or undo what it was at.
+Restart=on-failure
+RestartSec=10
+
+# At boot as well, for what a power cut interrupted.
+[Install]
+WantedBy=multi-user.target
 UNIT
       cat > "$UPDATER_UNIT.path" <<UNIT
 [Unit]
