@@ -264,11 +264,12 @@ def main() -> None:
 
     # A new version that does not work: the one in use has to be back by itself.
     if SERVICES:
-        broken = {"relay": "services/relay/src/agent_auth_relay/app.py", **({"broker": "src/agent_auth/daemon.py"} if w.MAC else {})}
+        broken = {"relay": "services/relay/src/agent_auth_relay/app.py", **({"broker": "src/agent_auth/cli.py"} if w.MAC else {})}
         for what, file in broken.items():
             bad = tree(f"bad-{what}")
             text = (bad / file).read_text()
-            (bad / file).write_text(text.replace("from __future__ import annotations\n", "from __future__ import annotations\n\nraise SystemExit('broken on purpose')\n", 1))
+            # Only when it is started: the build imports it, and would refuse it there.
+            (bad / file).write_text(re.sub(r"^(def (?:main|_serve)\(.*\n)", r"\1    raise SystemExit('broken on purpose')\n", text, count=1, flags=re.M))
             assert (bad / file).read_text() != text
             out = m.install(bad, check=False)
             assert f"new version's {what} does not answer" in out and "back in place" in out, out[-2000:]
