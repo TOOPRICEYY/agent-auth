@@ -51,7 +51,7 @@ chrome.extension.isAllowedIncognitoAccess().then((yes) => {
 const EVERYWHERE = ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"];
 const granted = document.getElementById("granted");
 // Chrome counts a cookie without the "Secure" mark as one of the http:// address, also when an https page set it, and
-// keeps it from an extension that was granted https:// alone. Pages are looked at and filled on https only, as before.
+// keeps it from an extension that was granted https:// alone. Pages are looked at and filled on https (and localhost) only.
 const LOCAL = /^http:\/\/(localhost|127\.0\.0\.1)\//;
 const twin = (pattern) => pattern.replace(/^https:/, "http:");
 const withTwins = (patterns) => [...new Set(patterns.flatMap((pattern) => [pattern, twin(pattern)]))];
@@ -62,7 +62,9 @@ async function showGranted() {
   // site the agent may ask for, and it cannot be taken away here.
   const own = chrome.runtime.getManifest().content_scripts.flatMap((script) => script.matches);
   const origins = ((await chrome.permissions.getAll()).origins ?? []).filter((pattern) => !own.includes(pattern));
-  const sites = origins.filter((pattern) => !pattern.startsWith("http:") || LOCAL.test(pattern) || !origins.includes(pattern.replace(/^http:/, "https:")));
+  // "http://*/*" covers this computer's own pages too: a row of theirs with a Stop that stops nothing would mislead.
+  const local = origins.includes("http://*/*");
+  const sites = origins.filter((pattern) => (LOCAL.test(pattern) ? !local : !pattern.startsWith("http:") || !origins.includes(pattern.replace(/^http:/, "https:"))));
   document.getElementById("cookies").hidden = withTwins(sites).every((pattern) => origins.includes(pattern) || origins.includes("http://*/*"));
   granted.replaceChildren(
     ...sites.map((pattern) => {
@@ -72,7 +74,7 @@ async function showGranted() {
         await chrome.permissions.remove({ origins: withTwins([pattern]).filter((p) => origins.includes(p)) });
         showGranted();
       });
-      item.append(pattern === "https://*/*" ? "Every https site " : `${pattern.replace(/\/\*$/, "")} `, remove);
+      item.append(pattern === "https://*/*" ? `Every https site${local ? ", and http://localhost and http://127.0.0.1" : ""} ` : `${pattern.replace(/\/\*$/, "")} `, remove);
       return item;
     }),
   );

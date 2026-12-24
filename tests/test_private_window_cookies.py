@@ -23,5 +23,11 @@ def test_cookies_that_chrome_hides_are_named_as_the_reason(tmp_path):
         assert r.ext_page.locator("#cookies").is_visible() and "https://*.shop.test" in r.ext_page.inner_text("#granted")
         said = r.answer()
         assert "left no session" in said and "Allow all cookies" in said, said
+
+        # Every site, cookies included, takes in this computer's own pages: said there, and no row of theirs that stops nothing.
+        r.ext_page.add_init_script("""chrome.permissions.getAll = async () => ({ origins: ["https://*/*", "http://*/*", "http://localhost/*", "http://127.0.0.1/*"] })""")
+        r.ext_page.reload()
+        [row] = r.ext_page.locator("#granted li").all_inner_texts()
+        assert "http://localhost" in row and "http://127.0.0.1" in row and not r.ext_page.locator("#cookies").is_visible()
     finally:
         r.close()

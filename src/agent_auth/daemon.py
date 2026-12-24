@@ -1821,11 +1821,15 @@ async def _browser_agent_session(body: AgentSessionIn):
         return {"status": "unavailable", "detail": "not available while agent-auth is attached to a browser of your own"}
     candidates = [a for a in broker.vault.accounts(origin) if _session_methods(site, a)]
     if body.account is not None:
-        candidates = [a for a in candidates if a.label == body.account]
+        # With its address: as the phone names it once the request had moved to a neighbouring address.
+        candidates = [a for a in candidates if body.account in (a.label, f"{a.label} ({a.origin})")]
     account, several = _one_of(candidates, None), len(candidates) > 1
     if not broker.vault.accounts(origin) and not body.guard and site.agent_fill and site.allows(Method.PASSWORD):
         login = _login_for(origin, "has_password", body.account, password=True)
         if isinstance(login, _Login):
+            if not broker.policy.for_origin(login.origin).agent_session:
+                return {"status": "off", "detail": f'The login is stored for {login.origin}, and the owner set agent_session = false under '
+                        f'[site."{login.origin}"] in the agent-auth policy file. Do not retry; tell the user.'}
             return await _session_for_neighbour(origin, site, login, body, fields)
         if "several logins" in login:
             return {"status": "refused", "detail": login}
@@ -2415,7 +2419,7 @@ def _page_ways(origin: str) -> list[dict]:
 
         # Stored for another address of this site. Named with that, as _login_for takes it.
         out = [{"label": f"{a.label} ({a.origin})", "how": ["session"]} for a in broker.vault.accounts()
-               if a.has_password and same_site(a.origin, origin) and not _refused_for(a.origin)][:8]
+               if a.has_password and same_site(a.origin, origin) and not _refused_for(a.origin) and broker.policy.for_origin(a.origin).agent_session][:8]
     return sorted(out, key=lambda a: a["label"] != default)
 
 
@@ -2467,7 +2471,8 @@ async def browser_page_ask(body: PageAskIn, request: Request):
         return {"status": "unavailable", "detail": f"From this page, {why}. Do not retry; tell the user."}
     out = await _while_agent_waits(request, _for_the_account_chosen(_browser_page_ask, body))
     if out["status"] == "denied":
-        budget.unanswered(origin)
+        for address in {origin, *_broker().agent_fills.denied_at}:
+            budget.unanswered(address)
     return {"status": out["status"], "detail": ask_page.for_the_page(out.get("detail", ""))}
 
 
@@ -2624,7 +2629,7 @@ async def browser_agent_fill_window(body: AgentFillWindow):
     stored_for = wish.login_origin or origin
     home = broker.policy.for_origin(stored_for)
     account = next((a for a in broker.vault.accounts(stored_for) if a.label == wish.account), None)
-    closed = _refused_for(origin) or _refused_for(stored_for) or not (site.allows(Method.PASSWORD) and home.allows(Method.PASSWORD))
+    closed = _refused_for(origin) or _refused_for(stored_for) or not home.agent_session or not (site.allows(Method.PASSWORD) and home.allows(Method.PASSWORD))
     if closed or account is None or not account.has_password:
         return {"status": "off", "detail": f"the owner's rules keep the password for {origin} out of this Chrome"}
     if not body.allowed:

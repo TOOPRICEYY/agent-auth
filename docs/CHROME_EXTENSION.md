@@ -139,7 +139,9 @@ Set it up once, on the computer:
    cookies** if it is shown. Chrome keeps cookies that are not marked `Secure`
    from an extension that was granted `https://` alone, and some sites need them
    for a session to hold. This grants the `http://` address of the same sites;
-   pages are still looked at and filled on `https://` only.
+   pages are still looked at and filled on `https://` only. If every site is
+   allowed, that takes in this computer's own `http://localhost` and
+   `http://127.0.0.1`, where pages are filled as well.
 
 What happens then, when a site turns the hand-over away and your own tab does
 show its sign-in form:

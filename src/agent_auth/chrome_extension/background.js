@@ -1601,7 +1601,9 @@ async function formAtNeighbour(wish) {
   // Two addresses with a form: not guessed at, unless one is the tab in front.
   const one = new Set(forms.map((f) => f.site.origin)).size === 1 ? forms.find((f) => f.tab.id === front?.id) ?? forms[0] : forms.find((f) => f.tab.id === front?.id);
   if (!one) return null;
-  const answer = await callHost({ type: "agent_form_at", request: wish.id, url: one.tab.url }).catch(() => null);
+  const now = await chrome.tabs.get(one.tab.id).catch(() => null); // the pages were looked at one after the other: this one may have moved on
+  if (!now?.url || new URL(now.url).origin !== one.site.origin) return null;
+  const answer = await callHost({ type: "agent_form_at", request: wish.id, url: now.url }).catch(() => null);
   return answer?.status === "ok" ? one : null;
 }
 
@@ -1670,6 +1672,8 @@ async function agentSession(wish) {
       // the broker never heard the question (the native host could not reach
       // it): then nobody has, and the agent would wait out its whole timeout.
       if (answer.status === "error") await done("failed", `agent-auth could not be asked: ${answer.detail ?? "the daemon did not answer"}. The phone was not asked.`);
+      // Nor when it would not take the request from this tab. Nothing changes if it had told the agent already.
+      if (answer.status === "refused" || answer.status === "off") await done("failed", String(answer.detail ?? "The request was refused."));
       Object.assign(mine, { status: "failed", detail: answer.status === "denied" ? "The agent asked to sign this browser in. Denied on your phone." : (answer.detail ?? "The agent's request was refused.") });
       return;
     }
