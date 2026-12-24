@@ -391,10 +391,6 @@ class ApprovalService(Desk):
             methods=[m.value for m in request.methods],
             agent=request.agent.model_dump(),
         )
-        try:
-            return await self._ask(
-                signed_request, signed_channels, budgets, request.expires_at - request.created_at, partial(self.accept, signed_request)
-            )
-        except AccountSwitched:
-            self._audit.append("approval.switched", request_id=request.id, origin=request.origin, account=request.account)
-            raise
+        return await self._ask(
+            signed_request, signed_channels, budgets, request.expires_at - request.created_at, partial(self.accept, signed_request)
+        )

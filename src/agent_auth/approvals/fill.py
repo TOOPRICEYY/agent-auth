@@ -341,8 +341,8 @@ class ChromeDesk(Desk):
     rejected = FillRejected
     what: str  # what one of its requests is called
 
-    def __init__(self, *, on_never: Callable[[str], None] | None = None, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, *, may_approve: Callable[[Device, str], bool], on_never: Callable[[str], None] | None = None, **kwargs):
+        super().__init__(may_approve=may_approve, **kwargs)
         self._on_never = on_never  # the owner said: the agent may not ask on this site again
         self._asking = None  # the request on the phone now
 

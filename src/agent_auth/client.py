@@ -90,7 +90,7 @@ class _Calls:
     """Every call, once. `_send` makes it: at once in Client, as something to await in AsyncClient."""
 
     def __init__(self, client: str = "python"):
-        """`client`: what to call this program on the owner's phone and in the log."""
+        """`client`: what to call this program on the owner's phone and in the log, for a sign-in in agent-auth's own browser."""
         self._client = client
 
     def _send(self, method: str, path: str, make=None, *, timeout: float = SHORT_S, **request) -> Any:
@@ -152,6 +152,8 @@ class _Calls:
 
 
 def _session(name: str, what: str = "") -> str:
+    if name in (".", ".."):  # these would lead to another address, escaped or not
+        raise Refused(f"{name!r} cannot be the name of a session")
     return f"/sessions/{quote(name, safe='')}" + (f"/{what}" if what else "")
 
 

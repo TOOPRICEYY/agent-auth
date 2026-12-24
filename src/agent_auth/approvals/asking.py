@@ -3,7 +3,8 @@
 Four things are put to an approver: a sign-in in agent-auth's own browser
 (service.py), a fill in the person's Chrome (fill.py), a session handed to it
 (handover.py) and a page to finish by hand (../handoff.py); a fifth, key
-transfer (transfer.py), goes to one phone. They differ in what is asked and in
+transfer (transfer.py), goes to one phone. The last two send and wait in a way
+of their own, and share the check of the answer. They differ in what is asked and in
 what an approval releases. They must not differ in who may answer, so that is
 decided here and nowhere else:
 
@@ -215,6 +216,7 @@ class Desk:
                         if self._taken_back(request) is None or asyncio.current_task().cancelling():
                             raise  # whoever asked has gone
                     if (instead := self._taken_back(request)) is not None:
+                        self._audit.append(f"{self.log}.switched", request_id=request.id, origin=request.origin, account=request.account)
                         raise instead
                     if answer is not None:
                         return read(answer)

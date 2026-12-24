@@ -261,11 +261,9 @@ class Handovers(ChromeDesk):
             except FillDenied:
                 self._denied(request, answer, DENY_COOLDOWN_S)
                 raise
-            try:
-                self._refuse_if_locked(request)
-            except FillDenied:
+            if self._locked():
                 grant.keys.clear()
-                raise
+            self._refuse_if_locked(request)
             self._audit.append("handover.approved", request_id=request.id, origin=origin, account=account, device=grant.device_id)
             return pending, answer.decision, grant
 

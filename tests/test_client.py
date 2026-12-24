@@ -91,6 +91,10 @@ async def test_what_is_waited_for_is_given_the_time_a_person_may_take(sent):
 def test_a_session_name_cannot_lead_to_another_call(sent):
     c.Client().revoke("../accounts/default?x=")
     assert sent[0][1] == "/sessions/..%2Faccounts%2Fdefault%3Fx%3D"
+    for dots in (".", ".."):
+        with pytest.raises(c.Refused):
+            c.Client().revoke(dots)
+    assert len(sent) == 1
 
 
 async def test_how_a_failure_is_told(sent):

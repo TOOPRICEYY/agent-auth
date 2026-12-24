@@ -183,3 +183,12 @@ async def test_an_asker_that_leaves_takes_its_request_with_it(desk):
     with pytest.raises(asyncio.CancelledError):
         await asking
     assert d.out == [] and channel.cancelled == ["q1"]
+
+
+def test_a_desk_for_the_persons_chrome_cannot_be_made_without_the_sites_policy(devices, audit):
+    from agent_auth.approvals.fill import BrowserFills
+    from agent_auth.approvals.handover import Handovers
+
+    for kind in (BrowserFills, Handovers):
+        with pytest.raises(TypeError, match="may_approve"):
+            kind(broker_id="brk", key=signing.generate_private_key(), devices=devices, channels=[], audit=audit)
