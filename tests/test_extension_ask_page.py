@@ -192,7 +192,8 @@ def test_no_other_page_can_draw_read_frame_or_press_it(rig):
         assert tried["application/json"] == tried["text/plain"] == "TypeError", tried
         time.sleep(1)
         assert rig.pending_ids() == []
-        log = [json.loads(line) for line in (rig.home / "audit.jsonl").read_text().splitlines()]
+        audit = rig.home / "audit.jsonl"  # there is none until something was asked, which another test may have done
+        log = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
         assert not [e for e in log if e["event"] == "agent_fill.asked" and e.get("account") == "x"]
     finally:
         for p in rig.context.pages:

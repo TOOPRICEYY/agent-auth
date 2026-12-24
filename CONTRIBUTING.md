@@ -103,6 +103,21 @@ edit the vectors by hand. A change an older phone or broker would misread is a
 breaking change and needs a new protocol version `v`. Details:
 [protocol/README.md](protocol/README.md).
 
+### Adding a kind of request for the phone to approve
+
+Every kind goes through `src/agent_auth/approvals/asking.py`. Do not write its
+checks or its waiting again:
+
+1. Add the signed request and decision to `approvals/models.py` (see above).
+2. In a module of its own, write `accept`. Its first step is `check_answer`,
+   which decides whether an answer is from an approver that counts, for this
+   very request, in time. After that, check what only your kind has.
+3. Subclass `Desk` (or `ChromeDesk` in `approvals/fill.py`, for what ends up in
+   the person's own Chrome) and send with `_ask`. It counts the prompt, asks
+   over every channel, waits, writes the audit log and cleans up.
+
+`tests/test_asking.py` has the smallest desk there can be.
+
 ### Security-sensitive changes
 
 A change is security-sensitive if it touches any of: `sealed.py`,
