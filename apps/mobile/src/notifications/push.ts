@@ -22,7 +22,8 @@ Notifications.setNotificationHandler({
   // answer did not arrive. iOS shows it without asking when it is not.
   handleNotification: async (notification) => {
     const show = notification.request.content.data?.unsent !== true;
-    // The list, and a screen that waits for the next step, bring it up themselves: a sound is enough there.
+    // The list brings up whatever comes, from every computer: a sound is enough there. A screen that waits for one
+    // sign-in does not, and what it leaves out would go unseen.
     const banner = show && !isWatching();
     return { shouldShowBanner: banner, shouldShowList: banner, shouldPlaySound: show, shouldSetBadge: false };
   },

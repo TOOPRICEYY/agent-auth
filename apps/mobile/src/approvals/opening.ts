@@ -26,7 +26,7 @@ export function openByItself(kind: RequestKind, id: string, how: "push" | "repla
   router[how]({ pathname: routeFor(kind), params: { id } });
 }
 
-// Screens in front that show a new request themselves. A banner over them would only be in the way.
+// Screens in front that show every new request themselves. A banner over them would only be in the way.
 let watching = 0;
 export const isWatching = (): boolean => watching > 0;
 export function watchHere(): () => void {

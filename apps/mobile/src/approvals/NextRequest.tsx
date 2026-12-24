@@ -8,7 +8,7 @@ import { useTheme } from "@/ui/theme";
 
 import { type Found, fetchInbox } from "./inbox";
 import { type AnsweredSignIn, nextStepOf } from "./nextStep";
-import { openByItself, watchHere } from "./opening";
+import { openByItself } from "./opening";
 import { goHome } from "./useRequest";
 import { watchComputer } from "./watch";
 
@@ -65,12 +65,10 @@ export function NextRequest(props: Props) {
       };
       void look().catch(() => undefined);
       const unwatch = watchComputer(pairing, look, LOOK_MS);
-      const unmark = watchHere();
       const end = setTimeout(() => (closes ? goHome() : setOver(true)), waitMs);
       return () => {
         alive = false;
         unwatch();
-        unmark();
         clearTimeout(end);
         clearTimeout(leaving);
       };
