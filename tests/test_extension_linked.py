@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("agent_auth_relay.app")
 
 from fakesite import PASSWORD, SEED, USERNAME  # noqa: E402
+from quick import PAGE_CLOCK  # noqa: E402
 from realsites import RealSite  # noqa: E402
 from test_extension_e2e import _SKIP, Rig, until  # noqa: E402
 
@@ -27,6 +28,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=
 def rig(tmp_path_factory):
     r = Rig.__new__(Rig)
     r.codes = RealSite()
+    r.codes.clock = PAGE_CLOCK
     try:
         r.__init__(tmp_path_factory.mktemp("linked"), RealSite())
         r.site.code_at = r.codes.origin
@@ -149,7 +151,6 @@ def test_a_linked_address_the_owner_closed_since_gets_no_code(rig, rule):
         policy.write_text(before)
 
 
-# These two last: a no makes agent-auth hold off that address for a while.
 def test_a_no_to_the_link_leaves_it_unlinked_and_the_code_unsent(rig):
     from agent_auth.approvals.models import Verdict
 

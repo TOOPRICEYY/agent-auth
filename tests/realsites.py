@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from agent_auth.auth.totp import totp
 from fakesite import PASSKEY, PASSWORD, SEED, USERNAME
+from quick import s
 
 # What the scripted pages share: talking to the server, and drawing "signed in".
 COMMON = """<style>.row{margin:8px} .box{width:2em}</style><script>
@@ -145,7 +146,7 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     + "setInterval(() => { if (window.t) t.textContent -= 1; }, 1000); setTimeout(() => home(), 6000);</script>",
     # A link in a mail, with a clock and a button that wakes up; opened after a while.
     "link": '<div id="app"><h1>Check your inbox</h1><p>We sent a sign-in link to g•••@x.example.</p><p>Resend in <span id=t>4</span> seconds</p><button id=again disabled>Resend (4s)</button></div>' + COMMON + _SHOW + _TELL
-    + """let n = 4; const tick = setInterval(() => { n -= 1; t.textContent = n; again.textContent = n > 0 ? `Resend (${n}s)` : "Resend"; again.disabled = n > 0; if (n <= 0) clearInterval(tick); }, 1000); setTimeout(() => home(), 14000);</script>""",
+    + """let n = 4; const tick = setInterval(() => { n -= 1; t.textContent = n; again.textContent = n > 0 ? `Resend (${n}s)` : "Resend"; again.disabled = n > 0; if (n <= 0) clearInterval(tick); }, 1000); setTimeout(() => home(), 22000);</script>""",
     # Turns every answer down but one, and shows the same again.
     "quiz": '<div id="app"></div>' + COMMON + _SHOW + _TELL + """const quiz = () => { app.innerHTML = question.replace(/onsubmit="[^"]*"/, ""); app.querySelector("form").onsubmit = (e) => { e.preventDefault(); const v = e.target.p.value; told(v); setTimeout(() => v === "Rex" ? home() : quiz(), 400); }; }; quiz();</script>""",
     # What it costs shows only once it is chosen.
@@ -305,6 +306,7 @@ class RealSite:
         self.code_at = ""  # another address of this site, where /far sends a good password for the code
         self.code_page = "/digits/ebay"
         self.texts: list[str] = []  # each time the site was told to text a code, and how
+        self.clock = ""  # put before every page: Rig has the pages' own timers keep step with the rest (quick.py)
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -321,7 +323,7 @@ class RealSite:
                 self.wfile.write(body.encode())
 
             def _page(self, body: str):
-                self._reply(f"<!doctype html><title>t</title>{body}")
+                self._reply(f"<!doctype html>{site.clock}<title>t</title>{body}")
 
             def _go(self, where: str, cookie: str | None = None):
                 self._reply("", 303, {"Location": where, **({"Set-Cookie": cookie} if cookie else {})})
@@ -341,9 +343,9 @@ class RealSite:
             def do_GET(self):
                 path = urlsplit(self.path).path
                 if path == "/stall":  # an embedded script that never arrives
-                    return time.sleep(30)
+                    return time.sleep(s(30) if site.clock else 30)
                 if path == "/slow":
-                    time.sleep(5)
+                    time.sleep(s(5) if site.clock else 5)
                     return self._reply("", 404)
                 if path == "/stalled":
                     return self._page(FRAMED_FORM + f'<iframe src="http://127.0.0.1:{site.port}/stalling"></iframe>')

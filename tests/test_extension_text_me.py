@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("agent_auth_relay.app")
 
 from fakesite import PASSWORD, USERNAME  # noqa: E402
+from quick import PAGE_CLOCK  # noqa: E402
 from realsites import CONSENT, STOP, TEXTED, RealSite  # noqa: E402
 from test_extension_e2e import _SKIP, Rig, until  # noqa: E402
 
@@ -24,6 +25,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=
 def rig(tmp_path_factory):
     r = Rig.__new__(Rig)
     r.codes = RealSite()
+    r.codes.clock = PAGE_CLOCK
     try:
         r.__init__(tmp_path_factory.mktemp("text-me"), RealSite())
         r.site.code_at = r.codes.origin
@@ -198,7 +200,6 @@ def test_a_page_that_changes_while_the_owner_decides_is_asked_about_again(rig):
     assert answer["status"] == "filled" and len(rig.codes.texts) == 1, answer
 
 
-# Last: a no makes agent-auth hold off that login for a minute.
 def test_a_no_after_the_sites_words_has_nothing_texted(rig):
     answer, second = up_to_the_code(rig, "/text/ebay")
     rig.phone_answers_code(second, answer, verdict=Verdict.DENY)

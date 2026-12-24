@@ -9,6 +9,7 @@ import pytest
 
 from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdict
 from failure_rig import FailureRig, read_post, titled, until
+from quick import No, s
 from test_extension_e2e import _SKIP
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -74,7 +75,7 @@ def turned_down(rig) -> str:
 def said_no(rig, page, asked) -> str:
     rig.text_me(asked, verdict=Verdict.DENY)
     said = rig.told(page)
-    time.sleep(7)  # a no keeps the site quiet for a while
+    No.wait_out()
     return said
 
 
@@ -141,7 +142,7 @@ def test_a_slow_page_after_the_password(rig, wait):
 
     def hook(method, at, h):
         if method == "GET" and at == "/home":
-            gate.wait(wait)
+            gate.wait(s(wait))
     rig.site.hook, rig.site.second_step = hook, False
     page = after_password(rig)
     said = rig.told(page, 150)
@@ -172,7 +173,7 @@ def test_a_prompt_in_the_sites_app_that_is_turned_down(rig):
     rig.site.hook = hook
     page = after_password(rig)
     until(rig.site.posts.__len__, 30)
-    time.sleep(2)
+    time.sleep(s(2))
     no.set()
     said = rig.told(page)
     rig.clean()

@@ -1,0 +1,18 @@
+name: real-times
+
+# The same tests with the waits the product ships with. Pull requests run them several times as fast (tests/quick.py);
+# this says whether they also hold at the real pace. Not needed for a merge. Start it by hand after changing a wait.
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+jobs:
+  python:
+    uses: ./.github/workflows/python.yml
+    with:
+      pace: "1"
+      parts: "[1, 2, 3, 4, 5, 6, 7, 8]"
