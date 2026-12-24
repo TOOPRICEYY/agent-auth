@@ -356,8 +356,9 @@ def test_an_authenticator_code(rig, account, boxes):
     """Stored for "work", so the phone is asked once. Typed on the phone for "plain"."""
     inside = "<input name=code autocomplete=one-time-code><button>Verify</button>" if boxes == "one box" else DIGITS
     page = titled("Portal", f"<h1>Two-step verification</h1><p>Enter the 6-digit code from your authenticator app.</p><form method=post action=/totp>{inside}</form>")
+    # The code before counts too, as at real sites: the next one may begin while this one is on its way.
     rig.serve({"POST /login": lambda h, f: h._send("", 303, Location="/code" if known(f) else "/login"), "GET /code": page,
-               "POST /totp": lambda h, f: rig.grant(h) if f.get("code") == totp(SEED) else h._send("", 303, Location="/code")})
+               "POST /totp": lambda h, f: rig.grant(h) if f.get("code") in (totp(SEED), totp(SEED, time.time() - 30)) else h._send("", 303, Location="/code")})
 
     class Now:
         def __iter__(self):
