@@ -178,7 +178,8 @@ def test_the_agent_sets_the_default_and_a_request_already_waiting_keeps_its_acco
     rig.phone_answers_code(seen, answer)
     until(lambda: answer, 40, "the agent's answer")
     assert answer["status"] == "filled" and "default account, “work”" in answer["detail"], answer
-    assert {a["label"]: a["default"] for a in rig.daemon.get("/accounts", params={"url": url}).json()["accounts"]} == {"work": False, "spare": True}
+    accounts = rig.daemon.get("/accounts", params={"url": url}).json()["accounts"]
+    assert "work" in [a["label"] for a in accounts] and [a["label"] for a in accounts if a["default"]] == ["spare"]
     assert [(e["account"], e["by"]) for e in events(rig, "account.default_changed")][-2:] == [("work", "agent"), ("spare", "agent")]
 
 

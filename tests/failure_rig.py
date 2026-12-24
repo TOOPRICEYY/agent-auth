@@ -1,6 +1,6 @@
 """What the test_failures_* files share: a site that can be made to misbehave at any step, a daemon with short waits, and a chat at the sign-in page.
 
-The daemon is a process of its own, so its waits are shortened by a sitecustomize it loads first, not with monkeypatch.
+The daemon is a process of its own, so its waits are shortened by a sitecustomize it loads first (quick.py), not with monkeypatch.
 Every ending is written to $FAILURE_LOG (if set): what the chat was told, what the phone still shows, and the state of the tab.
 """
 
@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -17,17 +15,16 @@ from agent_auth.approvals.ask_page import PATH
 from agent_auth.approvals.models import SignedFillRequest, SignedRequest
 from conftest import phone_decide_fill
 from portal import CODE, HOME, WAYS, Portal
+from quick import daemons
 from test_extension_e2e import Rig, until
 
+# On top of quick.py: what is minutes long, and is not to be compared with anything.
 FAST = '''
-import sys
 if "serve" in sys.orig_argv:
     from agent_auth.policy import budget
     budget.MIN_ANSWER_WITHIN_S = 1
     budget.UNANSWERED_QUIET_S = 3
-    from agent_auth.approvals import agent_fill, ask_page, fill, handover, service
-    for m in (agent_fill, fill, handover, service): m.DENY_COOLDOWN_S = 6
-    ask_page.DENY_QUIET_S = 6
+    from agent_auth.approvals import ask_page
     ask_page.MAX_SHORT = 100
     from agent_auth.auth import push_2fa
     push_2fa.WAIT_S = 6.0
@@ -73,16 +70,10 @@ def read_post(h) -> None:
 
 
 class FailureRig(Rig):
+    daemon_waits, no_s = FAST, 3
+
     def __init__(self, tmp: Path):
-        fast = tmp / "fast"
-        fast.mkdir()
-        (fast / "sitecustomize.py").write_text(FAST)
-        before = os.environ.get("PYTHONPATH", "")
-        os.environ["PYTHONPATH"] = f"{fast}:{before}"
-        try:
-            super().__init__(tmp, site=Trouble())
-        finally:
-            os.environ["PYTHONPATH"] = before
+        super().__init__(tmp, site=Trouble())
         self.vault.set_password(self.site.origin, "plain", self._login())
         self.asks = []
         inner, self.relay_down = self._relay.config.loaded_app, False
@@ -235,21 +226,7 @@ class FailureRig(Rig):
         until(there, 20, "the extension to be back")
 
     def daemons(self) -> list[int]:
-        found = []
-        if sys.platform == "darwin":  # no /proc: "e" adds a process's environment to its command line
-            for line in subprocess.run(["ps", "-axwwE", "-o", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
-                pid, _, rest = line.strip().partition(" ")
-                words = rest.split(" ")
-                if "serve" in words and f"AGENT_AUTH_HOME={self.home}" in words:
-                    found.append(int(pid))
-            return found
-        for p in Path("/proc").glob("[0-9]*"):
-            try:
-                if b"serve" in (p / "cmdline").read_bytes().split(b"\0") and f"AGENT_AUTH_HOME={self.home}".encode() in (p / "environ").read_bytes().split(b"\0"):
-                    found.append(int(p.name))
-            except OSError:
-                pass
-        return found
+        return daemons(self.quick)
 
     def stop_daemon(self, how):
         for pid in self.daemons():
@@ -268,7 +245,7 @@ class FailureRig(Rig):
     def stop_restarted_daemons(self):
         """Those that the extension's helper started. On a Mac they keep Chrome's crash helpers up, and closing Chrome waits for those."""
         first = getattr(self, "_daemon", None)
-        for pid in self.daemons() if hasattr(self, "home") else []:
+        for pid in self.daemons() if hasattr(self, "quick") else []:
             if first is None or pid != first.pid:
                 os.kill(pid, 15)
 
