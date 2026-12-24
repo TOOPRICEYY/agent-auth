@@ -78,11 +78,11 @@ def test_which_login_is_used_where(tmp_path, devices, audit, monkeypatch):
         (tmp_path / "p.toml").write_text(policy)
         b = SimpleNamespace(vault=vault, links=Links(tmp_path / "links.json", audit), policy=PolicyEngine.load(tmp_path / "p.toml"),
                             agent_fills=AgentFills(tmp_path / "blocked.json", audit))
-        monkeypatch.setattr(daemon, "_broker", lambda: b)
+        monkeypatch.setattr(daemon.core, "_broker", lambda: b)
         return b
 
     b = broker()
-    pick = lambda origin, asked=None: daemon._login_for(origin, "has_password", asked, password=True)  # noqa: E731
+    pick = lambda origin, asked=None: daemon.logins._login_for(origin, "has_password", asked, password=True)  # noqa: E731
     vault.set_password(SIGNIN, "me", PasswordLogin("g", Secret("pw")))
     vault.set_password("https://pay.ebay.com", "shop", PasswordLogin("s", Secret("pw")))
     assert (pick(SIGNIN).account, pick(SIGNIN).origin) == ("me", "")
@@ -92,13 +92,13 @@ def test_which_login_is_used_where(tmp_path, devices, audit, monkeypatch):
     # Of several, the one that is the default where it is stored.
     b.defaults = DefaultAccounts(tmp_path / "defaults.json", vault.accounts, audit)
     b.defaults.set(SIGNIN, "me", by="agent")
-    assert pick(ACCOUNTS) == daemon._Login("me", SIGNIN, by_default=True)
+    assert pick(ACCOUNTS) == daemon.logins._Login("me", SIGNIN, by_default=True)
     b.defaults.set(SIGNIN, None, by="agent")
     b.links.add(SIGNIN, ACCOUNTS, "all", "dev")
     vault.set_password(SIGNIN, "second", PasswordLogin("h", Secret("pw")))
     assert isinstance(pick(ACCOUNTS), str) and isinstance(pick(SIGNIN), str)
     b.defaults.set(SIGNIN, "second", by="app")
-    assert pick(ACCOUNTS) == daemon._Login("second", SIGNIN, by_default=True) and pick(SIGNIN).account == "second"
+    assert pick(ACCOUNTS) == daemon.logins._Login("second", SIGNIN, by_default=True) and pick(SIGNIN).account == "second"
     assert pick(ACCOUNTS, "me").account == "me"
     vault.remove(SIGNIN, "second")
     assert pick(ACCOUNTS).origin == SIGNIN  # the linked one is the one meant

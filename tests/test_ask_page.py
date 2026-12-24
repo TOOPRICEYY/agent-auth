@@ -38,8 +38,8 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):  
     # Every Chrome known is this one: names are test_extension_two_chromes.py's business.
     monkeypatch.setattr(wishes, "_for", lambda asked: asked or "")
     monkeypatch.setattr(wishes, "check_key", lambda wish, key: None)
-    monkeypatch.setattr(daemon, "_look_at_sign_in", lambda *a: asyncio.sleep(0, daemon._Look()))
-    monkeypatch.setattr(daemon, "_ctx_for", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(daemon.handing_over, "_look_at_sign_in", lambda *a: asyncio.sleep(0, daemon.handing_over._Look()))
+    monkeypatch.setattr(daemon.browsing, "_ctx_for", lambda *a, **k: asyncio.sleep(0))
     budget = PromptBudget(
         tmp_path / "page.json", lambda: r.now, quiet_s=lambda: ask_page.DENY_QUIET_S, max_short=ask_page.MAX_SHORT,
         max_long=ask_page.MAX_LONG, quiet_because="the last request for this site from this page was denied",
@@ -57,7 +57,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):  
 
     r.load, r.vault = load, vault
     load()
-    monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: r.broker)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=daemon.app), base_url=f"http://127.0.0.1:{PORT}",
                                  auth=both_roles()) as client:
         r.http = client

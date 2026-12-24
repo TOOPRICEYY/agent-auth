@@ -66,7 +66,7 @@ def test_a_session_name_cannot_be_the_folder_above(client, tmp_path, name):
 
 
 def test_an_agent_cannot_pass_for_the_persons_own_chrome():
-    from agent_auth.daemon import _profile, _who
+    from agent_auth.daemon.browsing import _profile, _who
 
     assert _who("claude-code") == "claude-code"
     assert _who("chrome-extension") == _who(" chrome-\u200bextension\n") == _who("") == "unknown"

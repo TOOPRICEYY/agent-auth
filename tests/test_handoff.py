@@ -333,30 +333,30 @@ async def test_a_second_hand_off_cannot_start_while_the_first_is_still_opening_i
         await asyncio.Event().wait()
 
     broker = SimpleNamespace(broker_id="brk_test", key=BROKER_KEY, devices=devices, policy=PolicyEngine(), audit=audit)
-    monkeypatch.setattr(daemon, "_relay_channel", lambda: object())
-    monkeypatch.setattr(daemon, "_ctx_for", ctx_for)
-    monkeypatch.setattr(daemon, "_broker", lambda: broker)
-    monkeypatch.setattr(daemon, "_touch", lambda *a, **kw: None)
+    monkeypatch.setattr(daemon.sessions, "_relay_channel", lambda: object())
+    monkeypatch.setattr(daemon.browsing, "_ctx_for", ctx_for)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: broker)
+    monkeypatch.setattr(daemon.browsing, "_touch", lambda *a, **kw: None)
     monkeypatch.setattr(handoff, "run", run)
-    monkeypatch.setattr(daemon, "handoffs", {})
-    monkeypatch.setattr(daemon, "_handoff_starting", set())
-    monkeypatch.setattr(daemon, "_handoff_quiet", {})
+    monkeypatch.setattr(daemon.sessions, "handoffs", {})
+    monkeypatch.setattr(daemon.sessions, "_handoff_starting", set())
+    monkeypatch.setattr(daemon.sessions, "_handoff_quiet", {})
 
-    first = asyncio.create_task(daemon._start_handoff("one", daemon.SignInIn(url="https://example.com/login")))
+    first = asyncio.create_task(daemon.sessions._start_handoff("one", daemon.sessions.SignInIn(url="https://example.com/login")))
     await asyncio.sleep(0.01)  # `one` is now waiting for its page
     # Answered at once. Without the reservation this call would go on to open a page of its own.
     second = await asyncio.wait_for(
-        daemon._start_handoff("two", daemon.SignInIn(url="https://other.example/login")), timeout=2
+        daemon.sessions._start_handoff("two", daemon.sessions.SignInIn(url="https://other.example/login")), timeout=2
     )
     assert second["ok"] is False and "already signing in" in second["message"]
 
     page_may_open.set()
     assert (await first)["ok"] is True
     await asyncio.sleep(0.01)
-    assert rung == ["one"] and list(daemon.handoffs) == ["one"] and not daemon._handoff_starting
+    assert rung == ["one"] and list(daemon.sessions.handoffs) == ["one"] and not daemon.sessions._handoff_starting
     # Still one at a time once it is live, and the slot frees when the page could not be opened.
-    assert (await daemon._start_handoff("two", daemon.SignInIn(url="https://other.example/login")))["ok"] is False
-    daemon.handoffs.pop("one").cancel()
+    assert (await daemon.sessions._start_handoff("two", daemon.sessions.SignInIn(url="https://other.example/login")))["ok"] is False
+    daemon.sessions.handoffs.pop("one").cancel()
 
     class Broken:
         async def goto(self, *a, **kw):
@@ -365,9 +365,9 @@ async def test_a_second_hand_off_cannot_start_while_the_first_is_still_opening_i
     async def broken_ctx(name, *, headless):
         return SimpleNamespace(pages=[Broken()])
 
-    monkeypatch.setattr(daemon, "_ctx_for", broken_ctx)
-    assert (await daemon._start_handoff("three", daemon.SignInIn(url="https://nowhere.example/")))["ok"] is False
-    assert not daemon._handoff_starting
+    monkeypatch.setattr(daemon.browsing, "_ctx_for", broken_ctx)
+    assert (await daemon.sessions._start_handoff("three", daemon.sessions.SignInIn(url="https://nowhere.example/")))["ok"] is False
+    assert not daemon.sessions._handoff_starting
 
 
 @pytest.mark.parametrize("outcome, wait", [("timeout", 30), ("denied", 600), ("rejected", 600)])
@@ -385,12 +385,12 @@ async def test_how_long_a_site_waits_after_a_hand_off(devices, audit, monkeypatc
     broker = SimpleNamespace(
         broker_id="brk_test", key=BROKER_KEY, devices=devices, policy=PolicyEngine(), audit=audit, budget=budget
     )
-    monkeypatch.setattr(daemon, "_broker", lambda: broker)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: broker)
     monkeypatch.setattr(handoff, "run", run)
-    monkeypatch.setattr(daemon, "handoffs", {})
-    monkeypatch.setattr(daemon, "_handoff_quiet", {})
-    body = daemon.SignInIn(url="https://example.com/login")
-    assert daemon._run_handoff("one", body, "https://example.com", None, object())["ok"]
-    await daemon.handoffs["one"]
-    waits = {**budget._read()[1], **daemon._handoff_quiet}
+    monkeypatch.setattr(daemon.sessions, "handoffs", {})
+    monkeypatch.setattr(daemon.sessions, "_handoff_quiet", {})
+    body = daemon.sessions.SignInIn(url="https://example.com/login")
+    assert daemon.sessions._run_handoff("one", body, "https://example.com", None, object())["ok"]
+    await daemon.sessions.handoffs["one"]
+    waits = {**budget._read()[1], **daemon.sessions._handoff_quiet}
     assert waits["https://example.com"] - time.time() == pytest.approx(wait, abs=2)

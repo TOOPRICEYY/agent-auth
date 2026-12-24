@@ -66,7 +66,7 @@ edits policy. Those are CLI commands a person runs.
 It is written on `client.py`, which any other Python program on this computer can
 use the same way ([CLIENT.md](CLIENT.md)).
 
-**Broker daemon** (`daemon.py` and the packages beside it). The trusted core.
+**Broker daemon** (`daemon/`, whose `__init__.py` lists what each file is for, and the packages beside it). The trusted core.
 Owns the browser, the vault file, policy, the approval state machine and the
 audit log. Local only: bound to `127.0.0.1`, every call needs a bearer token
 from a file only you can read (`~/.agent-auth/daemon.token`; a device-signed control

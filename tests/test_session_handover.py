@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 import agent_auth
 from agent_auth import PORT, sealed
@@ -172,7 +173,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
 
     r.load = load
     load()
-    monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: r.broker)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=daemon.app), base_url=f"http://127.0.0.1:{PORT}",
                                  auth=both_roles()) as client:
         r.http = client
@@ -221,18 +222,18 @@ async def test_the_page_is_looked_at_before_the_phone_rings_unless_the_browser_i
     rig.channel.release.clear()
 
     async def ctx_for(name, *, headless):
-        daemon._profile(name).mkdir(parents=True)
+        daemon.browsing._profile(name).mkdir(parents=True)
         if slow:
             await started.wait()
         return SimpleNamespace(pages=["page"])
 
     async def goto(page, url):
-        raise daemon.HTTPException(502, "far enough")
+        raise HTTPException(502, "far enough")
 
-    monkeypatch.setattr(daemon, "LOOK_FIRST_S", 0.2)
-    monkeypatch.setattr(daemon, "_ctx_for", ctx_for)
-    monkeypatch.setattr(daemon, "_goto", goto)
-    monkeypatch.setattr(daemon, "ensure_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(daemon.handing_over, "LOOK_FIRST_S", 0.2)
+    monkeypatch.setattr(daemon.browsing, "_ctx_for", ctx_for)
+    monkeypatch.setattr(daemon.browsing, "_goto", goto)
+    monkeypatch.setattr(daemon.browsing, "ensure_home", lambda: tmp_path / "home")
     asking = asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", "reason": "R"}))
     wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
     body = {"url": f"{ORIGIN}/account", "browser": extension.ask().model_dump(), "agent_request": wish["id"]}
@@ -251,7 +252,7 @@ async def test_the_page_is_looked_at_before_the_phone_rings_unless_the_browser_i
         assert said["status"] == "failed" and "far enough" in said["detail"] and "phone was not asked" in said["detail"]
         assert rig.channel.delivered == []
     await asking
-    await asyncio.gather(*daemon._tidying)
+    await asyncio.gather(*daemon.handing_over._tidying)
     assert list((tmp_path / "home" / "profiles").iterdir()) == []  # thrown away either way
 
 
@@ -298,7 +299,7 @@ async def test_a_site_known_not_to_take_it_goes_on_at_once_without_the_phone(rig
         tried.append(name)
         raise RuntimeError("no browser here")
 
-    monkeypatch.setattr(daemon, "_ctx_for", no_browser)
+    monkeypatch.setattr(daemon.browsing, "_ctx_for", no_browser)
     rig.broker.turned_away.note(ORIGIN, sure=True)
     asking, wish, said = await once(rig, extension, **WINDOW)
     assert said["status"] == "turned_away" and "Lately" in said["detail"]
@@ -329,8 +330,8 @@ async def test_a_refusal_is_noted_only_when_the_window_goes_on_with_the_same_pag
     async def look(*a, **k):
         return SimpleNamespace(trouble="It would not have it.", status=http)
 
-    monkeypatch.setattr(daemon, "_look_at_sign_in", look)
-    monkeypatch.setattr(daemon, "_ctx_for", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(daemon.handing_over, "_look_at_sign_in", look)
+    monkeypatch.setattr(daemon.browsing, "_ctx_for", lambda *a, **k: asyncio.sleep(0))
     asking, wish, said = await once(rig, extension, private_window=True, window_open=window_allowed)
     assert said["status"] == "turned_away"
     r = (await rig.http.post("/browser/agent-fill/window", json={"id": wish["id"], "url": f"{ORIGIN}{path}", "allowed": window_allowed})).json()

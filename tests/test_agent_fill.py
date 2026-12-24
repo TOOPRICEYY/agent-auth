@@ -178,7 +178,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
 
     r.load = load
     load()
-    monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: r.broker)
     transport = httpx.ASGITransport(app=daemon.app)
     async with httpx.AsyncClient(
         transport=transport, base_url=f"http://127.0.0.1:{PORT}", auth=both_roles()
@@ -329,7 +329,7 @@ async def test_no_hand_over_with_a_login_whose_own_address_is_closed_to_them(mov
     moved.broker.defaults = None
     from agent_auth import daemon
 
-    assert daemon._page_ways(NEAR) == []
+    assert daemon.asks._page_ways(NEAR) == []
 
 
 async def test_a_no_after_the_move_is_for_both_addresses(moved):

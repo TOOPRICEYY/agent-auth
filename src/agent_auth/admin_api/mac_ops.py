@@ -146,14 +146,14 @@ def status_health(broker, args: dict, ctx: Ctx) -> dict:
     except (ImportError, SystemExit, Exception):  # noqa: B014 - a check that fails is reported, not raised
         pass
 
-    daemon = sys.modules.get("agent_auth.daemon")
+    browsing = sys.modules.get("agent_auth.daemon.browsing")
     return {
         "relay": relay,
         "tailscale": tailscale,
         "daemon": {
             "pid": os.getpid(),
-            "browser": getattr(daemon, "active_channel", None),
-            "open_sessions": len(getattr(daemon, "live", {}) or {}),
+            "browser": getattr(browsing, "active_channel", None),
+            "open_sessions": len(getattr(browsing, "live", {}) or {}),
         },
         "waiting_approvals": len(broker.approvals.waiting()),
     }
@@ -161,8 +161,8 @@ def status_health(broker, args: dict, ctx: Ctx) -> dict:
 
 @op("requests.pending", Scope.READ, summary="Approval requests and hand-offs waiting on a person now")
 def requests_pending(broker, args: dict, ctx: Ctx) -> dict:
-    daemon = sys.modules.get("agent_auth.daemon")
-    handoffs = [n for n, t in (getattr(daemon, "handoffs", {}) or {}).items() if not t.done()]
+    sessions = sys.modules.get("agent_auth.daemon.sessions")
+    handoffs = [n for n, t in (getattr(sessions, "handoffs", {}) or {}).items() if not t.done()]
     return {"approvals": broker.approvals.waiting(), "handoffs": handoffs}
 
 

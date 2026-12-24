@@ -158,7 +158,7 @@ def switch(broker, request_id: str, label: str) -> bool:
     _, desk = _waiting(broker, request_id)
     budgets = [broker.budget]
     if _through_chrome(broker, request, desk):
-        # A neighbour's login is named with its address, as _login_for in daemon.py lists it.
+        # A neighbour's login is named with its address, as _login_for in daemon/logins.py lists it.
         name = label if account.origin == request.origin else f"{label} ({account.origin})"
         if broker.agent_fills.under_way().asked_on:
             budgets.append(broker.page_budget)  # agent-auth's own page has a limit of its own, spent along with the shared one

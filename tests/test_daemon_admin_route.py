@@ -18,10 +18,11 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_auth, "HOME", home)
     from agent_auth import daemon, state
 
-    monkeypatch.setattr(daemon, "HOME", home)
+    for part in (daemon.core, daemon.browsing, daemon.lifecycle, daemon.logins, daemon.sessions):
+        monkeypatch.setattr(part, "HOME", home)
     agent_auth.ensure_home()
     broker = state.load_broker(home)
-    monkeypatch.setattr(daemon, "_broker_state", broker)
+    monkeypatch.setattr(daemon.core, "_broker_state", broker)
     mac = Phone("dev_mac", "Mac mini")
     broker.devices.add(mac.device_id, mac.name, mac.public_key, mac.enc_public_key, "mac")
     client = TestClient(daemon.app, base_url=f"http://127.0.0.1:{PORT}")
@@ -90,10 +91,11 @@ async def test_the_admin_channel_follows_pairing_without_a_restart(tmp_path, mon
 
     home = tmp_path / "home"
     monkeypatch.setattr(agent_auth, "HOME", home)
-    monkeypatch.setattr(daemon, "HOME", home)
+    for part in (daemon.core, daemon.browsing, daemon.lifecycle, daemon.logins, daemon.sessions):
+        monkeypatch.setattr(part, "HOME", home)
     agent_auth.ensure_home()
-    monkeypatch.setattr(daemon, "_broker_state", state.load_broker(home))
-    monkeypatch.setattr(daemon, "ADMIN_RELAY_CHECK_S", 0.01)
+    monkeypatch.setattr(daemon.core, "_broker_state", state.load_broker(home))
+    monkeypatch.setattr(daemon.lifecycle, "ADMIN_RELAY_CHECK_S", 0.01)
     serving, stopped = [], []
 
     async def serve(api, base_url, mailbox_id, token):
@@ -105,7 +107,7 @@ async def test_the_admin_channel_follows_pairing_without_a_restart(tmp_path, mon
             raise
 
     monkeypatch.setattr(relay_transport, "serve", serve)
-    follow = asyncio.create_task(daemon._follow_admin_relay())
+    follow = asyncio.create_task(daemon.lifecycle._follow_admin_relay())
     try:
         await asyncio.sleep(0.05)
         assert serving == []  # nothing paired yet
@@ -122,3 +124,19 @@ async def test_the_admin_channel_follows_pairing_without_a_restart(tmp_path, mon
         await asyncio.gather(follow, return_exceptions=True)
         await asyncio.sleep(0.01)  # let the last consumer see its cancellation
     assert stopped == ["mb_1", "mb_2"]
+
+
+def test_the_control_centre_sees_what_this_process_has_open(rig, monkeypatch):
+    """admin_api looks these up by name in the daemon's modules; under a wrong name it would quietly say "nothing"."""
+    from types import SimpleNamespace
+
+    from agent_auth import daemon
+    from agent_auth.admin_api import mac_ops
+
+    _, broker, _ = rig
+    monkeypatch.setitem(daemon.browsing.live, "demo", object())
+    monkeypatch.setattr(daemon.browsing, "active_channel", "chromium")
+    monkeypatch.setitem(daemon.sessions.handoffs, "demo", SimpleNamespace(done=lambda: False))
+    assert mac_ops.requests_pending(broker, {}, None)["handoffs"] == ["demo"]
+    seen = mac_ops.status_health(broker, {}, None)["daemon"]
+    assert (seen["browser"], seen["open_sessions"]) == ("chromium", 1)

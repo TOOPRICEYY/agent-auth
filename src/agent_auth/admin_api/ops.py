@@ -2,7 +2,7 @@
 
 Results are labels and metadata only: never a secret, a key, a cookie or an
 OTP. Ops that need the daemon's in-process state (agent browser sessions) are
-registered by daemon.py; the rest are here.
+registered by daemon/admin_calls.py; the rest are here.
 
 Owners: the phone thread wrote session.*, status.get, devices.list/rename/unpair,
 grants.list/revoke_all, audit.*, security.*. The Mac thread adds vault.*, policy

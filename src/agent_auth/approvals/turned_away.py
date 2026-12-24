@@ -4,7 +4,7 @@ Some sites answer that browser with an error, and some take the login there and
 then refuse the session in the owner's Chrome. The way that does work asks the
 phone anew, so finding out again each time costs the owner an approval that
 leads nowhere, or everyone a wait. So it is noted, and for a while the
-sign-in goes straight on to what comes after (daemon.py, _browser_session).
+sign-in goes straight on to what comes after (daemon/handing_over.py, _browser_session).
 
 Nothing is decided by it but the order: what comes after has its own rules and
 its own approval. It is forgotten when the site does take a session, and after
