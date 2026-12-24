@@ -112,7 +112,7 @@ chown -R "$AGENT" "$SRC" "$OWNED"
 rm -f /tmp/aa-writable
 sudo -u agentauth sh -c 'cd /; while :; do find /tmp/agent-auth-build.* /opt/agent-auth /opt/agent-auth.previous ! -type l -writable -print 2>/dev/null >> /tmp/aa-writable; sleep 0.2; done' &
 sleep 1; [ -e /tmp/aa-writable ] || fail "the program in the broker's account did not start, so this check proves nothing"
-PATH="$OWNED/bin:$PATH" "$SRC/scripts/install-separate-user.sh" --user "$AGENT" --no-relay >/tmp/aa-install.log 2>&1 \
+(umask 0; PATH="$OWNED/bin:$PATH" "$SRC/scripts/install-separate-user.sh" --user "$AGENT" --no-relay) >/tmp/aa-install.log 2>&1 \
   || fail "install from an agent-owned source tree failed: $(tail -3 /tmp/aa-install.log)"
 pkill -U agentauth -f aa-writable || fail "the program in the broker's account did not last"
 [ ! -s /tmp/aa-writable ] || fail "the broker's account could change what the installer builds or runs: $(sort -u /tmp/aa-writable | head -3)"

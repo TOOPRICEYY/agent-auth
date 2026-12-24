@@ -309,6 +309,11 @@ ReadWritePaths={state_dir}
 # --- Ordinary (same-user) install ---------------------------------------------
 
 
+# The separate-user relay's log on macOS. The installer makes it, in a folder of
+# root's, so that the relay's account cannot put a link in its place.
+SYSTEM_LOG = Path("/var/log/agent-auth-relay.log")
+
+
 def tls_context():
     """Certificates to trust: the system's, plus certifi's.
 
@@ -316,7 +321,7 @@ def tls_context():
     until someone runs "Install Certificates.command", so an HTTPS check would
     fail with CERTIFICATE_VERIFY_FAILED against a perfectly good certificate.
     certifi comes with httpx, which agent-auth already depends on. The installer
-    runs this file as root without either, so there it is the system's list.
+    runs this file without it; then it is the system's list.
     """
     import ssl
 
@@ -638,7 +643,7 @@ def _main(argv: list[str]) -> int:
         env = relay_env(port=args.port, state=home / "mailboxes.json", token_file=home / "admin.token", push=args.push,
                         apns=apns)
         if args.kind == "launchd":
-            print(launchd_plist([args.program], env, log=home / "relay.log", user=args.user), end="")
+            print(launchd_plist([args.program], env, log=SYSTEM_LOG, user=args.user), end="")
         else:
             print(systemd_unit([args.program], env, state_dir=home, user=args.user), end="")
         return 0

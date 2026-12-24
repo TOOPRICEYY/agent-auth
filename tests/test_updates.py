@@ -504,6 +504,10 @@ def test_the_extension_folder_stays_and_says_its_version(tmp_path):
     place = tmp_path / "chrome-extension"
     assert updates.extension_version(place) == "0.1.0 (v2)" and not (place / "gone.js").exists()
     assert "version_name" not in json.loads((ext / "manifest.json").read_text())
+    (ext / "again").symlink_to(ext)
+    with pytest.raises(updater.Refused, match="links"):
+        updater.place_extension(venv, tmp_path, "v3")
+    assert updates.extension_version(place) == "0.1.0 (v2)"
 
 
 # -- the broker's side

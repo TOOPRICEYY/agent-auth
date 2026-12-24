@@ -26,6 +26,8 @@
 #   6. macOS: runs the broker itself at boot too, so the phone can reach this computer
 #      before any agent has started it
 set -euo pipefail
+# The caller's could leave what is made below open to every account until its rights are set.
+umask 022
 
 # Under sudo, PATH can still be the caller's (macOS keeps it). Every bare
 # command below would then be looked up in directories the login user owns,
@@ -57,6 +59,7 @@ RELAY_APNS_TEAM=""
 RELAY_APNS_TOPIC=""
 RELAY_LABEL="com.agentauth.relay"
 RELAY_PLIST="/Library/LaunchDaemons/$RELAY_LABEL.plist"
+RELAY_LOG="/var/log/agent-auth-relay.log"
 RELAY_UNIT="/etc/systemd/system/agent-auth-relay.service"
 UPDATES_FROM=""
 UPDATES=1
@@ -169,7 +172,8 @@ if [ "$UNINSTALL" = "1" ]; then
   stop_broker
   rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
-  rm -rf "$PREFIX" "$PREFIX.previous"
+  rm -rf "$PREFIX" "$PREFIX.previous" "$PREFIX".broken.*
+  rm -f "$RELAY_LOG"
   echo "Removed the sudoers rule, the config and $PREFIX."
   echo "The vault and keys are still in $SERVICE_HOME, owned by $SERVICE_USER. Delete them yourself if you mean to."
   echo "The relay was stopped. Its mailboxes are still in $RELAY_HOME. If Tailscale was serving it:"
@@ -243,6 +247,19 @@ as_owner() {  # $1 = account; run the rest as that account, clean environment, i
   local who="$1"; shift
   (cd / && sudo -n -H -u "$who" /usr/bin/env -i PATH=/usr/bin:/bin "$@")
 }
+# For the new version's own Python: it may be a hostile build's. So it does not
+# get this terminal, where it could type commands for the shell this returns
+# to, and what it says there is cleaned first. Needs $PYTHON, so step 2 or later.
+APART='import subprocess, sys
+r = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, capture_output=True, start_new_session=True)
+sys.stdout.buffer.write(r.stdout)
+for line in r.stderr.decode("utf-8", "replace").splitlines()[-20:]:
+    print("".join(c if c.isprintable() else "?" for c in line)[:500], file=sys.stderr)
+sys.exit(1 if r.returncode else 0)'
+as_owner_apart() {  # $1 = account; like as_owner, without the terminal or any input
+  local who="$1"; shift
+  (cd / && "$PYTHON" -I -c "$APART" sudo -n -H -u "$who" /usr/bin/env -i PATH=/usr/bin:/bin "$@")
+}
 own_dir() {  # $1 = account, $2 = its directory, whose parent only root can write
   [ -L "$2" ] && { echo "Refusing: $2 is a link." >&2; exit 1; }
   [ -d "$2" ] || mkdir "$2"
@@ -260,7 +277,7 @@ as_owner "$SERVICE_USER" /bin/sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$SERVI
 # Nothing of the build account runs, and nothing it left starts something later.
 stop_builder() {
   local n job uid
-  uid="$(id -u "$BUILD_USER")"
+  uid="$(id -u "$BUILD_USER" 2>/dev/null)" || return 0
   for n in $(seq 1 50); do
     pkill -KILL -U "$BUILD_USER" 2>/dev/null || true
     if ! pgrep -U "$BUILD_USER" >/dev/null 2>&1; then
@@ -302,9 +319,12 @@ tidy_up() {
   fi
   if [ "$NEW_CODE" = "0" ] && [ -d "$PREVIOUS" ]; then
     rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
-    mv "$PREVIOUS" "$PREFIX"
     echo "" >&2
-    echo "The new version was not installed. The one that was here before is back in place." >&2
+    if [ ! -e "$PREFIX" ] && mv "$PREVIOUS" "$PREFIX"; then
+      echo "The new version was not installed. The one that was here before is back in place." >&2
+    else
+      echo "The new version was not installed, and $PREFIX could not be cleared. The one that was here before is in $PREVIOUS." >&2
+    fi
   fi
   if [ "$result" != "0" ] && [ -n "$BOOT_BEFORE" ] && [ ! -f "$BROKER_PLIST" ] && [ -x "$BINARY" ]; then
     printf '%s\n' "$BOOT_BEFORE" > "$BROKER_PLIST"
@@ -683,7 +703,7 @@ if [ "$RELAY" = "1" ]; then
         | as_owner "$RELAY_USER" /bin/sh -c 'umask 077; rm -f "$1"; cat > "$1"; chmod 600 "$1"' sh "$APNS_DEST.new"
     fi
     APNS_CHECK="$APNS_DEST"; [ "$RELAY_APNS_KEY" = "$APNS_DEST" ] || APNS_CHECK="$APNS_DEST.new"
-    if ! as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
+    if ! as_owner_apart "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
         --key "$APNS_CHECK" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
       [ "$APNS_CHECK" = "$APNS_DEST" ] || as_owner "$RELAY_USER" /bin/rm -f "$APNS_CHECK"
       echo "That APNs key did not load; nothing was changed for push." >&2; exit 1
@@ -700,7 +720,7 @@ if [ "$RELAY" = "1" ]; then
     if [ -n "$RELAY_APNS_KEY_ID" ]; then
       # Loaded, not assumed: a relay whose key is missing or empty starts all
       # the same and rings no phone.
-      if as_owner "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
+      if as_owner_apart "$RELAY_USER" "$VENV_PYTHON" -I -m agent_auth.relay_service check-apns \
           --key "$RELAY_HOME/AuthKey_$RELAY_APNS_KEY_ID.p8" --team "$RELAY_APNS_TEAM" --key-id "$RELAY_APNS_KEY_ID" >/dev/null; then
         echo "    Push through Apple: settings kept (key $RELAY_APNS_KEY_ID, checked)."
       else
@@ -726,6 +746,10 @@ Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you d
   STARTED=1
   stop_relay
   if [ "$(uname -s)" = "Darwin" ]; then
+    # Its log is beside the system's, in a folder of root's: launchd may open it
+    # as root, and in the relay's own folder it could be a link to anything.
+    [ -e "$RELAY_LOG" ] || : > "$RELAY_LOG"
+    chown "$RELAY_USER" "$RELAY_LOG"; chmod 600 "$RELAY_LOG"
     relay_unit launchd > "$RELAY_PLIST"
     chown root:wheel "$RELAY_PLIST"; chmod 644 "$RELAY_PLIST"
     launchctl bootstrap system "$RELAY_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$RELAY_PLIST"; }
@@ -742,7 +766,7 @@ Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you d
     fi
   fi
   if [ "$STARTED" = "1" ] && ! relay_tool wait --port "$RELAY_PORT"; then
-    RELAY_NOTE="The relay was installed but does not answer on 127.0.0.1:$RELAY_PORT. Look in $RELAY_HOME/relay.log (macOS) or: journalctl -u agent-auth-relay"
+    RELAY_NOTE="The relay was installed but does not answer on 127.0.0.1:$RELAY_PORT. Look in $RELAY_LOG (macOS) or: journalctl -u agent-auth-relay"
   fi
   # HTTPS in front, inside the tailnet only. Tailscale's own program does
   # this. It is run as root only if the login user could not have replaced
@@ -882,7 +906,7 @@ elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
   chgrp "$SERVICE_GROUP" "$UPDATE_HOME/outbox"; chmod 750 "$UPDATE_HOME/outbox"
   chown -h "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_HOME/inbox"; chmod 700 "$UPDATE_HOME/inbox"
   RELAY_SET=""; [ "$RELAY" = "1" ] && RELAY_SET="$RELAY_USER"
-  if as_owner "$SERVICE_USER" "$PREFIX/venv/bin/python" -I -m agent_auth.updates \
+  if as_owner_apart "$SERVICE_USER" "$VENV_PYTHON" -I -m agent_auth.updates \
       | /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" enroll --code "$UPDATES_FROM" --commit "$VERSION_COMMIT" --parts "$PARTS" \
           --set "prefix=$PREFIX" --set "state=$UPDATE_HOME" --set "python=$PYTHON" --set "service_user=$SERVICE_USER" \
           --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT"; then

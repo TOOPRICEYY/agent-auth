@@ -310,8 +310,8 @@ def running() -> str:
 
 
 def install(gh: GitHub, *args, check=True):
-    # With a relay wherever something can run it. No phone comes through it here, so its address need not exist.
-    relay = ["--relay-url", "https://relay.invalid"] if SERVICES else ["--no-relay"]
+    # With a relay, also where nothing can run it. No phone comes through it here, so its address need not exist.
+    relay = ["--relay-url", "https://relay.invalid"]
     return sh(gh.src / "scripts/install-separate-user.sh", "--user", AGENT, *relay, *args, check=check, env={**os.environ})
 
 
@@ -583,7 +583,7 @@ def main() -> None:
     assert json.loads(CONFIG.read_text())["approvers"][0]["public_key"] == phone.public_key and open_to_others(PREFIX) == []
     # The installer builds the same way: a hostile build gets no further there either.
     assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid) and left_behind() == []
-    assert 0 not in who_ran(), who_ran()
+    assert list(PREFIX.glob("venv/lib/python3*/site-packages/aa-ran.pth")) and 0 not in who_ran(), who_ran()
     install(gh, "--no-updates")
     assert not CONFIG.exists() and not UNIT.exists() and not (SERVICES and watched())
     said("installing again keeps the setting; --no-updates removes it")
@@ -594,7 +594,7 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException:
-        for log in (Path("/var/log/agent-auth-updater.log"), HOME / "daemon.log", VAR / "agent-auth-relay/relay.log", STATE / "outbox/status.json"):
+        for log in (Path("/var/log/agent-auth-updater.log"), HOME / "daemon.log", Path("/var/log/agent-auth-relay.log"), STATE / "outbox/status.json"):
             if log.exists():
                 print(f"--- {log}\n{log.read_text()[-4000:]}", file=sys.stderr)
         raise

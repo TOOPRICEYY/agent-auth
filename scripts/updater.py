@@ -612,6 +612,8 @@ def place_extension(venv: Path, prefix: Path, name: str) -> None:
     found = sorted(venv.glob("lib/python3*/site-packages/agent_auth/chrome_extension"))
     if not found:
         raise Refused("the new version has no Chrome extension in it")
+    if any(p.is_symlink() for p in found[0].rglob("*")):  # one to its own folder would be copied without end
+        raise Refused("the new version's Chrome extension has links in it")
     place, new, old = prefix / "chrome-extension", prefix / ".chrome-extension-new", prefix / ".chrome-extension-old"
     shutil.rmtree(new, ignore_errors=True)
     shutil.copytree(found[0], new, ignore=shutil.ignore_patterns("__pycache__"))
