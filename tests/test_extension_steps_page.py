@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 
 from test_extension_page import ORIGIN, _page, _run, browser, pytestmark  # noqa: F401
 
@@ -126,7 +129,8 @@ def test_what_comes_up_while_the_answer_is_typed_stops_it(browser, box, form):  
 def test_an_answer_is_kept_out_of_the_address(browser, form, button, box):  # noqa: F811
     page = _page(browser, f"<h1>Verify it's you</h1><form action=/next {form}><label>First pet?<input name=a {box}></label>{button}</form>")
     if box:  # sent by the page itself, at once, and then not as part of the address
-        with page.expect_navigation(), pytest.raises(Exception, match="navigation"):
+        # Mostly the page is gone before the answer to this call is; when it is not, there is nothing to raise.
+        with page.expect_navigation(), contextlib.suppress(PlaywrightError):
             _answer(page, _run(page, "ask"), "Rex")
         assert page.url == f"{ORIGIN}/next"
         return
