@@ -81,7 +81,7 @@ the device's, both issued when the mailbox is created.
 | `POST /v1/mailboxes/{id}/pairing` | device | Send the device's two public keys (signing, encryption) and pairing proof. |
 | `GET /v1/mailboxes/{id}/pairing?wait=25` | broker | Long-poll for that message. At least once: kept for 2 minutes and offered again 5 s after each hand-out, so a poll left behind by a listener that has gone cannot swallow it. |
 | `POST /v1/mailboxes/{id}/requests` | broker | Queue a signed approval request and push. |
-| `GET /v1/mailboxes/{id}/requests` | device | Fetch pending requests. |
+| `GET /v1/mailboxes/{id}/requests?wait=25&seen=a,b` | device | Fetch pending requests. With `wait`, long-poll until their ids are others than those in `seen`: one came, or one was answered, withdrawn or ran out. Without it, at once. |
 | `POST /v1/mailboxes/{id}/requests/{rid}/decision` | device | Post the signed decision. Up to 8 are kept per request, in order. |
 | `GET /v1/mailboxes/{id}/requests/{rid}/decision?after=n&wait=25` | broker | Long-poll for decision number `n` (default 0), returned as `{envelope, index}`. 204 if none yet. Asking `after=n` says the first `n` were passed over (signed by a device that does not count, or not a decision), and the request is listed for the apps again. |
 | `DELETE /v1/mailboxes/{id}/requests/{rid}` | broker | Withdraw a request. |
