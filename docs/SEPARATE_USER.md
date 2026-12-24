@@ -87,7 +87,8 @@ The version that was there is set aside until the new one's relay answers, and
 on a Mac its broker (on Linux an agent starts that later). If they do not, and
 the old ones did, the installer puts the old version back with its service
 definitions, starts it, and says so. It does the same when it is interrupted,
-and after a power cut when it is run again. The vault,
+and after a power cut when it is run again. (Run it again soon after one: the
+next run goes back to the old version first, then installs the new one.) The vault,
 the paired phones and the relay's mailboxes stay where they are throughout.
 `tests/upgrade_e2e.py` does this with an install in use, on a Mac too.
 

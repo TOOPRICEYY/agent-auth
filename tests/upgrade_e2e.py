@@ -142,12 +142,25 @@ class Machine:
             p = subprocess.Popen(
                 [str(src / "scripts/install-separate-user.sh"), "--user", w.AGENT, "--relay-url", w.RELAY_URL],
                 stdout=out, stderr=out, start_new_session=True, cwd="/")
-            w.until(lambda: "==> 5/5" in log.read_text() or p.poll() is not None, 900, "the installer's last step", every=0.02)
+            step = "==> 5/5" if SERVICES else "==> 3/5"  # with nothing to start, the last step is over in no time
+            w.until(lambda: step in log.read_text() or p.poll() is not None, 900, "the installer's last steps", every=0.02)
             for s in signals:
                 assert p.poll() is None, log.read_text()[-2000:]
                 os.killpg(p.pid, s)
                 time.sleep(0.3)
             assert p.wait(120) in (130, -signal.SIGKILL), log.read_text()[-2000:]
+
+    def cut_off_early(self, src: Path) -> None:
+        """Ctrl-C while the installer is stopping the broker in use, before any file is changed (macOS: its boot service)."""
+        log = w.OUT / "cut-off-early.log"
+        with log.open("w") as out:
+            p = subprocess.Popen(
+                [str(src / "scripts/install-separate-user.sh"), "--user", w.AGENT, "--relay-url", w.RELAY_URL],
+                stdout=out, stderr=out, start_new_session=True, cwd="/")
+            w.until(lambda: not broker_answers() or p.poll() is not None, 120, "the broker being stopped", every=0.02)
+            os.killpg(p.pid, signal.SIGINT)
+            assert p.wait(120) == 130, log.read_text()[-2000:]
+        w.until(broker_answers, 60, "the broker, back after Ctrl-C")
 
     def after_install(self) -> None:
         w.trust_ca_in_certifi(self.ca)
@@ -163,6 +176,13 @@ class Machine:
             w.stop_daemon()
             w.as_agent(f"{w.VENV_PY} -I -c 'from agent_auth.ensure import ensure_daemon; ensure_daemon()'")
         w.until(lambda: httpx.get("http://127.0.0.1:8787/healthz", trust_env=False).json().get("broker", True), 60, "the broker at the relay")
+
+
+def broker_answers() -> bool:
+    try:
+        return httpx.get("http://127.0.0.1:19876/health", trust_env=False, timeout=3).status_code in (200, 401)
+    except httpx.HTTPError:
+        return False
 
 
 def forget_prompts() -> None:
@@ -286,6 +306,11 @@ def main() -> None:
     sign_ins(m, site, key_site, phone, "the old version")
     before = holds()
 
+    if w.MAC:
+        m.cut_off_early(new)
+        assert not left_beside()
+        same(before, holds(), "interrupted while the broker was being stopped")
+
     # Interrupted twice while it puts the new version into service, as an impatient person does.
     m.cut_off(new, signal.SIGINT, signal.SIGINT)
     assert not Path("/opt/agent-auth/versions").exists() and not left_beside()
@@ -294,12 +319,14 @@ def main() -> None:
 
     # A new version that does not work: the one in use has to be back by itself.
     if SERVICES:
-        broken = {"relay": "services/relay/src/agent_auth_relay/app.py", **({"broker": "src/agent_auth/cli.py"} if w.MAC else {})}
+        broken = {"relay": "services/relay/src/agent_auth_relay/app.py", **({"broker": "src/agent_auth/daemon.py"} if w.MAC else {})}
+        if w.MAC:  # as an agent could: files of its own that even root cannot write to
+            w.as_agent(f"/usr/bin/chflags uchg {CONFIG}/client.token {CONFIG}/browser.token")
         for what, file in broken.items():
             bad = tree(f"bad-{what}")
             text = (bad / file).read_text()
-            # Only when it is started: the build imports it, and would refuse it there.
-            (bad / file).write_text(re.sub(r"^(def (?:main|_serve)\(.*\n)", r"\1    raise SystemExit('broken on purpose')\n", text, count=1, flags=re.M))
+            # Only when it is started: the build imports it, and would refuse it there. The broker has opened its port by then.
+            (bad / file).write_text(re.sub(r"^((?:def main|async def _startup)\(.*\n)", r"\1    raise SystemExit('broken on purpose')\n", text, count=1, flags=re.M))
             assert (bad / file).read_text() != text
             out = m.install(bad, check=False)
             assert f"new version's {what} does not answer" in out and "back in place" in out, out[-2000:]

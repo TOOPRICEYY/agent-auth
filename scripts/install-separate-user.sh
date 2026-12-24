@@ -105,13 +105,23 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = "0" ] || { echo "Run this with sudo." >&2; exit 1; }
+while :; do case "$PREFIX" in ?*/) PREFIX="${PREFIX%/}" ;; *) break ;; esac; done  # what is kept goes beside it, not into it
 BINARY="$PREFIX/bin/agent-auth"
 
+start_job() {  # $1 = label, $2 = its definition (macOS); one that is still being stopped refuses, for up to launchd's 20 seconds
+  local n
+  for n in $(seq 1 14); do
+    launchctl bootstrap system "$2" 2>/dev/null && return 0
+    if [ "$n" -gt 2 ] && launchctl print "system/$1" >/dev/null 2>&1; then return 0; fi  # it is there already
+    sleep 2
+  done
+  launchctl bootstrap system "$2"
+}
 stop_relay() {  # stop the relay service and remove its definition, if there is one
   if [ "$(uname -s)" = "Darwin" ]; then
     launchctl bootout "system/$RELAY_LABEL" 2>/dev/null || true
     # bootout returns before the job is gone; a bootstrap in that window fails with EIO.
-    for _ in $(seq 1 40); do launchctl print "system/$RELAY_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+    for _ in $(seq 1 100); do launchctl print "system/$RELAY_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
     rm -f "$RELAY_PLIST"
   else
     if [ -d /run/systemd/system ] && [ -f "$RELAY_UNIT" ]; then
@@ -126,7 +136,7 @@ stop_broker() {  # stop the broker: its boot service (macOS) and any broker star
   id "$SERVICE_USER" >/dev/null 2>&1 || return 0
   if [ "$(uname -s)" = "Darwin" ]; then
     launchctl bootout "system/$BROKER_LABEL" 2>/dev/null || true
-    for _ in $(seq 1 40); do launchctl print "system/$BROKER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+    for _ in $(seq 1 100); do launchctl print "system/$BROKER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
     rm -f "$BROKER_PLIST"
   fi
   # One started through the sudoers rule (by an agent's tools or by hand) holds the port.
@@ -137,7 +147,7 @@ stop_broker() {  # stop the broker: its boot service (macOS) and any broker star
 stop_updater() {  # stop the updater's service; its definition stays, so that a failed install can start it again
   if [ "$(uname -s)" = "Darwin" ]; then
     launchctl bootout "system/$UPDATER_LABEL" 2>/dev/null || true
-    for _ in $(seq 1 40); do launchctl print "system/$UPDATER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+    for _ in $(seq 1 100); do launchctl print "system/$UPDATER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
   elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
     systemctl stop agent-auth-updater.path agent-auth-updater.service >/dev/null 2>&1 || true
   fi
@@ -146,7 +156,7 @@ stop_updater() {  # stop the updater's service; its definition stays, so that a 
 start_updater() {  # start the updater's service as it is defined, if it is
   if [ "$(uname -s)" = "Darwin" ]; then
     [ -f "$UPDATER_PLIST" ] || return 0
-    launchctl bootstrap system "$UPDATER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$UPDATER_PLIST"; }
+    start_job "$UPDATER_LABEL" "$UPDATER_PLIST"
   elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
     systemctl daemon-reload
     systemctl enable agent-auth-updater.service >/dev/null 2>&1
@@ -313,9 +323,17 @@ SETTLED=0
 KEPT="$PREFIX.kept"
 KEPT_FILES="$SUDOERS $BROKER_PLIST $RELAY_PLIST $RELAY_UNIT $CONFIG_DIR/client.json $CONFIG_DIR/client.token \
   $CONFIG_DIR/browser.token $CONFIG_DIR/relay.json $CONFIG_DIR/relay-apns"
+PUT_BACK=1  # 0: something of the old version could not be put back, so the copies stay
+unlock_tokens() {  # the two files here that are the login user's, who on a Mac can mark them "cannot be changed", for root too
+  local f
+  [ "$(uname -s)" = "Darwin" ] || return 0
+  for f in "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token"; do
+    if [ -f "$f" ] && [ ! -L "$f" ]; then /usr/bin/chflags 0 "$f"; fi
+  done
+}
 answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 go_back() {  # the new version is in place but does not work: the one before, as it was
-  local f
+  rm -f "$SUDOERS" || true  # or an agent could start the new one again meanwhile
   stop_relay || true
   stop_broker || true
   rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
@@ -328,25 +346,30 @@ go_back() {  # the new version is in place but does not work: the one before, as
 }
 put_back_files() {  # what belongs to the old version outside $PREFIX, and its services
   local f
+  PUT_BACK=1
+  unlock_tokens || true
   for f in $KEPT_FILES; do
     if [ -f "$KEPT$f" ]; then
-      cp -p "$KEPT$f" "$f" || { echo "$f could not be put back; the copy is in $KEPT." >&2 || true; return 1; }
-    else
+      # One that fails must not keep the others, and the services, from coming back.
+      cp -p "$KEPT$f" "$f" || { PUT_BACK=0; echo "$f could not be put back; the copy is in $KEPT." >&2 || true; }
+    elif [ ! -L "$f" ]; then
       rm -f "$f" || true
     fi
   done
   if [ "$(uname -s)" = "Darwin" ]; then
-    for f in "$RELAY_PLIST" "$BROKER_PLIST"; do
-      [ ! -f "$f" ] || launchctl bootstrap system "$f" 2>/dev/null || { sleep 2; launchctl bootstrap system "$f"; } || true
-    done
+    [ ! -f "$RELAY_PLIST" ] || start_job "$RELAY_LABEL" "$RELAY_PLIST" || { PUT_BACK=0; echo "The relay could not be started." >&2 || true; }
+    [ ! -f "$BROKER_PLIST" ] || start_job "$BROKER_LABEL" "$BROKER_PLIST" || { PUT_BACK=0; echo "The broker could not be started." >&2 || true; }
   elif [ -d /run/systemd/system ] && [ -f "$RELAY_UNIT" ]; then
     systemctl daemon-reload || true
     systemctl enable agent-auth-relay.service >/dev/null 2>&1 || true
-    systemctl restart agent-auth-relay.service || true
+    systemctl restart agent-auth-relay.service || { PUT_BACK=0; echo "The relay could not be started." >&2 || true; }
   fi
+  BOOT_BEFORE=""  # done here
+  [ "$PUT_BACK" = "1" ]
 }
 all_back() {
   local f
+  [ "$PUT_BACK" = "1" ] || return 1
   for f in $KEPT_FILES; do [ ! -f "$KEPT$f" ] || cmp -s "$KEPT$f" "$f" || return 1; done
 }
 let_go() {  # nothing has to come back any more; in one step, so that half a folder is never taken for a whole one
@@ -379,6 +402,7 @@ if ! (set -C; echo $$ > "$LOCK") 2>/dev/null; then
 fi
 rm -rf "$KEPT.new" "$KEPT.gone"
 if [ -d "$KEPT" ]; then
+  trap '' INT TERM HUP  # it takes a moment, and stopped half way it leaves the services off
   echo "    The last install was cut off before its new version was known to work."
   stop_updater
   if [ -d "$PREVIOUS" ]; then go_back; else put_back_files; fi || { start_updater || true; exit 1; }
@@ -417,10 +441,11 @@ tidy_up() {
       echo "The new version was not installed, and $PREFIX could not be cleared. The one that was here before is in $PREVIOUS." >&2 || true
     fi
   fi
-  if [ "$result" != "0" ] && [ -n "$BOOT_BEFORE" ] && [ ! -f "$BROKER_PLIST" ] && [ -x "$BINARY" ]; then
+  if [ "$result" != "0" ] && [ -n "$BOOT_BEFORE" ] && [ -x "$BINARY" ]; then
+    stop_broker || true  # all the way: this may have been cut off in the middle of it
     printf '%s\n' "$BOOT_BEFORE" > "$BROKER_PLIST"
     chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
-    launchctl bootstrap system "$BROKER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$BROKER_PLIST"; } || true
+    start_job "$BROKER_LABEL" "$BROKER_PLIST" || true
   fi
   # Without it no update could be approved from the phone, only made here.
   [ "$result" = "0" ] || start_updater || true
@@ -433,6 +458,7 @@ trap tidy_up EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+unlock_tokens
 mkdir -m 700 "$KEPT.new"
 [ "$(uname -s)" != "Darwin" ] || /bin/chmod -N "$KEPT.new"  # a list inherited from above would count beside the 700
 for f in $KEPT_FILES; do
@@ -467,7 +493,7 @@ echo "==> 2/5 code in $PREFIX (owned by root)"
 # replaced it.
 cd /  # python puts the current directory on its import path; never the caller's
 writable_by_login() {  # prints the first path under "$@" that $LOGIN_USER could change
-  sudo -n -u "$LOGIN_USER" /usr/bin/env -i "$CHECK_PYTHON" - "$@" <<'PY'
+  sudo -n -u "$LOGIN_USER" /usr/bin/env -i "$CHECK_PYTHON" -I - "$@" <<'PY'
 import os, sys
 for root in sys.argv[1:]:
     root = os.path.realpath(root)
@@ -745,6 +771,7 @@ new_token "$SERVICE_USER" "$TOKEN_FILE"
 # second token that stays in the service account's directory.
 # Read as the service account, not as root: were the token a link to some
 # other file, root would copy that file to where the login user can read it.
+unlock_tokens
 as_owner "$SERVICE_USER" /usr/bin/head -c 256 "$TOKEN_FILE" > "$CONFIG_DIR/client.token"
 [ -s "$CONFIG_DIR/client.token" ] || { echo "Could not read the daemon token." >&2; exit 1; }
 chown "$LOGIN_USER:$LOGIN_GROUP" "$CONFIG_DIR/client.token"; chmod 600 "$CONFIG_DIR/client.token"
@@ -880,7 +907,7 @@ Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you d
     chown "$RELAY_USER" "$RELAY_LOG"; chmod 600 "$RELAY_LOG"
     relay_unit launchd > "$RELAY_PLIST"
     chown root:wheel "$RELAY_PLIST"; chmod 644 "$RELAY_PLIST"
-    launchctl bootstrap system "$RELAY_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$RELAY_PLIST"; }
+    start_job "$RELAY_LABEL" "$RELAY_PLIST"
   else
     relay_unit systemd > "$RELAY_UNIT"
     chown root "$RELAY_UNIT"; chmod 644 "$RELAY_UNIT"
@@ -1010,13 +1037,28 @@ if [ "$(uname -s)" = "Darwin" ]; then
 PLIST
   chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
   plutil -lint "$BROKER_PLIST" >/dev/null || { rm -f "$BROKER_PLIST"; echo "The broker's launchd file did not validate." >&2; exit 1; }
-  launchctl bootstrap system "$BROKER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$BROKER_PLIST"; }
+  start_job "$BROKER_LABEL" "$BROKER_PLIST"
   # The first start can download a browser; give it a while before calling it stuck.
+  # An open port says little: it opens before the broker has started. It has to answer, and still answer six seconds later.
   UP=0
-  for _ in $(seq 1 120); do
-    if /usr/bin/env -i "$PYTHON" -I -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 1)" "$PORT" 2>/dev/null; then UP=1; break; fi
-    sleep 1
-  done
+  if /usr/bin/env -i "$PYTHON" -I -c '
+import sys, time, urllib.error, urllib.request
+ask = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+def well():
+    try:
+        with ask("http://127.0.0.1:" + sys.argv[1] + "/health", timeout=3) as r:
+            return r.status == 200
+    except urllib.error.HTTPError as e:
+        return e.code == 401
+    except Exception:
+        return False
+end, since = time.monotonic() + 150, None
+while time.monotonic() < end:
+    since = (since or time.monotonic()) if well() else None
+    if since and time.monotonic() - since >= 6:
+        sys.exit(0)
+    time.sleep(1)
+sys.exit(1)' "$PORT"; then UP=1; fi
   if [ "$UP" = "1" ]; then
     echo "    the broker is running on 127.0.0.1:$PORT and will start again at every boot"
   elif [ "$BROKER_ANSWERED" = "1" ] && [ -d "$PREVIOUS" ]; then
@@ -1031,6 +1073,7 @@ fi
 
 # From here on the new version stays.
 SETTLED=1
+BOOT_BEFORE=""
 let_go
 rm -rf "$PREVIOUS"
 
