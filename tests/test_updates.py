@@ -364,6 +364,21 @@ def test_a_full_disk_does_not_stop_the_broker_over_and_over(computer, monkeypatc
     assert v.m.did == []
 
 
+def test_a_write_that_fails_after_the_change_over_is_not_called_not_installed(computer, phone, monkeypatch):
+    u = computer()
+    u.handle({"kind": "check"})
+    write = updater.write_file
+    u.m.healthy = lambda reached=False: monkeypatch.setattr(updater, "write_file", lambda *a, **k: (_ for _ in ()).throw(OSError("full"))) or True
+    with pytest.raises(OSError):
+        u.handle(approve(u, phone))
+    monkeypatch.setattr(updater, "write_file", write)
+    v = computer()  # as the system starts it again
+    v.m.on = B[:12]
+    v.recover()
+    s = status(computer.state)
+    assert s["last"]["ok"] and s["installed"]["commit"] == B and s["phase"] == "idle"
+
+
 def test_a_clock_that_is_set_right_does_not_end_the_wait(monkeypatch, tmp_path):
     m = updater.Machine({"prefix": str(tmp_path), "state": str(tmp_path), "port": 1})
     monkeypatch.setattr(updater, "answer", lambda *a: {})

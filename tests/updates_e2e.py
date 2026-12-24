@@ -131,7 +131,7 @@ class GitHub:
 class Computer:
     def __init__(self, phone: Phone, broker_id: str, broker_pub: str):
         self.phone, self.broker_id, self.pub = phone, broker_id, broker_pub
-        self.app = App(phone, broker_id)
+        self.app, self.opened = App(phone, broker_id), 0.0
 
     def _send(self, call) -> dict:
         r = httpx.post(f"http://127.0.0.1:{PORT}/admin/call", json=call.model_dump(mode="json", exclude_none=True), trust_env=False, timeout=30)
@@ -139,10 +139,13 @@ class Computer:
         return self.app.read(r.json(), self.pub)
 
     def open(self) -> None:
+        self.opened = time.time()
         out = self._send(self.app.call("session.open", {"read_key": signing.public_key_b64u(self.app.read_key)}, clear=True))
         self.app.transport_key, self.app.session = out["data"]["transport_key"], out["data"]["session"]
 
     def ask(self, op: str, args=None, write=False) -> dict:
+        if time.time() - self.opened > 240:
+            self.open()  # a reading session ends after some minutes, and the app opens another
         return self._send(self.app.call(op, args or {}, session=not write))
 
     def status(self) -> dict:

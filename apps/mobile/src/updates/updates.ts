@@ -175,7 +175,7 @@ async function testsOf(url: string, get: Fetch): Promise<Offer["checks"]> {
 
 /** The phone's own answer where it has one, else the computer's. */
 export const testsSaid = (offer: Offer, checked: Checked | undefined): Offer["checks"] =>
-  checked?.state === "agrees" || checked?.state === "unlisted" ? checked.checks : offer.checks;
+  (checked?.state === "agrees" || checked?.state === "unlisted") && checked.checks !== "unknown" ? checked.checks : offer.checks;
 
 /**
  * Ask GitHub directly whether the offered version is on the branch, and what

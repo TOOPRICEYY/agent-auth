@@ -911,11 +911,14 @@ class Updater:
             if kind == "check":
                 self.check()
             elif kind == "apply":
+                self.save("installing")  # at once, or the phone takes the empty inbox for the end of it
                 self.m.stay_awake()
                 self.apply(request)
             else:
                 raise Refused("that is not something the updater does")
         except Exception as e:  # noqa: BLE001 - it must be there for the next request, whatever was in this one
+            if self.s["pending"] or self.s["finish"]:
+                raise  # in the middle of changing over: the system starts this again, and `recover` finds out how it stands
             error = str(e) if isinstance(e, Refused) else f"it could not be done ({type(e).__name__})"
             print(f"{kind}: {error}: {e!r}", file=sys.stderr, flush=True)
             if kind == "check":
