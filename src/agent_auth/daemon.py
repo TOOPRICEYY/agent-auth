@@ -2572,6 +2572,7 @@ async def browser_agent_fill_window(body: AgentFillWindow):
     if body.instead:
         if not wish.privately or wish.claimed or site.login_url:
             return {"status": "refused", "detail": "that page cannot be opened instead"}
+        wish.form_at = wish.form_at or wish.url
         wish.url = body.url[:2048]  # the phone names the page that was opened, and where that led
         return {"status": "ok"}
     account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
@@ -2638,7 +2639,8 @@ async def browser_agent_fill_done(body: AgentFillDone):
     if known and wish is not None:
         wish.gone.set()  # whatever is still being asked or signed in for it stops, and comes off the phone
     if known and wish is not None and (wish.kind == "session" or wish.privately) and body.status == "signed_in":
-        _page_worked("{0.scheme}://{0.netloc}".format(urlsplit(wish.url)), wish.url)
+        for page in filter(None, (wish.url, wish.form_at)):
+            _page_worked("{0.scheme}://{0.netloc}".format(urlsplit(page)), page)
     return {"status": "ok", "known": known}
 
 

@@ -1380,9 +1380,14 @@ const PRIVATE_ENDS = {
 const MOST_NOTICES = 3; // one after the other, before the form
 const NOTICE_CHOICES = 3; // "Accept", "Decline" and one more; a page with more to press is a page of its own
 
-/** A page that wants a yes before it shows its sign-in form, in its own words, as readAsk has them; else null. */
-async function noticeOn(tabId, origin, documents, known = false) {
-  if (!documents.length || documents.some((d) => d.signIn || d.code) || !(known || documents.some((d) => d.behind))) return null;
+/**
+ * A page that wants a yes before it shows its sign-in form, in its own words, as readAsk has them; else null.
+ * `sure`: a password box is there already, out of sight. Without one it is only a page with little to press on it.
+ */
+async function noticeOn(tabId, origin, documents, sure = true) {
+  if (!documents.length || documents.some((d) => d.signIn || d.code || d.broken) || (sure && !documents.some((d) => d.behind))) return null;
+  // Signed in already: what is out of sight there is the box for a new password.
+  if ((await standingOf(tabId, documents)).some((s) => s.signedIn || s.leaves)) return null;
   const found = await readAsk(tabId, origin);
   return found?.ask.kind === "ways" && !found.ask.inputs.length && found.ask.choices.length <= NOTICE_CHOICES ? found : null;
 }
@@ -1465,18 +1470,29 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
         pointedOut.delete(own.tabId);
       }
       // The tab got as far as a form from here, so a page with a yes or no on it stands before that form.
-      return watch(own.tabId, site.origin, DRAW_MS, async (documents) =>
-        documents.some((d) => (d.password ? d.canSend : d.name)) ? "form" : noticeOn(own.tabId, site.origin, documents, true));
+      // A form may still be on its way behind a page's first buttons, so without a sign of one that waits.
+      const since = Date.now();
+      return watch(own.tabId, site.origin, DRAW_MS, async (documents) => {
+        if (documents.some((d) => (d.password ? d.canSend : d.name))) return "form";
+        const found = await noticeOn(own.tabId, site.origin, documents, Date.now() - since < DRAW_MS * 0.7);
+        return found && { ...found, sure: documents.some((d) => d.behind) };
+      });
+    };
+    const openInstead = async (url) => {
+      const step = await callHost({ type: "agent_window", request: wish.id, url, instead: true }).catch(() => null);
+      if (step?.status !== "ok") return false;
+      await chrome.tabs.update(own.tabId, { url });
+      await pause(500); // until Chrome has begun with it
+      return true;
     };
     let shows = await showing();
-    if (!shows && !own.lost && begun.url === now.url) {
+    if (shows !== "form" && !shows?.sure && !own.lost && begun.url === now.url) {
       // A new visitor gets an error at that address: some sites set a cookie on the page before, and want to see it.
       const from = await cameFrom(tab.id, site.origin);
-      const step = from && (await callHost({ type: "agent_window", request: wish.id, url: from, instead: true }).catch(() => null));
-      if (step?.status === "ok") {
-        await chrome.tabs.update(own.tabId, { url: from });
-        await pause(500); // until Chrome has begun with it
-        shows = await showing();
+      if (from && from !== begun.url && (await openInstead(from))) {
+        const there = await showing();
+        // No better: back to what the first one asked.
+        shows = there || !shows || own.lost || !(await openInstead(begun.url)) ? there : await showing();
       }
     }
     let notices = 0;
@@ -1614,7 +1630,8 @@ async function agentSession(wish) {
         await done("unconfirmed", said);
         return;
       }
-      const formless = !(await look(tabId, site.origin)).some((d) => d.signIn);
+      const documents = await look(tabId, site.origin);
+      const formless = !documents.some((d) => d.signIn) && !(await noticeOn(tabId, site.origin, documents));
       const said = `${answer.detail}${formless ? NO_FORM_EITHER : ""}`;
       Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
       await done("failed", said);

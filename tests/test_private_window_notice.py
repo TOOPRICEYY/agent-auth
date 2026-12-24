@@ -6,11 +6,14 @@ with terms to accept, and shows a visitor who has not been on the page before no
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from agent_auth.approvals.models import SignedFillRequest, Verdict
 from failure_rig import titled
 from fakesite import PASSWORD
+from quick import s
 from test_extension_e2e import _SKIP
 from test_private_window import THEIRS, PrivateRig
 
@@ -128,6 +131,54 @@ def test_an_address_that_opens_only_from_the_page_before(rig):
     said = rig.told(page, 90)
     assert ": signed in." in said, said
     rig.nothing_left()
+
+
+def test_an_error_page_with_a_button_is_no_notice(rig):
+    """What it offers is not put to the owner; the page that led to the form is opened."""
+    first = loans(notice=False)
+
+    def hook(method, path, h):
+        if method == "GET" and path == "/login" and THEIRS in h.headers.get("User-Agent", "") and "been=here" not in (h.headers.get("Cookie") or ""):
+            h._send(titled("Loans", "<h1>Come back later</h1><p>This page cannot be shown now.</p><button>Return to home page</button>"))
+            return True
+        return first(method, path, h)
+
+    rig.site.hook = hook
+    rig.page.goto(f"{rig.site.origin}/start")
+    rig.page.wait_for_url("**/login")
+    page = rig.press()
+    asked = rig.in_the_window()
+    assert asked.request.ask is None and "page /start" in asked.request.reason
+    rig.fills(asked)
+    assert ": signed in." in rig.told(page, 90)
+    pages = json.loads((rig.home / "sign-in-pages.json").read_text())[rig.site.origin]
+    assert {"/start", "/login"} <= set(pages)  # both are known now: neither is called new next time
+
+
+def test_a_form_that_is_drawn_late_is_waited_for(rig):
+    """The one button that is there before it is not the owner's business."""
+    late = f"""<title>Log in</title><h1>Welcome</h1><button>Language</button><div id="app"></div>
+<script>setTimeout(() => {{ document.getElementById("app").innerHTML = '<form method="post" action="/login"><input name="username"><input name="password" type="password"><button>Log in</button></form>'; }}, {s(2000):.0f});</script>"""
+    before = loans(notice=False, first_page=False)
+    rig.site.hook = lambda method, path, h: before(method, path, h) or (method == "GET" and path == "/login" and (h._send(late), True)[1])
+    rig.page.goto(f"{rig.site.origin}/login")
+    rig.page.locator("[name=password]").wait_for()
+    page = rig.press()
+    asked = rig.in_the_window()
+    assert asked.request.ask is None and "password" in [m.value for m in asked.request.methods]
+    rig.fills(asked)
+    assert ": signed in." in rig.told(page, 90)
+
+
+def test_a_tab_that_is_signed_in_is_left_alone(rig):
+    """The hidden password box there is the one for a new password."""
+    inside = titled("Loans", "<h1>Your loans</h1><p>Balance and payments</p><button>Make a payment</button> <a href='/logout'>Log out</a>"
+                    "<div style='display:none'><form><input type='password' name='new'><button>Change password</button></form></div>")
+    before = loans()
+    rig.site.hook = lambda method, path, h: before(method, path, h) or (path == "/inside" and (h._send(inside), True)[1])
+    rig.page.goto(f"{rig.site.origin}/inside")
+    said = rig.told(rig.press())
+    assert ": signed in." not in said and rig.pending_ids() == [] and rig.private() == [], said
 
 
 def test_a_tab_without_a_form_is_said_to_be_the_reason(rig):
