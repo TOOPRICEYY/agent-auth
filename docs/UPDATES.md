@@ -119,7 +119,8 @@ ties the computer to that phone without having to believe anything else on
 the computer. The phone works it out from the key it holds, also when the
 computer runs a version from before this feature, and warns if the computer
 names a different one. Use a fresh clone: this one time, the script you run as root is
-the thing you trust.
+the thing you trust. The installer builds the way the updater does, so a
+broker's account that was taken over before cannot reach into it.
 
 The setting stays when the installer is run again. `--no-updates` turns it
 off. Another phone: run it again with that phone's code, which replaces the

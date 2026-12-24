@@ -573,3 +573,8 @@ def test_another_phone_of_yours_may_look_but_not_update(set_up, phone):
     assert ask(api, app, "updates.status")["data"]["you_may"] is False
     out = ask(api, app, "updates.approve", signed(second, broker_id=broker.broker_id), write=True)
     assert out["error"]["code"] == "not_allowed" and not list((state / "inbox").iterdir())
+
+
+def test_what_the_brokers_account_calls_a_phone_cannot_write_on_the_terminal():
+    assert updater.printable("Gabriel’s iPhone") == "Gabriel’s iPhone"
+    assert not {"\x1b", "\n", "\r", "\u202e"} & set(updater.printable("\x1b[2J\x1b]52;c;AAAA\x07ok\r\nrun this\u202e"))

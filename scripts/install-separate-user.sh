@@ -299,9 +299,8 @@ echo "==> 2/5 code in $PREFIX (owned by root)"
 #
 # Second, this script is root, and nothing it has not verified may run as
 # root. A candidate interpreter, uv, pip and the package's own build hooks are
-# all programs that came from somewhere. They run as the service account: the
-# most they would ever get anyway, since that is who the broker runs as. A
-# program is not run at all, by anyone, while the login user could have
+# all programs that came from somewhere. They run as the build account, which
+# owns nothing. A program is not run at all, by anyone, while the login user could have
 # replaced it.
 cd /  # python puts the current directory on its import path; never the caller's
 writable_by_login() {  # prints the first path under "$@" that $LOGIN_USER could change
@@ -330,20 +329,39 @@ CHECK_PYTHON="$(in_caller_path python3)"
 [ -n "$CHECK_PYTHON" ] || { echo "No python3 found to run the install checks." >&2; exit 1; }
 
 # Not mktemp's default: under sudo that is root's own TMPDIR (on macOS a
-# private per-user folder), which the service account cannot enter even to
+# private per-user folder), which the build account cannot enter even to
 # reach a directory it owns inside it.
 BUILD="$(mktemp -d "$( [ -d /private/tmp ] && echo /private/tmp || echo /tmp )/agent-auth-build.XXXXXX")"
-chown "$SERVICE_USER" "$BUILD"; chmod 700 "$BUILD"
+chmod 711 "$BUILD"
+# What came from somewhere runs as an account of its own, which owns nothing.
+# Not as the broker's: that one may have been taken over, and a program it left
+# running could then change what is being built, and what root runs after it.
+# What an earlier build may have left in this one is ended first.
+make_account "$BUILD_USER" /var/empty "agent-auth builds"
+stop_builder() {
+  local n
+  for n in $(seq 1 50); do
+    pkill -KILL -U "$BUILD_USER" 2>/dev/null || true
+    crontab -u "$BUILD_USER" -r 2>/dev/null || true
+    [ "$(uname -s)" != "Darwin" ] || launchctl bootout "user/$(id -u "$BUILD_USER")" 2>/dev/null || true
+    pgrep -U "$BUILD_USER" >/dev/null 2>&1 || return 0
+    sleep 0.1
+  done
+  echo "A program of $BUILD_USER would not stop." >&2; exit 1
+}
+stop_builder
+mkdir "$BUILD/home" "$BUILD/staged"
+chown "$BUILD_USER" "$BUILD/home"; chmod 700 "$BUILD/home" "$BUILD/staged"
 PASS=""  # how to reach the package index, and nothing else, from the caller's environment
 for var in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE PIP_CERT; do
   if [ -n "${!var:-}" ]; then
     case "${!var}" in *[[:space:]]*) ;; *) PASS="$PASS $var=${!var}" ;; esac
   fi
 done
-as_service() {  # run "$@" as the service account, with a clean environment, in an empty directory
+as_builder() {  # run "$@" as the build account, with a clean environment, in an empty directory
   # shellcheck disable=SC2086
-  (cd "$BUILD" && sudo -n -H -u "$SERVICE_USER" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-    HOME="$BUILD" TMPDIR="$BUILD" $PASS "$@")
+  (cd "$BUILD/home" && sudo -n -H -u "$BUILD_USER" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    HOME="$BUILD/home" TMPDIR="$BUILD/home" $PASS "$@")
 }
 resolve() { realpath "$1" 2>/dev/null || readlink -f "$1"; }  # follow links to the real file
 out_of_reach() {  # $1 = a program: the login user can change neither it nor any directory above it
@@ -370,7 +388,7 @@ shared = base in ("/usr", "/usr/local")
 paths = {sysconfig.get_path("stdlib"), sysconfig.get_path("platstdlib"), sysconfig.get_config_var("DESTSHARED")} if shared else {base}
 print("\n".join(sorted(p for p in paths if p)))'
 loaded_from() {  # $1 = real path of an interpreter; prints the directories to check, one per line
-  as_service "$1" -I -c "$PROBE"
+  as_builder "$1" -I -c "$PROBE"
   local prefix; prefix="$(dirname "$(dirname "$1")")"
   case "$prefix" in
     /usr|/usr/local) for d in "$prefix"/lib/python3.*; do [ -d "$d" ] && echo "$d"; done ;;
@@ -382,12 +400,12 @@ loaded_from() {  # $1 = real path of an interpreter; prints the directories to c
 WHY=""
 usable() {  # $1 = interpreter: out of the login user's reach, and new enough
   # Order matters: it is not run until its own file is known to be out of
-  # reach, and then only as the service account.
+  # reach, and then only as the build account.
   WHY="$LOGIN_USER can replace the program file or a directory above it"
   out_of_reach "$1" || return 1
   local real; real="$(resolve "$1")"
   WHY="older than 3.11, or it does not start"
-  as_service "$real" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null || return 1
+  as_builder "$real" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null || return 1
   local roots found
   roots="$(loaded_from "$real")" || return 1
   # shellcheck disable=SC2086
@@ -395,7 +413,7 @@ usable() {  # $1 = interpreter: out of the login user's reach, and new enough
   WHY="$LOGIN_USER can modify $found"
   [ -z "$found" ]
 }
-finish() {  # hand what the service account built to root, with nothing special left on it
+finish() {  # hand what the build account made to root, with nothing special left on it
   if [ "$(uname -s)" = "Darwin" ]; then
     # Marks such as "cannot be changed" (uchg), and access control lists: a
     # second set of permissions that chown and chmod 755 leave in place, so
@@ -456,10 +474,11 @@ UV="$(in_caller_path uv)"
 if [ -z "$PYTHON" ] && [ -n "$UV" ]; then
   if out_of_reach "$UV"; then
     # No suitable Python on the machine: fetch a standalone one into the
-    # prefix. uv runs as the service account, then root takes ownership.
+    # prefix. uv runs as the build account, then root takes ownership.
     echo "    no root-owned Python 3.11+ found; installing one into $PREFIX/python with uv"
-    mkdir "$PREFIX/python"; chown "$SERVICE_USER" "$PREFIX/python"
-    as_service "$(resolve "$UV")" python install 3.13 --install-dir "$PREFIX/python" --cache-dir "$BUILD/uv-cache" >/dev/null
+    mkdir "$PREFIX/python"; chown "$BUILD_USER" "$PREFIX/python"
+    as_builder "$(resolve "$UV")" python install 3.13 --install-dir "$PREFIX/python" --cache-dir "$BUILD/home/uv-cache" >/dev/null
+    stop_builder
     finish "$PREFIX/python"
     candidate="$(find "$PREFIX/python" -path '*/bin/python3.13' \( -type f -o -type l \) | head -1)"
     if [ -n "$candidate" ] && usable "$candidate"; then PYTHON="$(resolve "$candidate")"; fi
@@ -486,17 +505,10 @@ if [ -z "$PYTHON" ]; then
   exit 1
 fi
 echo "    using $PYTHON"
-# The source tree belongs to the login user. Building a package runs code
-# from it (setup hooks, the build backend), so the service account gets its
-# own copy and does the build. The owner reads; the service account writes.
-mkdir "$BUILD/src"; chown "$SERVICE_USER" "$BUILD/src"
 # Read as whoever owns the checkout (usually the login user, but an
 # administrator may install for someone else from their own copy).
 SOURCE_OWNER="$(ls -ld "$SOURCE" | awk '{print $3}')"
 id "$SOURCE_OWNER" >/dev/null 2>&1 || { echo "Cannot tell who owns $SOURCE." >&2; exit 1; }
-sudo -n -u "$SOURCE_OWNER" /usr/bin/env -i PATH=/usr/bin:/bin tar -C "$SOURCE" \
-    --exclude ./.git --exclude ./.venv --exclude ./apps --exclude node_modules -cf - . \
-  | as_service tar -C "$BUILD/src" -xf -
 # Which version this is, when that can be said: a checkout with nothing changed in it.
 VERSION_COMMIT=""
 if as_owner "$SOURCE_OWNER" /usr/bin/git -C "$SOURCE" rev-parse HEAD >/dev/null 2>&1 \
@@ -506,37 +518,23 @@ if as_owner "$SOURCE_OWNER" /usr/bin/git -C "$SOURCE" rev-parse HEAD >/dev/null 
 fi
 VERSION_NAME="${VERSION_COMMIT:0:12}"
 [ -n "$VERSION_NAME" ] || VERSION_NAME="local-$(date +%Y%m%d%H%M%S)"
-# Each version in a folder of its own, and $PREFIX/venv a link to the one that
-# runs. An update approved on the phone builds the next beside it and turns the
-# link (scripts/updater.py). The environment is made at its real address, since
-# the programs in it have that address written into them.
-VENV="$PREFIX/versions/$VERSION_NAME/venv"
-mkdir -p "$PREFIX/versions/$VERSION_NAME"
-mkdir "$VENV"; chown "$SERVICE_USER" "$VENV"
-ln -s "versions/$VERSION_NAME/venv" "$PREFIX/venv"
-# --copies: the environment's own python is a file here, not a link back out.
-as_service "$PYTHON" -I -m venv --copies "$VENV"
-# A copy, not an editable install: the running code must not live in a
-# directory the login user can write to.
-# The relay goes into the same environment: one root-owned copy of the code,
-# run by two different accounts. Sharing read-only code shares no privilege.
-# Dependencies first, from the lock file: exact versions, each file checked
-# against its recorded hash, so what goes into the root-owned environment is
-# what was reviewed and not whatever the package index serves today. Then our
-# own code, told to fetch nothing more.
-echo "    fetching the pinned dependencies (seconds to minutes, depending on the network)"
-as_service "$VENV/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --require-hashes \
-  -r "$BUILD/src/requirements.lock" -r "$BUILD/src/requirements-build.lock"
-as_service "$VENV/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps --no-build-isolation "$BUILD/src" "$BUILD/src/services/relay"
-# Compiled now, while the service account may still write here. Once root
-# owns it nothing can write __pycache__, and every start would compile
-# everything again in memory (a minute or more for the relay's first start).
-as_service "$VENV/bin/python" -I -m compileall -q "$VENV" >/dev/null || true
-finish "$VENV"
-# The updater, and what the phone is told has changed since. Read as the service account, like everything of the checkout.
+# The updater runs as root, now and later. Like this script it comes straight
+# from the checkout, and never through a folder of an account that is not to
+# be root.
 mkdir -p "$PREFIX/updater"
-as_service /bin/cat "$BUILD/src/scripts/updater.py" > "$PREFIX/updater/updater.py"
-PARTS="$(as_service "$PYTHON" -I "$PREFIX/updater/updater.py" parts "$BUILD/src")"
+as_owner "$SOURCE_OWNER" /bin/cat "$SOURCE/scripts/updater.py" > "$PREFIX/updater/updater.py"
+# Each version in a folder of its own, and $PREFIX/venv a link to the one that
+# runs. The updater builds this one exactly as it builds an update approved on
+# the phone: as the build account, dependencies first and from the lock file
+# with their hashes, a copy and not an editable install; root then writes the
+# finished files out anew. It prints what the phone is told about changes.
+mkdir -p "$PREFIX/versions"
+echo "    fetching the pinned dependencies and building (a minute or a few, depending on the network)"
+# shellcheck disable=SC2086
+PARTS="$(as_owner "$SOURCE_OWNER" tar -C "$SOURCE" \
+    --exclude ./.git --exclude ./.venv --exclude ./apps --exclude node_modules -czf - . \
+  | /usr/bin/env -i PATH="$PATH" $PASS "$PYTHON" -I "$PREFIX/updater/updater.py" build "$PREFIX" "$VERSION_NAME" "$PYTHON" "$BUILD_USER" "$BUILD")"
+ln -s "versions/$VERSION_NAME/venv" "$PREFIX/venv"
 # The Chrome extension's files, where Chrome can go on loading them from.
 /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" place-extension "$PREFIX" "$VERSION_NAME"
 mkdir -p "$PREFIX/bin"
@@ -839,17 +837,15 @@ if [ "$UPDATES" = "0" ]; then
   rm -f "$CONFIG_DIR/update.json"
 elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
   echo "==> updates approved on your phone (docs/UPDATES.md)"
-  # A fourth account, which owns nothing: it downloads and builds. The updater
-  # itself is root's, and does nothing without a phone's signature.
-  make_account "$BUILD_USER" /var/empty "agent-auth builds"
+  # The updater is root's, and does nothing without a phone's signature.
   [ -L "$UPDATE_HOME" ] && { echo "Refusing: $UPDATE_HOME is a link." >&2; exit 1; }
   mkdir -p "$UPDATE_HOME" "$UPDATE_HOME/staged" "$UPDATE_HOME/outbox" "$UPDATE_HOME/inbox"
   chown root "$UPDATE_HOME" "$UPDATE_HOME/staged" "$UPDATE_HOME/outbox"; chmod 755 "$UPDATE_HOME"; chmod 700 "$UPDATE_HOME/staged"
   chgrp "$SERVICE_GROUP" "$UPDATE_HOME/outbox"; chmod 750 "$UPDATE_HOME/outbox"
   chown -h "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_HOME/inbox"; chmod 700 "$UPDATE_HOME/inbox"
   RELAY_SET=""; [ "$RELAY" = "1" ] && RELAY_SET="$RELAY_USER"
-  if { printf '{"parts": %s, "broker": ' "$PARTS"; as_owner "$SERVICE_USER" "$PREFIX/venv/bin/python" -I -m agent_auth.updates; printf '}'; } \
-      | /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" enroll --code "$UPDATES_FROM" --commit "$VERSION_COMMIT" \
+  if as_owner "$SERVICE_USER" "$PREFIX/venv/bin/python" -I -m agent_auth.updates \
+      | /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" enroll --code "$UPDATES_FROM" --commit "$VERSION_COMMIT" --parts "$PARTS" \
           --set "prefix=$PREFIX" --set "state=$UPDATE_HOME" --set "python=$PYTHON" --set "service_user=$SERVICE_USER" \
           --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT"; then
     if [ "$(uname -s)" = "Darwin" ]; then

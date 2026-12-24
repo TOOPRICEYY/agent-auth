@@ -557,7 +557,7 @@ def main() -> None:
     said("the phone can go back to the version before")
 
     # Installing by hand again keeps the phone, and knows its version.
-    Path("/tmp/aa-updates-uid").unlink()  # the build account's; the installer builds as the broker's
+    Path("/tmp/aa-updates-uid").unlink()
     lock = gh.src / "requirements.lock"
     good = lock.read_text()
     lock.write_text("no-such-package-agent-auth==1.0 --hash=sha256:" + "0" * 64 + "\n")
@@ -567,6 +567,8 @@ def main() -> None:
     said("an install by hand that fails leaves updates from the phone switched on")
     install(gh)
     assert json.loads(CONFIG.read_text())["approvers"][0]["public_key"] == phone.public_key and open_to_others(PREFIX) == []
+    # The installer builds the same way: a hostile build gets no further there either.
+    assert Path("/tmp/aa-updates-uid").read_text() == str(pwd.getpwnam(BUILDER).pw_uid) and left_behind() == []
     install(gh, "--no-updates")
     assert not CONFIG.exists() and not UNIT.exists() and not (SERVICES and watched())
     said("installing again keeps the setting; --no-updates removes it")

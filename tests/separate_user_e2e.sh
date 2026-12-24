@@ -107,12 +107,20 @@ open("/tmp/aa-build-uid", "w").write(str(os.getuid()))
 setuptools.setup()
 PY
 chown -R "$AGENT" "$SRC" "$OWNED"
+# Meanwhile a program is left in the broker's account, as if that had been taken
+# over. It looks for anything of the install it could change: root runs it next.
+rm -f /tmp/aa-writable
+sudo -u agentauth sh -c 'cd /; while :; do find /tmp/agent-auth-build.* /opt/agent-auth /opt/agent-auth.previous ! -type l -writable -print 2>/dev/null >> /tmp/aa-writable; sleep 0.2; done' &
+sleep 1; [ -e /tmp/aa-writable ] || fail "the program in the broker's account did not start, so this check proves nothing"
 PATH="$OWNED/bin:$PATH" "$SRC/scripts/install-separate-user.sh" --user "$AGENT" --no-relay >/tmp/aa-install.log 2>&1 \
   || fail "install from an agent-owned source tree failed: $(tail -3 /tmp/aa-install.log)"
+pkill -U agentauth -f aa-writable || fail "the program in the broker's account did not last"
+[ ! -s /tmp/aa-writable ] || fail "the broker's account could change what the installer builds or runs: $(sort -u /tmp/aa-writable | head -3)"
+rm -f /tmp/aa-writable
 [ ! -e "$RAN" ] || fail "the installer ran a program from the caller's PATH that the agent owns"
 [ -s /tmp/aa-build-uid ] || fail "the build hook did not run, so this check proved nothing"
-[ "$(cat /tmp/aa-build-uid)" = "$(id -u agentauth)" ] || fail "package build code ran as uid $(cat /tmp/aa-build-uid), not as the service account"
-as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after installing through the service account"
+[ "$(cat /tmp/aa-build-uid)" = "$(id -u agentauthbuild)" ] || fail "package build code ran as uid $(cat /tmp/aa-build-uid), not as the build account"
+as_agent "$B doctor" >/dev/null || fail "doctor reports a problem after installing through the build account"
 rm -rf "$OWNED" "$SRC" /tmp/aa-build-uid
 # A broker that is running is stopped: it would go on with the old code for days.
 START="/opt/agent-auth/venv/bin/python -I -c 'from agent_auth.ensure import ensure_daemon; ensure_daemon()'"
