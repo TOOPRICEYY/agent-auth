@@ -104,6 +104,14 @@ function tellHost(message) {
   });
 }
 
+/**
+ * The tab or window of a request has closed. Never over the open port: when all of Chrome is closing, that would still get
+ * through and tell the agent that a tab was closed. A new program is not started then, and the broker says it was Chrome.
+ */
+function takenBack(wish, detail) {
+  return callHost({ type: "agent_done", request: wish.id, status: "failed", detail }).catch(() => {});
+}
+
 // -- the tab ---------------------------------------------------------------------------
 
 /** The tab's origin from Chrome itself, or null where nothing is ever filled. */
@@ -1010,7 +1018,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
   const tabId = tab.id;
   const keys = await ensureKeys();
   const ask = newAsk();
-  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, privately: wish.privately === true, closed: () => (wish.privately ? wish.givenUp() : done("failed", CLOSED)) };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, privately: wish.privately === true, closed: () => (wish.privately ? wish.givenUp() : takenBack(wish, CLOSED)) };
   job = mine;
   badge(tabId, ask.code);
   let values = {};
@@ -1019,7 +1027,10 @@ async function askAndFill(wish, tab, site, done, before = "") {
     const shown = wish.privately ? await topDocument(tabId) : null; // the page the phone is about to name
     if (wish.found) {
       // The page may go on by itself, as when the owner approves in the site's own app: then there is nothing left to ask.
-      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then((moved) => moved && !over && tellHost({ type: "agent_moved", request: wish.id }).catch(() => {}));
+      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then(async (moved) => {
+        // The broker knows of the question only once the call below has reached it, and a quick page can be ahead of that.
+        while (moved && !over && (await tellHost({ type: "agent_moved", request: wish.id }).catch(() => ({ known: true }))).known === false) await pause(200);
+      });
     }
     // What the page calls the fields that the agent pointed out: the owner sees that, and only that is filled.
     // Names are for the page they were given for; a code asked for after the login is another one.
@@ -1038,8 +1049,9 @@ async function askAndFill(wish, tab, site, done, before = "") {
       browser: { enc_public_key: b64uEncode(keys.publicPoint), nonce: ask.nonce, code: ask.code },
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
+    }).finally(() => {
+      over = true;
     });
-    over = true;
     if (answer.status === "moved_on" || answer.status === "picked") {
       const { found } = wish;
       const label = found.ask.choices.find((c) => c.id === answer.picked)?.label ?? "";
@@ -1461,7 +1473,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   };
   const failed = (said) => say("failed", own.lost ? `${own.lost}. Nothing was brought to the tab.` : `In the private window ${said}. Nothing is signed in.`);
   // At once, so that nothing stays on the phone for a window that is on its way out.
-  own.onLost = () => done("failed", `${own.lost}. Nothing was brought to the tab.`);
+  own.onLost = () => takenBack(wish, `${own.lost}. Nothing was brought to the tab.`);
   inPrivate = { tabId: tab.id, stop: (why) => own.giveUp(why) };
   try {
     await settled(own.tabId);
@@ -1573,7 +1585,7 @@ async function agentSession(wish) {
   }
   const keys = await ensureKeys();
   const ask = newAsk();
-  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true, closed: () => done("failed", CLOSED) };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true, closed: () => takenBack(wish, CLOSED) };
   job = mine;
   badge(tabId, ask.code);
   let applied = false;
@@ -1704,7 +1716,7 @@ async function agentPasskey(wish) {
       return false; // the document that asked is gone
     }
   };
-  const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true, closed: () => done("failed", CLOSED) };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true, closed: () => takenBack(wish, CLOSED) };
   job = mine;
   try {
     documentIds = await framesOf(tabId, site.origin);

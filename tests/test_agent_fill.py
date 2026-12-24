@@ -513,6 +513,8 @@ async def test_a_page_that_goes_on_by_itself_takes_its_question_off_the_phone(ri
     asking = rig.agent(fill="phone_code")
     wish = await rig.collect()
     await rig.http.post("/browser/agent-fill/step", json={"id": wish["id"], "url": f"{ORIGIN}/", "ask": {"kind": "wait", "show": "47"}})
+    # Said before the question got here, it is not taken for an answer: the extension says it again.
+    assert not (await rig.http.post("/browser/agent-fill/moved", json={"id": wish["id"]})).json()["known"]
     rig.channel.release.clear()
     waiting = asyncio.create_task(rig.fill_for(wish))
     await asyncio.sleep(0.2)

@@ -50,7 +50,7 @@ def test_a_question_that_a_slow_call_brings_is_waited_for(rig):
 
     def slow(method, path, handler):
         if path == "/approved":
-            time.sleep(2.5)
+            time.sleep(0.8)  # longer than the look that calls a page finished, shorter than what counts as background work
         return False
 
     rig.site.hook, rig.site.home = slow, ASKS_LATE
