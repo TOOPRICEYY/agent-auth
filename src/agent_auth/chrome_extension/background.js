@@ -1383,6 +1383,7 @@ const SURE_LOOKS = 20;
  * to as many calls as it had there: one of those can bring the question, and may take longer here.
  */
 const SURE_LOOKS_AFTER = 4;
+const SURE_LOOKS_TWICE = 10; // where only the private window has seen it: that cannot tell all that a page still waits for
 const FIRST_CALLS_MS = 2_500; // the calls a page begins with. What comes later the private window has been watched for
 
 /** Runs in the page. The addresses it has called and had an answer from; auth/detect.py counts the same way. */
@@ -1401,7 +1402,10 @@ async function hadItsAnswers(tabId, calls) {
   return Number.isInteger(top?.result) && top.result >= calls;
 }
 
-/** The addresses that the tab's page called within its first `ms` and had an answer from, each as often as it did. Null: not known. */
+/**
+ * The addresses that the tab's page called within its first `ms` and had an answer from, each as often as it did. Null: not
+ * known. A page's list has no sockets, event streams, or calls that are still open, and none of its frames or workers.
+ */
 async function firstCalls(tabId, ms) {
   const [top] = await inPage({
     target: { tabId },
@@ -1465,7 +1469,7 @@ async function judge(tabId, origin, site, secondStep, slow = SLOW_MS, calls = nu
     const asked = stands.some((s) => s.second && (!(s.leaves || s.full) || secondStep)) || documents.some((d) => d.code || (d.texts && !stands.some((s) => s.leaves)));
     second = !v.asking && asked ? second + 1 : 0;
     calm = !v.asking && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-    if (second >= 5 || (!secondStep && (sure >= SURE_LOOKS || soon >= SURE_LOOKS_AFTER)) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
+    if (second >= 5 || (!secondStep && (sure >= SURE_LOOKS || soon >= (Array.isArray(calls) ? SURE_LOOKS_TWICE : SURE_LOOKS_AFTER))) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
     await pause(250);
   }
   v.second = second > 0;
@@ -1636,6 +1640,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
     if (notices && (await callHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, notice: true }).catch(() => null))?.status !== "ok") return await failed("the request ended after the notice was answered");
     let end = null;
     const formAt = pathOf((await chrome.tabs.get(own.tabId)).url);
+    const formIn = await topDocument(own.tabId);
     await askAndFill(inside, await chrome.tabs.get(own.tabId), site, async (status, detail) => (end ??= { status, detail }));
     if (!end && !own.lost) return true; // denied, or no answer: the broker has told the agent
     // Turned down or not, the page says best what it wants now: the login again, another code, or nothing it can name.
@@ -1649,9 +1654,12 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
     if (v.second) return await failed(`the site took the login and then wanted ${v.wants || "something more"}, which could not be finished from the phone. Tell the user`);
     if (v.broken) return await failed("the site showed an error page after the login was sent. Do not try again by yourself: tell the user, and ask");
     const landed = (await chrome.tabs.get(own.tabId)).url;
-    // This page has been watched to its end, in this same Chrome. The tab gets the short look at it, if it opens as the
-    // same page: not where that is still the address of the form, which may show something else to whoever just comes.
-    const calls = v.signedIn && pathOf(landed) !== formAt ? await firstCalls(own.tabId, FIRST_CALLS_MS) : null;
+    // This page has been watched for its five seconds, in this same Chrome. The tab gets a shorter look at it if it opens
+    // as the same page: not where that is still the address of the form, which may show something else to whoever just
+    // comes, nor where the form's own document goes on, whose first calls were those of the form. And not where its calls
+    // say nothing: there are none, or one address is called again and again.
+    const begins = v.signedIn && pathOf(landed) !== formAt && (await topDocument(own.tabId)) !== formIn ? await firstCalls(own.tabId, FIRST_CALLS_MS) : null;
+    const calls = begins?.length && new Set(begins).size === begins.length ? begins : null;
     const [first] = await framesOf(own.tabId, v.at);
     const [{ result: storage }] = await inPage({ target: { tabId: own.tabId, documentIds: [first] }, func: readStorage, args: [v.at] });
     // Its page must not run on beside the copy: a site that renews its session would end one of the two.
@@ -2152,8 +2160,11 @@ async function listen() {
         idlePort = port;
         if (!validWish(wish)) await tellHost({ type: "agent_done", request: String(wish.id), status: "failed", detail: "This version of the extension does not know that kind of request. The user must reload it on chrome://extensions." });
         else await ({ session: agentSession, passkey: agentPasskey }[wish.kind] ?? agentFill)(wish);
-      } catch {
-        // one bad request must not end the listening
+      } catch (e) {
+        // One bad request must not end the listening. Nor may it stay open: the agent would wait for its whole time, and
+        // every other request be refused meanwhile. Where it has ended already, the broker leaves it at that.
+        const detail = `The request could not be carried out: ${String(e?.message ?? e).slice(0, 200)}. Look at the page, then ask again.`;
+        await tellHost({ type: "agent_done", request: String(answer.wish.id), status: "failed", detail }).catch(() => {});
       }
     } else if (await reloadAfterUpdate(answer.extension)) return;
     askNext();
