@@ -31,6 +31,7 @@ import {
   UnreachableView,
   isCode,
   rs,
+  sendsItself,
 } from "@/ui/request";
 import { ago } from "@/ui/controls";
 import { FOOTER_SCALE, FooterNote, ReasonLine, RequestFrame, SiteLine } from "@/ui/RequestFrame";
@@ -162,6 +163,8 @@ function ApprovalScreen({ id }: { id: string }) {
   const blocked = typeof ceremony === "string";
   // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
   const keyless = lacksKeys(request, state.pairing.deviceId);
+  const quick = openedByItself(id) && sendsItself(request.methods) && !request.webauthn && !keyless && !busy && !needsCode;
+  const onFilled = quick ? () => void answer({ verdict: "approve", scope: "once", otp }) : undefined;
 
   const footer = (
     <>
@@ -241,7 +244,7 @@ function ApprovalScreen({ id }: { id: string }) {
 
       {keyless ? <NoKeysCard /> : null}
 
-      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={[request.origin]} focus={openedByItself(id)} /> : null}
+      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} onFilled={onFilled} origins={[request.origin]} focus={openedByItself(id)} /> : null}
 
       {/* A code is single-use, so a timed grant makes no sense alongside one. */}
       {request.wants_otp || request.webauthn || keyless

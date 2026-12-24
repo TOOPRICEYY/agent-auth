@@ -41,10 +41,12 @@ interface AskProps {
   disabled: boolean;
   /** Put the cursor into the box for a code right away: iPhone then offers a texted one without a tap. */
   focus: boolean;
+  /** A code came in whole, not typed. */
+  onFilled?: () => void;
 }
 
 /** One step of a sign-in as the page puts it: its words, a number to match, ways to pick from, boxes to fill in. */
-export function AskCard({ ask, site, origins, own: works, onType, typed, onChange, picked, onPick, disabled, focus }: AskProps) {
+export function AskCard({ ask, site, origins, own: works, onType, typed, onChange, picked, onPick, disabled, focus, onFilled }: AskProps) {
   const theme = useTheme();
   const show = pageLine(ask.show);
   const number = isMatchNumber(show);
@@ -133,6 +135,7 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
             focus={focus && isCodeBox(ask)}
             value={own(typed, input.id) ?? ""}
             origins={origins}
+            onFilled={onFilled}
             onChange={(value) => onChange({ ...typed, [input.id]: value })}
           />
         ))
@@ -182,15 +185,15 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
   );
 }
 
-function AnswerBox(props: { input: NonNullable<PageAsk["inputs"]>[number]; code: boolean; focus: boolean; origins: string[]; value: string; onChange: (v: string) => void }) {
+function AnswerBox(props: { input: NonNullable<PageAsk["inputs"]>[number]; code: boolean; focus: boolean; origins: string[]; value: string; onChange: (v: string) => void; onFilled?: () => void }) {
   const theme = useTheme();
   const { input, code, value, onChange } = props;
   const [shown, setShown] = useState(false);
   const reveal = useReveal();
-  const { enter, foreign } = useCodeEntry(props.origins, (v) => onChange(v.slice(0, max)));
+  const max = input.max_length ?? 64;
+  const { enter, foreign } = useCodeEntry(props.origins, value, onChange, props.onFilled, max);
   const label = pageLine(input.label) || "no name";
   const hidden = !!input.secret && !shown;
-  const max = input.max_length ?? 64;
   return (
     <View style={styles.box}>
       <PageWords>{label}</PageWords>

@@ -13,7 +13,7 @@ import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAcc
 import { openedByItself } from "@/approvals/opening";
 import { useRequest } from "@/approvals/useRequest";
 import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildPick, buildTextInstead, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
-import { type Typed, allTyped, answersOf, clip, ownCodeFits, pageLine, pageText, waitsElsewhere } from "@/fill/ask";
+import { type Typed, allTyped, answersOf, asksPrivate, clip, ownCodeFits, pageLine, pageText, waitsElsewhere } from "@/fill/ask";
 import { hostName, sameSite } from "@/protocol/site";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
 import { buildSessionDecision, sessionAskedBy, sessionWith } from "@/session/session";
@@ -36,6 +36,7 @@ import {
   UnreachableView,
   isCode,
   rs,
+  sendsItself,
   useScanner,
 } from "@/ui/request";
 import { FOOTER_SCALE, FooterNote, ReasonLine, RequestFrame, SiteLine } from "@/ui/RequestFrame";
@@ -265,6 +266,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const doubtful = !!fill?.fields?.differs || fill?.link === "ask" || leaves;
   // Not over a warning, nor on a page nobody has been told about yet.
   const focus = (fill?.follows === true || openedByItself(id)) && !doubtful && (!!pinned || ownBrowser);
+  // Same bar for sending a code the moment iPhone fills it in; Face ID follows and names the site.
+  const quick = focus && !!fill && sendsItself(fill.methods) && !(ask && asksPrivate(ask)) && !mismatch && !keyless && !linking && !busy && !needsCode;
+  const onFilled = quick ? () => void answer("approve") : undefined;
   const asker = mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified):" : "The agent says (unverified):";
 
   const primary = mismatch ? null : picking && !way ? (
@@ -361,6 +365,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       onPick={setPicked}
       disabled={busy}
       focus={focus}
+      onFilled={onFilled}
     />
   ) : offer ? (
     <Card>
@@ -550,7 +555,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </Card>
       ) : null}
 
-      {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={origins} focus={focus} /> : null}
+      {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} onFilled={onFilled} origins={origins} focus={focus} /> : null}
 
       {fill?.can_text && !fill.text_offer && (!ask || (ask.kind === "code" && choices === 0)) && !mismatch ? (
         <>

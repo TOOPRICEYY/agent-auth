@@ -45,6 +45,18 @@ export function codeFrom(input: string): string {
   return digits.slice(0, 10);
 }
 
+/**
+ * Whether a whole code arrived in one go: from the keyboard's suggestion or a
+ * paste, which JavaScript cannot tell apart. Typing adds one digit at a time,
+ * and someone who types may still be correcting it.
+ */
+export function filledAtOnce(before: string, after: string): boolean {
+  if (!/^\d{4,10}$/.test(after)) return false;
+  let same = 0;
+  while (same < before.length && before[same] === after[same]) same += 1;
+  return after.length - same >= 4;
+}
+
 export async function startSmsConsent(): Promise<string | null> {
   return null; // not implemented: see the note above
 }

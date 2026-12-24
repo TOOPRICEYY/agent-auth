@@ -5,7 +5,7 @@ import { AccessibilityInfo, ActivityIndicator, Linking, Pressable, StyleSheet, T
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
-import { codeFrom, codeOfAnother } from "@/otp/capture";
+import { codeFrom, codeOfAnother, filledAtOnce } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
 import { ago } from "./controls";
@@ -197,18 +197,30 @@ export function NoKeysCard() {
   );
 }
 
+/** A texted code that arrives whole is sent at once, and Face ID still asks. Not when anything but that code would go along. */
+export const sendsItself = (methods: readonly string[]) => methods.every((m) => m === "otp");
+
 export const isCode = (otp: string) => /^\d{4,10}$/.test(otp);
 
 /**
  * Takes in what was typed or pasted where a code goes. A message that names
  * another website is not used, and `foreign` then says which one it named.
+ * `onFilled` is called when the whole code came in one go, once the screen has it.
  */
-export function useCodeEntry(origins: string[], onChange: (v: string) => void) {
+export function useCodeEntry(origins: string[], value: string, onChange: (v: string) => void, onFilled?: () => void, max = 10) {
   const [foreign, setForeign] = useState<string | null>(null);
+  const [filled, setFilled] = useState(false);
+  useEffect(() => {
+    if (!filled) return;
+    setFilled(false);
+    onFilled?.();
+  }, [filled]); // eslint-disable-line react-hooks/exhaustive-deps
   const enter = (text: string) => {
     const other = codeOfAnother(text, origins);
     setForeign(other);
-    onChange(other ? "" : codeFrom(text));
+    const code = other ? "" : codeFrom(text);
+    onChange(code.slice(0, max));
+    if (code.length <= max && filledAtOnce(value, code)) setFilled(true);
   };
   return { enter, foreign };
 }
@@ -217,10 +229,18 @@ export function ForeignCode({ domain }: { domain: string | null }) {
   return <ErrorText text={domain && `That message says its code is for ${domain}, not for this site, so it was not used. If this site asked for it, deny.`} />;
 }
 
-export function OtpInput({ value, onChange, origins, focus }: { value: string; onChange: (v: string) => void; origins: string[]; focus?: boolean }) {
+interface OtpProps {
+  value: string;
+  onChange: (v: string) => void;
+  onFilled?: () => void;
+  origins: string[];
+  focus?: boolean;
+}
+
+export function OtpInput({ value, onChange, onFilled, origins, focus }: OtpProps) {
   const theme = useTheme();
   const reveal = useReveal();
-  const { enter, foreign } = useCodeEntry(origins, onChange);
+  const { enter, foreign } = useCodeEntry(origins, value, onChange, onFilled);
   return (
     <Card>
       <Text style={[rs.label, { color: theme.muted }]}>Code the site sent you</Text>
@@ -248,9 +268,9 @@ export function OtpInput({ value, onChange, origins, focus }: { value: string; o
 }
 
 /** The code a request asks for: worked out by this phone if it holds the login's seed, with typing one as the way out. */
-export function CodeCard(props: { focus?: boolean; own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void; origins: string[] }) {
+export function CodeCard(props: OtpProps & { own: boolean; typing: boolean; onType: () => void }) {
   const theme = useTheme();
-  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} origins={props.origins} focus={props.focus} />;
+  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} onFilled={props.onFilled} origins={props.origins} focus={props.focus} />;
   return (
     <Card>
       <Text style={[rs.label, { color: theme.muted }]}>Authenticator code</Text>
