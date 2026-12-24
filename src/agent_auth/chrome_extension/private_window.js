@@ -20,13 +20,22 @@
 //   * A note of it is kept until it is closed, so that one left behind by this
 //     script being stopped is closed when it runs again.
 
-import { forgetWindow, noteWindow, notedWindow } from "./keys.js";
+import { forgetWindow, noteSwitchShown, noteWindow, notedWindow, wasSwitchShown } from "./keys.js";
 
 export const isAllowed = () => chrome.extension.isAllowedIncognitoAccess();
 
-export const HOW_TO_ALLOW =
-  "To allow it, the user opens chrome://extensions on this computer once, chooses Details under agent-auth and turns on Allow in Incognito. " +
-  "It must stay off for the extension an AI agent drives this Chrome with (Claude), or the agent could read the password there.";
+/** Chrome's page about this extension, which has the switch. Chrome lets nobody but the user turn it. */
+export const showSwitch = () => chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
+
+/**
+ * Part of setting up: where the switch is off, take the user to it, once in this Chrome. `guarded` is a Chrome in
+ * which the private window is never used, because its agent can look into every window.
+ */
+export async function setUpSwitch(guarded) {
+  if (guarded || (await isAllowed()) || (await wasSwitchShown())) return;
+  await noteSwitchShown();
+  await showSwitch();
+}
 
 export const WINDOW_CLOSED = "The private window was closed before the sign-in was finished";
 

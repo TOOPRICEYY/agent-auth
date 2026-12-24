@@ -106,7 +106,7 @@ class FailureRig(Rig):
     # -- between tests
 
     def fresh(self):
-        for name in ("prompts.json", "page-prompts.json"):
+        for name in ("prompts.json", "page-prompts.json", "turned-away.json"):
             (self.home / name).unlink(missing_ok=True)
         # What a killed daemon left on the phone is not the next test's business.
         import httpx

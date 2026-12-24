@@ -49,8 +49,6 @@ export type Found =
   | ({ kind: "session" } & Entry<SignedSessionRequest>)
   | ({ kind: "handoff" } & Entry<SignedHandoffRequest>);
 
-export type RequestKind = Found["kind"];
-
 export const relayFor = (pairing: Pairing): RelayClient =>
   new RelayClient(pairing.relay, pairing.mailbox, pairing.deviceToken);
 
@@ -84,9 +82,20 @@ export function forgetRequest(id: string): void {
   withdrawn.delete(id);
 }
 
+// What each computer's relay listed last, verified or not: what `changedAt` compares with.
+const listedAt = new Map<string, string[]>();
+
+/** Whether this computer's relay lists something else than when it was last read. Waits up to `waitS` for that, if the relay can. */
+export async function changedAt(pairing: Pairing, waitS: number): Promise<boolean> {
+  const seen = listedAt.get(pairing.brokerId) ?? [];
+  const now = (await relayFor(pairing).pending({ waitS, seen })).map((item) => item.id);
+  return now.length !== seen.length || now.some((id) => !seen.includes(id));
+}
+
 /** What one computer's relay holds for this phone, verified. Throws if the relay cannot be reached. */
 async function fetchOne(pairing: Pairing): Promise<{ found: Found[]; dropped: number }> {
   const pending = await relayFor(pairing).pending();
+  listedAt.set(pairing.brokerId, pending.map((item) => item.id));
   const broker = { id: pairing.brokerId, publicKey: pairing.brokerPublicKey };
   const now = nowS();
   const found: Found[] = [];

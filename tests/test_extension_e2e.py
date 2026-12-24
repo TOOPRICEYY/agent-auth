@@ -345,7 +345,8 @@ class Rig:
 def _a_fresh_prompt_budget(rig):
     """One daemon serves every test here, and together they ask the phone far more often than
     the broker lets anyone ask in ten minutes (agent_auth/policy/budget.py). Each test starts the count again."""
-    (rig.home / "prompts.json").unlink(missing_ok=True)
+    for name in ("prompts.json", "turned-away.json"):
+        (rig.home / name).unlink(missing_ok=True)
 
 
 @pytest.fixture(scope="module")

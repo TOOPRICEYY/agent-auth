@@ -11,11 +11,12 @@ import pytest
 
 import agent_auth
 from agent_auth import PORT, sealed
-from agent_auth.approvals import handover, signing
+from agent_auth.approvals import handover, signing, turned_away
 from agent_auth.approvals.agent_fill import AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected, FillUnavailable
 from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Method, SignedSessionDecision, Verdict
+from agent_auth.approvals.turned_away import TurnedAway
 from agent_auth.policy.engine import PolicyEngine
 from conftest import both_roles, phone_decide_session
 from test_browser_fill import ANYONE, BROKER_KEY, ORIGIN, Channel, Extension, _policy, extension, vault  # noqa: F401
@@ -164,7 +165,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
     def load(text=f'[site."{ORIGIN}"]\nfill_in_browser = true\n'):
         r.broker = SimpleNamespace(
             policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
-            agent_fills=wishes, links=Links(tmp_path / "links.json", audit),
+            agent_fills=wishes, links=Links(tmp_path / "links.json", audit), turned_away=TurnedAway(tmp_path / "turned-away.json"),
             handovers=handover.Handovers(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[r.channel],
                                          audit=audit, may_approve=ANYONE, on_never=wishes.block),
         )
@@ -252,3 +253,63 @@ async def test_the_page_is_looked_at_before_the_phone_rings_unless_the_browser_i
     await asking
     await asyncio.gather(*daemon._tidying)
     assert list((tmp_path / "home" / "profiles").iterdir()) == []  # thrown away either way
+
+
+def test_a_site_that_did_not_take_a_sign_in_is_remembered_for_a_while(tmp_path):
+    now = [1000.0]
+    sites = TurnedAway(tmp_path / "turned-away.json", clock=lambda: now[0])
+    sites.note("https://sure.example", sure=True)
+    sites.note("https://unsure.example", sure=False)
+    assert "https://sure.example" in sites and "https://unsure.example" in sites and ORIGIN not in sites
+    now[0] += turned_away.UNSURE_S
+    assert "https://sure.example" in sites and "https://unsure.example" not in sites
+    # Noted again on the way it takes because of the note: that must not put off the day it is tried again.
+    sites.note("https://sure.example", sure=True)
+    now[0] = 1000.0 + turned_away.SURE_S
+    assert "https://sure.example" not in sites
+    sites.note(ORIGIN, sure=True)
+    sites.forget(ORIGIN)
+    assert ORIGIN not in sites
+    (tmp_path / "turned-away.json").write_text("not json")
+    assert ORIGIN not in sites
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_a_site_known_not_to_take_it_goes_on_at_once_without_the_phone(rig, extension, monkeypatch, private):
+    from agent_auth import daemon
+
+    async def no_browser(name, *, headless):
+        raise AssertionError("it was tried again")
+
+    monkeypatch.setattr(daemon, "_ctx_for", no_browser)
+
+    async def once():
+        asking = asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", "reason": "R"}))
+        wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
+        body = {"url": f"{ORIGIN}/account", "browser": extension.ask().model_dump(), "agent_request": wish["id"], "private_window": private}
+        return asking, wish, (await rig.http.post("/browser/session", json=body)).json()
+
+    async def end(asking, wish, status):
+        await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": "x"})
+        await asking
+
+    rig.broker.turned_away.note(ORIGIN, sure=True)
+    asking, wish, said = await once()
+    assert said["status"] == ("turned_away" if private else "failed") and "fill_in_my_browser" in said["detail"]
+    assert rig.channel.delivered == []
+    await end(asking, wish, "failed")
+    assert ORIGIN in rig.broker.turned_away
+    # Where the owner keeps passwords out of this Chrome there is no other way, so this one is tried.
+    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_fill = false\n')
+    asking, wish, said = await once()
+    assert "phone was not asked" in said["detail"] and "Lately" not in said["detail"]
+    await end(asking, wish, "failed")
+
+
+@pytest.mark.parametrize("status, known", [("not_accepted", True), ("failed", False), ("unconfirmed", False)])
+async def test_only_a_session_the_site_did_not_take_is_noted(rig, status, known):
+    asking = asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", "reason": "R"}))
+    wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
+    await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": "x"})
+    await asking
+    assert (ORIGIN in rig.broker.turned_away) is known

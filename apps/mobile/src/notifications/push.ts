@@ -4,6 +4,7 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+import { isWatching } from "@/approvals/opening";
 import { RelayUnreachable } from "@/relay/client";
 
 /**
@@ -21,7 +22,9 @@ Notifications.setNotificationHandler({
   // answer did not arrive. iOS shows it without asking when it is not.
   handleNotification: async (notification) => {
     const show = notification.request.content.data?.unsent !== true;
-    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+    // The list, and a screen that waits for the next step, bring it up themselves: a sound is enough there.
+    const banner = show && !isWatching();
+    return { shouldShowBanner: banner, shouldShowList: banner, shouldPlaySound: show, shouldSetBadge: false };
   },
 });
 

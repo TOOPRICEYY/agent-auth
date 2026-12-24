@@ -17,6 +17,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { pageLine } from "@/fill/ask";
 
 import { clock, rs } from "./request";
+import { Reveal } from "./reveal";
 import { useTheme } from "./theme";
 
 /** How much of the screen the keyboard covers. The number pad has no key to close it, so the buttons move above it. */
@@ -42,11 +43,6 @@ const Crowded = createContext(false);
 
 /** The reason and buttons share the screen with the request, so with large text they grow less than the rest. */
 export const FOOTER_SCALE = 1.3;
-
-const Reveal = createContext<() => void>(() => undefined);
-
-/** For a text box in the frame to call when it gets the focus, so that it is not left behind the buttons. */
-export const useReveal = () => useContext(Reveal);
 
 /**
  * A request screen whose reason and buttons never scroll away. While part of

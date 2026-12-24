@@ -89,6 +89,7 @@ class Wish:
     texted: bool = False  # it has: this question is for the texted code
     privately: bool = False  # it goes on in a window of the extension's own, which the agent cannot look into
     may_go_private: bool = False  # agent-auth's own browser was turned away, or its session may be
+    for_sure: bool = False  # it answered that it does not want it, or did not take the session; not merely out of reach
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
     asked_on: str = ""  # "page": asked with a button on agent-auth's own page (ask_page.py), not through a tool

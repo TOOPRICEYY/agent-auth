@@ -60,6 +60,15 @@ class PrivateRig(FailureRig):
         self.page.on("request", lambda r: self.sent_in_the_tab.append(r.post_data or ""))
         return self
 
+    def menu(self) -> str:
+        page = self.context.new_page()
+        try:
+            page.goto(f"{EXT}/popup.html")
+            page.wait_for_timeout(700)
+            return page.inner_text("body")
+        finally:
+            page.close()
+
     def private(self) -> list[str]:
         """The addresses open in Incognito windows."""
         return self.ext_page.evaluate("chrome.tabs.query({}).then((ts) => ts.filter((t) => t.incognito).map((t) => t.url || t.pendingUrl))")
@@ -321,3 +330,38 @@ def test_switched_off_it_is_explained_and_nothing_is_filled(switched_off):
     said = switched_off.told(switched_off.press())
     assert "Allow in Incognito" in said and "must stay off" in said, said
     assert switched_off.pending_ids() == [] and switched_off.site.sent() == []
+    until(lambda: "One step of setting up" in switched_off.menu(), 10, "the menu to say so")
+
+
+def test_the_menu_says_nothing_of_the_switch_once_it_is_on(rig):
+    assert "setting up" not in rig.menu()
+
+
+def test_the_user_is_taken_to_the_switch_once_and_not_in_a_guarded_chrome(switched_off):
+    went = """async (guarded) => {
+      const { setUpSwitch } = await import("./private_window.js");
+      const keys = await new Promise((ok) => { const r = indexedDB.open("agent-auth", 1); r.onsuccess = () => ok(r.result); });
+      if (guarded) await new Promise((ok) => { const tx = keys.transaction("keys", "readwrite"); tx.objectStore("keys").delete("switch-shown"); tx.oncomplete = ok; });
+      keys.close();
+      const before = (await chrome.tabs.query({})).map((t) => t.id);
+      await setUpSwitch(guarded);
+      const made = (await chrome.tabs.query({})).filter((t) => !before.includes(t.id));
+      await chrome.tabs.remove(made.map((t) => t.id));
+      return made.length;
+    }"""
+    assert [switched_off.ext_page.evaluate(went, guarded) for guarded in (True, False, False)] == [0, 1, 0]
+
+
+def test_a_site_that_turned_it_away_goes_straight_to_the_window_the_next_time(rig):
+    rig.site.second_step = False
+    for again in (False, True):
+        rig.page.goto(f"{rig.site.origin}/login")
+        began, page = time.time(), rig.press()
+        signed = rig.in_the_window()
+        waited = time.time() - began
+        rig.fills(signed)
+        assert ": signed in." in rig.told(page)
+        rig.nothing_left()
+        rig.page.context.clear_cookies()
+        looks = [line for line in (rig.home / "audit.jsonl").read_text().splitlines() if "handover.no_form" in line and rig.site.origin in line]
+        assert len(looks) <= 1, f"tried again after {waited:.1f} s"

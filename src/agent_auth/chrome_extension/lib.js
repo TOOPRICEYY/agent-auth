@@ -426,3 +426,8 @@ export function cookieToCopy(cookie) {
   if (!cookie.session && cookie.expirationDate) out.expirationDate = cookie.expirationDate;
   return out;
 }
+
+/** Said wherever a sign-in needs the private window (private_window.js) and Chrome has not been told to allow it. */
+export const INCOGNITO_OFF =
+  "“Allow in Incognito” is off for the agent-auth extension, and only the user can turn it on, once, on this computer: chrome://extensions, Details under agent-auth. " +
+  "It must stay off for the extension an AI agent drives this Chrome with (Claude), or the agent could read the password there.";

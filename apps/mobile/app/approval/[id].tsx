@@ -1,9 +1,11 @@
 import * as Crypto from "expo-crypto";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
-import { ScrollView, Text } from "react-native";
+import { Text, View } from "react-native";
 
 import { buildDecision, grantChoices, lacksKeys, type Choice } from "@/approvals/decide";
+import { SignInGoesOn } from "@/approvals/NextRequest";
+import { openedByItself } from "@/approvals/opening";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
 import { hasPhoneCode } from "@/approvals/phoneCode";
@@ -19,12 +21,10 @@ import {
   ActionButton,
   Card,
   ErrorText,
-  ExpiryLabel,
   FromComputer,
   GoneView,
   Loading,
   NoKeysCard,
-  ReasonCard,
   SendingLabel,
   CodeCard,
   SentView,
@@ -32,6 +32,8 @@ import {
   isCode,
   rs,
 } from "@/ui/request";
+import { ago } from "@/ui/controls";
+import { FOOTER_SCALE, FooterNote, ReasonLine, RequestFrame, SiteLine } from "@/ui/RequestFrame";
 import { useTheme } from "@/ui/theme";
 
 import { available as enclaveAvailable } from "../../modules/enclave-passkeys";
@@ -66,9 +68,9 @@ export default function Screen() {
 function ApprovalScreen({ id }: { id: string }) {
   const theme = useTheme();
   // A push carries only an id, so it lands here whatever kind of request it is, and this moves on to the right screen.
-  const { state, secondsLeft, busy: sending, error, send, retry, settle } = useRequest("approval", id, true);
+  const { state, secondsLeft, busy: sending, held, error, send, retry, settle } = useRequest("approval", id, true);
   const other = useOtherAccount(settle);
-  const busy = sending || other.busy;
+  const busy = sending || other.busy || held;
   const [ceremony, setCeremony] = useState<Ceremony | undefined>(undefined);
   const [otp, setOtp] = useState("");
   const [typing, setTyping] = useState(false);
@@ -141,8 +143,8 @@ function ApprovalScreen({ id }: { id: string }) {
 
   if (other.switched) return <AfterSwitch {...other.switched} />;
   if (sent) {
-    return sent === "approve" ? (
-      <SentView title="Approved" autoClose />
+    return sent === "approve" && ready ? (
+      <SignInGoesOn pairing={ready.pairing} asked={ready.request} title="Approved" words={`The computer is signing in to ${ready.request.origin}.`} />
     ) : (
       <SentView title="Denied" body="The agent cannot ask for this account again for 10 minutes." />
     );
@@ -161,8 +163,38 @@ function ApprovalScreen({ id }: { id: string }) {
   // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
   const keyless = lacksKeys(request, state.pairing.deviceId);
 
+  const footer = (
+    <>
+      <ReasonLine reason={request.reason} label="The agent says (unverified):" />
+      {error || sending ? (
+        <FooterNote>
+          <ErrorText text={error} maxScale={FOOTER_SCALE} />
+          <SendingLabel id={id} maxScale={FOOTER_SCALE} />
+        </FooterNote>
+      ) : null}
+      <SiteLine origin={request.origin} secondsLeft={secondsLeft} />
+      <View style={{ flexDirection: "row", gap: 10 }}>
+        <View style={{ flex: 1 }}>
+          <ActionButton maxScale={FOOTER_SCALE} color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer({ verdict: "deny" })} />
+        </View>
+        {keyless || blocked ? null : (
+          <View style={{ flex: 2 }}>
+            <ActionButton
+              maxScale={FOOTER_SCALE}
+              color={theme.approve}
+              label="Approve once"
+              busy={sending}
+              disabled={busy || needsCode || planning}
+              onPress={() => void answer({ verdict: "approve", scope: "once", otp })}
+            />
+          </View>
+        )}
+      </View>
+    </>
+  );
+
   return (
-    <ScrollView contentContainerStyle={rs.scroll} keyboardShouldPersistTaps="handled">
+    <RequestFrame footer={footer}>
       <Stack.Screen options={{ title: "Sign-in request" }} />
       <Text style={[rs.label, { color: theme.muted }]}>An agent wants to sign in to</Text>
       <Text style={[rs.origin, { color: theme.text }]} selectable>
@@ -207,25 +239,12 @@ function ApprovalScreen({ id }: { id: string }) {
         </Card>
       ) : null}
 
-      <ReasonCard reason={request.reason} />
-
       {keyless ? <NoKeysCard /> : null}
 
-      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={[request.origin]} /> : null}
+      {request.wants_otp && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={[request.origin]} focus={openedByItself(id)} /> : null}
 
-      <ErrorText text={error} />
-      <SendingLabel id={id} />
-      <ExpiryLabel secondsLeft={secondsLeft} askedAt={request.created_at} />
-
-      <ActionButton
-        color={theme.approve}
-        label="Approve once"
-        busy={sending}
-        disabled={busy || needsCode || blocked || planning || keyless}
-        onPress={() => void answer({ verdict: "approve", scope: "once", otp })}
-      />
       {/* A code is single-use, so a timed grant makes no sense alongside one. */}
-      {request.wants_otp || request.webauthn
+      {request.wants_otp || request.webauthn || keyless
         ? null
         : grantChoices(request.max_ttl_s).map((c) => (
             <ActionButton
@@ -233,12 +252,12 @@ function ApprovalScreen({ id }: { id: string }) {
               color={theme.accent}
               outline
               label={`Approve for ${c.label}`}
-              disabled={busy || keyless}
+              disabled={busy}
               onPress={() => void answer({ verdict: "approve", scope: "timed", ttlS: c.ttlS })}
             />
           ))}
-      <ActionButton color={theme.deny} outline label="Deny" disabled={busy} onPress={() => void answer({ verdict: "deny" })} />
-    </ScrollView>
+      <Text style={[rs.small, { color: theme.muted, textAlign: "center" }]}>Asked {ago(request.created_at)}</Text>
+    </RequestFrame>
   );
 }
 

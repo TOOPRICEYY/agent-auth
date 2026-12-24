@@ -16,6 +16,7 @@ from agent_auth.approvals.channels.base import ChannelUnavailable
 from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Verdict
 from agent_auth.approvals.service import ApprovalService
+from agent_auth.approvals.turned_away import TurnedAway
 from agent_auth.policy.budget import PromptBudget, spend_from
 from agent_auth.policy.engine import PolicyEngine
 from conftest import both_roles, phone_decide_session
@@ -48,6 +49,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):  
         r.broker = SimpleNamespace(
             policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices, defaults=None,
             agent_fills=wishes, links=Links(tmp_path / "links.json", audit), page_budget=budget,
+            turned_away=TurnedAway(tmp_path / "turned-away.json"),
             approvals=ApprovalService(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[r.logins], audit=audit),
             handovers=handover.Handovers(broker_id="brk_test", key=BROKER_KEY, devices=devices, channels=[r.sessions],
                                          audit=audit, may_approve=ANYONE, on_never=wishes.block),

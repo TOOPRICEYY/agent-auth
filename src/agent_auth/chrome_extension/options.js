@@ -1,5 +1,6 @@
 import { createKeys, ensureKeys, renameKeys } from "./keys.js";
 import { b64uEncode, browserCardUri } from "./lib.js";
+import { isAllowed, showSwitch } from "./private_window.js";
 import { encode } from "./vendor/uqr.js";
 
 const canvas = document.getElementById("qr");
@@ -38,9 +39,15 @@ reset.addEventListener("click", async () => {
   draw(await createKeys());
 });
 
-chrome.extension.isAllowedIncognitoAccess().then((yes) => {
-  document.getElementById("incognito").textContent = yes ? "Allowed for agent-auth." : "Not allowed yet: such sites cannot be signed in to by phone alone.";
-});
+const showAllowed = async () => {
+  const yes = await isAllowed();
+  document.getElementById("switch").hidden = yes;
+  const line = document.getElementById("incognito");
+  line.className = yes ? "" : "warn";
+  line.textContent = yes ? "On for agent-auth. Nothing to do." : "Off. Turn it on to finish setting up: until then some sites cannot be signed in to by phone alone.";
+};
+showAllowed();
+document.getElementById("switch").addEventListener("click", showSwitch);
 
 // -- where the agent may ask ------------------------------------------------------
 //

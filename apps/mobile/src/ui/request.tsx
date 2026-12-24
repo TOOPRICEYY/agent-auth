@@ -1,16 +1,15 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { useFocusEffect } from "expo-router";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
-import { pageLine } from "@/fill/ask";
 import { codeFrom, codeOfAnother } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
 import { ago } from "./controls";
+import { useReveal } from "./reveal";
 import { useTheme } from "./theme";
 
 /** The parts every request screen is built from, so the five look and behave the same. */
@@ -111,23 +110,10 @@ export function UnreachableView({ computers, onRetry }: { computers: string[]; o
   );
 }
 
-/** The screen after an answer went out. Good news closes itself; anything to read waits for Done. */
-export function SentView({ title, body, autoClose }: { title: string; body?: string; autoClose?: boolean }) {
+/** The screen after an answer that ends it, with something to read. After a yes the sign-in goes on: approvals/NextRequest.tsx. */
+export function SentView({ title, body }: { title: string; body?: string }) {
   const theme = useTheme();
-  // Only while it is the screen in front: closing goes back to the list, and
-  // would take a request that has just been opened on top of this one with it.
-  // Uncovered again it has nothing left to say, and would read as if that
-  // other request had been answered.
-  const shown = useRef(false);
   useAnnounce(body ? `${title}. ${body}` : title);
-  useFocusEffect(
-    useCallback(() => {
-      if (!autoClose) return;
-      const timer = setTimeout(goHome, shown.current ? 0 : 1500);
-      shown.current = true;
-      return () => clearTimeout(timer);
-    }, [autoClose]),
-  );
   return (
     <Centered>
       <Text style={[rs.title, { color: theme.text }]}>{title}</Text>
@@ -198,24 +184,6 @@ export function Card({ children, tone }: { children: ReactNode; tone?: "plain" |
   return <View style={[rs.card, { backgroundColor: tone === "warn" ? theme.warnBg : theme.card, borderColor: border }]}>{children}</View>;
 }
 
-/**
- * The reason a request came with, in the asker's own words, right above the buttons, so that they are on screen
- * when the person answers. Set larger than the text around them because they
- * are the only part that says what this request is for.
- */
-export function ReasonCard({ reason, label = "The agent says (unverified)" }: { reason: string | undefined; label?: string }) {
-  const theme = useTheme();
-  const said = pageLine(reason);
-  return (
-    <Card tone="warn">
-      <Text style={[rs.label, { color: theme.warnText }]}>{label}</Text>
-      <Text style={[rs.body, rs.left, said ? rs.said : null, { color: theme.warnText }]} selectable>
-        {said ? `“${said}”` : "No reason was given."}
-      </Text>
-    </Card>
-  );
-}
-
 /** In place of Approve, on a phone that holds no key for this login (approvals/decide.ts, lacksKeys). */
 export function NoKeysCard() {
   const theme = useTheme();
@@ -249,8 +217,9 @@ export function ForeignCode({ domain }: { domain: string | null }) {
   return <ErrorText text={domain && `That message says its code is for ${domain}, not for this site, so it was not used. If this site asked for it, deny.`} />;
 }
 
-export function OtpInput({ value, onChange, origins }: { value: string; onChange: (v: string) => void; origins: string[] }) {
+export function OtpInput({ value, onChange, origins, focus }: { value: string; onChange: (v: string) => void; origins: string[]; focus?: boolean }) {
   const theme = useTheme();
+  const reveal = useReveal();
   const { enter, foreign } = useCodeEntry(origins, onChange);
   return (
     <Card>
@@ -260,6 +229,8 @@ export function OtpInput({ value, onChange, origins }: { value: string; onChange
       <TextInput
         value={value}
         onChangeText={enter}
+        autoFocus={focus}
+        onFocus={reveal}
         keyboardType="number-pad"
         returnKeyType="done"
         textContentType="oneTimeCode"
@@ -277,9 +248,9 @@ export function OtpInput({ value, onChange, origins }: { value: string; onChange
 }
 
 /** The code a request asks for: worked out by this phone if it holds the login's seed, with typing one as the way out. */
-export function CodeCard(props: { own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void; origins: string[] }) {
+export function CodeCard(props: { focus?: boolean; own: boolean; typing: boolean; onType: () => void; value: string; onChange: (v: string) => void; origins: string[] }) {
   const theme = useTheme();
-  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} origins={props.origins} />;
+  if (!props.own || props.typing) return <OtpInput value={props.value} onChange={props.onChange} origins={props.origins} focus={props.focus} />;
   return (
     <Card>
       <Text style={[rs.label, { color: theme.muted }]}>Authenticator code</Text>
@@ -383,7 +354,6 @@ export const rs = StyleSheet.create({
   body: { fontSize: 16, textAlign: "center" },
   left: { textAlign: "left" },
   bold: { fontWeight: "700" },
-  said: { fontSize: 19, lineHeight: 26, fontWeight: "600" },
   small: { fontSize: 13 },
   card: { padding: 16, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, gap: 8 },
   otp: { fontSize: 28, letterSpacing: 6, borderWidth: 1, borderRadius: 10, padding: 12, textAlign: "center" },
