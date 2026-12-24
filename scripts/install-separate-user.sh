@@ -172,7 +172,7 @@ if [ "$UNINSTALL" = "1" ]; then
   stop_broker
   rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
-  rm -rf "$PREFIX" "$PREFIX.previous" "$PREFIX".broken.*
+  rm -rf "$PREFIX" "$PREFIX.previous" "$PREFIX".broken.* "$PREFIX".kept*
   rm -f "$RELAY_LOG"
   echo "Removed the sudoers rule, the config and $PREFIX."
   echo "The vault and keys are still in $SERVICE_HOME, owned by $SERVICE_USER. Delete them yourself if you mean to."
@@ -307,7 +307,9 @@ NEW_CODE=0
 SETTLED=0
 # What this script writes outside $PREFIX before that is known. The vault, the
 # phones and the relay's mailboxes are not here: no step of this script changes them.
-KEPT=""
+# The folder is there, beside $PREVIOUS, for exactly as long as the old version
+# may have to come back: also after a power cut, when this is run again.
+KEPT="$PREFIX.kept"
 KEPT_FILES="$SUDOERS $BROKER_PLIST $RELAY_PLIST $RELAY_UNIT $CONFIG_DIR/client.json $CONFIG_DIR/client.token \
   $CONFIG_DIR/browser.token $CONFIG_DIR/relay.json $CONFIG_DIR/relay-apns"
 answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -317,8 +319,8 @@ go_back() {  # the new version is in place but does not work: the one before, as
   stop_broker || true
   rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
   if [ -e "$PREFIX" ] || ! mv "$PREVIOUS" "$PREFIX"; then
-    echo "$PREFIX could not be cleared. The version that was here before is in $PREVIOUS." >&2
-    return 0
+    echo "$PREFIX could not be cleared. The version that was here before is in $PREVIOUS." >&2 || true
+    return 1
   fi
   for f in $KEPT_FILES; do
     if [ -f "$KEPT$f" ]; then cp -p "$KEPT$f" "$f" || true; else rm -f "$f" || true; fi
@@ -332,34 +334,60 @@ go_back() {  # the new version is in place but does not work: the one before, as
     systemctl enable agent-auth-relay.service >/dev/null 2>&1 || true
     systemctl restart agent-auth-relay.service || true
   fi
-  echo "" >&2
-  echo "The new version was taken out again. The one that was here before is back in place and was started again." >&2
+  echo "The new version was taken out again. The one that was here before is back in place." >&2 || true
+}
+let_go() {  # nothing has to come back any more; in one step, so that half a folder is never taken for a whole one
+  [ ! -d "$KEPT" ] || mv "$KEPT" "$KEPT.gone" || true
+  rm -rf "$KEPT.gone" || true
 }
 BUILD=""
 BOOT_BEFORE=""
+# Whoever can write to the folder $PREFIX is in could swap what is kept there.
+mkdir -p "$(dirname "$PREFIX")"
+if as_owner "$LOGIN_USER" /bin/test -w "$(dirname "$PREFIX")"; then
+  echo "Refusing to continue: $LOGIN_USER can modify $(dirname "$PREFIX"), so also what the broker would run." >&2
+  exit 1
+fi
+rm -rf "$KEPT.new" "$KEPT.gone"
+if [ -d "$KEPT" ] && [ -d "$PREVIOUS" ]; then
+  echo "    The last install was cut off before its new version was known to work."
+  go_back || exit 1
+  for f in $(seq 1 60); do  # so that it counts below as one that worked
+    if { [ ! -f "$RELAY_PLIST" ] && [ ! -f "$RELAY_UNIT" ]; } || answers "$RELAY_PORT"; then
+      if [ ! -f "$BROKER_PLIST" ] || answers "$PORT"; then break; fi
+    fi
+    [ "$(uname -s)" = "Darwin" ] || [ -d /run/systemd/system ] || break  # nothing here starts them
+    sleep 1
+  done
+fi
+let_go
 if [ -d "$PREVIOUS" ]; then  # left by a run that was cut off (a power cut, say)
   if [ -x "$BINARY" ]; then rm -rf "$PREVIOUS"; else rm -rf "$PREFIX"; mv "$PREVIOUS" "$PREFIX"; fi
 fi
 tidy_up() {
   local result=$?
   trap - EXIT
+  # A second Ctrl-C, or the terminal closing, must not stop this half way.
+  trap '' INT TERM HUP PIPE
   # Nothing in here may stop it: what follows brings the previous version back.
   # A build that was cut off may still be writing (hence stopping it first).
   if [ -n "$BUILD" ]; then
     ( stop_builder ) 2>/dev/null || true
     rm -rf "$BUILD" || true
   fi
-  if [ "$NEW_CODE" = "1" ] && [ "$SETTLED" = "0" ] && [ -d "$PREVIOUS" ]; then go_back; fi
-  [ -z "$KEPT" ] || rm -rf "$KEPT" || true
+  if [ "$NEW_CODE" = "1" ] && [ "$SETTLED" = "0" ] && [ -d "$PREVIOUS" ]; then
+    if go_back; then let_go; fi
+  fi
   if [ "$NEW_CODE" = "0" ] && [ -d "$PREVIOUS" ]; then
     rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
-    echo "" >&2
     if [ ! -e "$PREFIX" ] && mv "$PREVIOUS" "$PREFIX"; then
-      echo "The new version was not installed. The one that was here before is back in place." >&2
+      let_go
+      echo "The new version was not installed. The one that was here before is back in place." >&2 || true
     else
-      echo "The new version was not installed, and $PREFIX could not be cleared. The one that was here before is in $PREVIOUS." >&2
+      echo "The new version was not installed, and $PREFIX could not be cleared. The one that was here before is in $PREVIOUS." >&2 || true
     fi
   fi
+  [ -d "$PREVIOUS" ] || let_go
   if [ "$result" != "0" ] && [ -n "$BOOT_BEFORE" ] && [ ! -f "$BROKER_PLIST" ] && [ -x "$BINARY" ]; then
     printf '%s\n' "$BOOT_BEFORE" > "$BROKER_PLIST"
     chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
@@ -373,10 +401,11 @@ trap tidy_up EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-KEPT="$(mktemp -d)"  # root's alone
+mkdir -m 700 "$KEPT.new"
 for f in $KEPT_FILES; do
-  if [ -f "$f" ] && [ ! -L "$f" ]; then mkdir -p "$KEPT$(dirname "$f")"; cp -p "$f" "$KEPT$f"; fi
+  if [ -f "$f" ] && [ ! -L "$f" ]; then mkdir -p "$KEPT.new$(dirname "$f")"; cp -p "$f" "$KEPT.new$f"; fi
 done
+mv "$KEPT.new" "$KEPT"
 # Only what worked before can show that the new version is what broke it.
 RELAY_ANSWERED=0; BROKER_ANSWERED=0
 if [ -f "$RELAY_PLIST" ] || [ -f "$RELAY_UNIT" ]; then if answers "$RELAY_PORT"; then RELAY_ANSWERED=1; fi; fi
@@ -520,7 +549,6 @@ if [ -x "$BINARY" ]; then mv "$PREFIX" "$PREVIOUS"; else rm -rf "$PREFIX"; fi
 # rights that new files inherit from the folder above (an access control list
 # on /opt, say) could otherwise let anyone change them meanwhile.
 # The list goes first, so that nothing made in here gets it, by updates neither.
-mkdir -p "$(dirname "$PREFIX")"
 mkdir -m 700 "$PREFIX"
 if [ "$(uname -s)" = "Darwin" ]; then
   /bin/chmod -N "$PREFIX"
@@ -969,6 +997,7 @@ fi
 
 # From here on the new version stays.
 SETTLED=1
+let_go
 rm -rf "$PREVIOUS"
 
 UPDATE_NOTE=""

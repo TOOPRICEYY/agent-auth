@@ -341,7 +341,10 @@ def tls_context():
 def healthy(base_url: str, timeout: float = 3) -> bool:
     try:
         context = tls_context() if base_url.startswith("https:") else None
-        with urllib.request.urlopen(f"{base_url}/healthz", timeout=timeout, context=context) as r:
+        # This computer itself is never asked through a proxy, which macOS may have set for everything.
+        proxies = [urllib.request.ProxyHandler({})] if base_url.startswith("http://127.0.0.1:") else []
+        ask = urllib.request.build_opener(*proxies, urllib.request.HTTPSHandler(context=context))
+        with ask.open(f"{base_url}/healthz", timeout=timeout) as r:
             return r.status == 200
     except (OSError, urllib.error.URLError, ValueError):
         return False

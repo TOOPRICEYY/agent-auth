@@ -83,9 +83,11 @@ Run the installer again from a fresh clone, or set up
 and never sit at the computer for it again. That adds one part that runs as
 root, the updater.
 
-The version that was there is set aside until the new one's relay and broker
-answer. If they do not, and the old ones did, the installer puts the old
-version back with its service definitions, starts it, and says so. The vault,
+The version that was there is set aside until the new one's relay answers, and
+on a Mac its broker (on Linux an agent starts that later). If they do not, and
+the old ones did, the installer puts the old version back with its service
+definitions, starts it, and says so. It does the same when it is interrupted,
+and after a power cut when it is run again. The vault,
 the paired phones and the relay's mailboxes stay where they are throughout.
 `tests/upgrade_e2e.py` does this with an install in use, on a Mac too.
 

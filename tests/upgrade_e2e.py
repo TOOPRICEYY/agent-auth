@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -78,6 +79,10 @@ def tree(name: str, commit: str | None = None) -> Path:
     return to
 
 
+def left_beside() -> list[str]:
+    return sorted(p.name for p in Path("/opt").glob("agent-auth?*"))
+
+
 class Machine:
     def __init__(self):
         self.ca, cert, key = w.make_ca(w.WORK / "pki")
@@ -97,6 +102,23 @@ class Machine:
         assert check or r.returncode != 0, "this version should not have been accepted"
         self.after_install()
         return out
+
+    def cut_off(self, src: Path, *signals: int) -> None:
+        """The installer, stopped once the new version's files are in place and before anything of it is known to work."""
+        if self.relay:
+            self.relay.terminate()
+            self.relay = None
+        log = w.OUT / f"cut-off-{time.time():.0f}.log"
+        with log.open("w") as out:
+            p = subprocess.Popen(
+                [str(src / "scripts/install-separate-user.sh"), "--user", w.AGENT, "--relay-url", w.RELAY_URL],
+                stdout=out, stderr=out, start_new_session=True, cwd="/")
+            w.until(lambda: "==> 5/5" in log.read_text() or p.poll() is not None, 900, "the installer's last step", every=0.02)
+            for s in signals:
+                assert p.poll() is None, log.read_text()[-2000:]
+                os.killpg(p.pid, s)
+                time.sleep(0.3)
+            assert p.wait(120) in (130, -signal.SIGKILL), log.read_text()[-2000:]
 
     def after_install(self) -> None:
         w.trust_ca_in_certifi(self.ca)
@@ -229,7 +251,13 @@ def main() -> None:
     sign_ins(m, site, key_site, phone, "the old version")
     before = holds()
 
-    # A new version that does not work, first: the one in use has to be back by itself.
+    # Interrupted twice while it puts the new version into service, as an impatient person does.
+    m.cut_off(new, signal.SIGINT, signal.SIGINT)
+    assert not Path("/opt/agent-auth/versions").exists() and not left_beside()
+    m.after_install()
+    same(before, holds(), "interrupted twice")
+
+    # A new version that does not work: the one in use has to be back by itself.
     if SERVICES:
         broken = {"relay": "services/relay/src/agent_auth_relay/app.py", **({"broker": "src/agent_auth/daemon.py"} if w.MAC else {})}
         for what, file in broken.items():
@@ -239,19 +267,22 @@ def main() -> None:
             assert (bad / file).read_text() != text
             out = m.install(bad, check=False)
             assert f"new version's {what} does not answer" in out and "back in place" in out, out[-2000:]
-            assert not Path("/opt/agent-auth/versions").exists() and not Path("/opt/agent-auth.previous").exists()
+            assert not Path("/opt/agent-auth/versions").exists() and not left_beside()
             same(before, holds(), f"a new version whose {what} does not start was taken out again")
         sign_ins(m, site, key_site, phone, "after a new version that did not work")
         before = holds()
     else:
         print("--  no systemd or launchd here: a relay or broker that does not start is not tried")
 
-    # The upgrade, with the code the phone shows.
+    # A power cut at that point, then the upgrade, with the code the phone shows.
+    m.cut_off(new, signal.SIGKILL)
+    assert left_beside() == ["agent-auth.kept", "agent-auth.previous"], left_beside()
     owner = json.loads((w.S_HOME / "devices.json").read_text())
     public_key = re.search(r'"public_key": ?"([^"]+)"', json.dumps(owner))[1]
     out = m.install(new, "--updates-from", key_code(public_key))
     assert not SERVICES or "NOT FINISHED" not in out, out[-2000:]
-    same(before, holds(), "upgraded")
+    assert "was cut off" in out and "back in place" in out and not left_beside(), out[-2000:]
+    same(before, holds(), "upgraded, after a power cut in the middle of it")
     assert (was_loaded / "manifest.json").exists(), f"Chrome loaded the extension from {was_loaded}, which is gone"
     said("the folder Chrome loaded the extension from is still there")
     sign_ins(m, site, key_site, phone, "upgraded")
