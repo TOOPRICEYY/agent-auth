@@ -88,6 +88,8 @@ class Wish:
     fields: dict | None = None  # what the agent pointed out on the page (approvals/fill.py, agents_fields)
     texted: bool = False  # it has: this question is for the texted code
     privately: bool = False  # it goes on in a window of the extension's own, which the agent cannot look into
+    after_notice: list[str] | None = None  # set while the site's notice before its form is the question: what to ask for then
+    form_at: str = ""  # the page with the form in the owner's tab, where another one was opened to get to it
     may_go_private: bool = False  # agent-auth's own browser was turned away, or its session may be
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
@@ -473,6 +475,34 @@ class AgentFills:
         wish.claimed = wish.follows = False
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.privately", wish=wish.id, origin=wish.origin, methods=methods)
+        return wish
+
+    def notice(self, wish_id: str, ask: dict | None) -> Wish:
+        """In the private window the site wants a yes before it shows its form: put that to the owner, in its words.
+
+        Before any login was asked for, so nothing has been released. Without `ask`: it was answered and the form is
+        there, so the request is for the login again.
+        """
+        wish = self._wish
+        answered = wish is not None and wish.after_notice is not None and wish.claimed and wish.answered
+        if (
+            wish is None
+            or wish.id != wish_id
+            or wish.outcome.done()
+            or self._clock() >= wish.expires_at
+            or not wish.privately
+            or wish.follows
+            or not (answered or (ask is not None and wish.after_notice is None and not wish.claimed))
+            or (ask is not None and (ask["inputs"] or wish.asks >= MOST_ASKS))
+        ):
+            raise AgentFillRefused("no such request from the agent is waiting")
+        login = wish.after_notice or wish.methods
+        wish.after_notice, wish.methods = (login, ["otp"]) if ask else (None, login)
+        wish.ask, wish.asks = ask, wish.asks + (ask is not None)
+        wish.claimed = wish.answered = False
+        wish.moved = asyncio.Event()
+        wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
+        self._audit.append("agent_fill.notice", wish=wish.id, origin=wish.origin, asked=ask is not None)
         return wish
 
     def goes_on(self, wish: Wish) -> None:
