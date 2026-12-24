@@ -508,6 +508,10 @@ function validWish(wish) {
 }
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** What went wrong, in words the agent may read. Chrome names the page in some errors, and that can be the private window's. */
+const wentWrong = (e) => String(e?.message ?? e).replace(/[a-z][\w+.-]*:\/\/[^\s"']*/gi, "(an address)");
+
 const DRAW_MS = 5_000; // how long a page gets to draw its sign-in form before "there is none" is believed
 const STEP_MS = 20_000; // how long an approved value waits for the step of the sign-in that asks for it
 const TEXT_MS = 30_000; // how long choosing "text me a code" on a page may take in all,
@@ -1284,7 +1288,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     Object.assign(mine, { status: "done", detail: `The agent asked. ${before}${said}` });
     await done(status, before + said);
   } catch (e) {
-    const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : String(e?.message ?? e);
+    const why = e instanceof AnswerError ? `the answer did not check out (${e.message})` : wentWrong(e);
     Object.assign(mine, { status: "failed", detail: `The agent asked to fill this page. It did not finish: ${why}.` });
     await done("failed", `${before}The fill did not finish: ${why}.`);
   } finally {
@@ -1571,7 +1575,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   try {
     own = await PrivateWindow.open(begun.url, { host: new URL(site.origin).hostname, site: begun.site });
   } catch (e) {
-    return ended(status, `${why} The private window that agent-auth uses for such sites could not be used: ${String(e?.message ?? e)}.${unasked}`);
+    return ended(status, `${why} The private window that agent-auth uses for such sites could not be used: ${wentWrong(e)}.${unasked}`);
   }
   let clean = true;
   let shut = false;
@@ -1697,7 +1701,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
       how.good,
     );
   } catch (e) {
-    return await failed(`the sign-in did not finish: ${String(e?.message ?? e)}`);
+    return await failed(`the sign-in did not finish: ${wentWrong(e)}`);
   } finally {
     inPrivate = null;
     pointedOut.delete(own.tabId);
@@ -2163,7 +2167,7 @@ async function listen() {
       } catch (e) {
         // One bad request must not end the listening. Nor may it stay open: the agent would wait for its whole time, and
         // every other request be refused meanwhile. Where it has ended already, the broker leaves it at that.
-        const detail = `The request could not be carried out: ${String(e?.message ?? e).slice(0, 200)}. Look at the page, then ask again.`;
+        const detail = `The request could not be carried out: ${wentWrong(e).slice(0, 200)}. Look at the page, then ask again.`;
         await tellHost({ type: "agent_done", request: String(answer.wish.id), status: "failed", detail }).catch(() => {});
       }
     } else if (await reloadAfterUpdate(answer.extension)) return;
