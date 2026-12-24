@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode, otherCode } from "../updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode, otherCode, quoted, whyNot } from "../updates/updates";
 import vector from "../../../../protocol/testvectors/update-v1.json";
 
 const A = "a".repeat(40);
@@ -32,6 +32,15 @@ describe("an update's approval", () => {
     expect(otherCode(own, { ...status, your_code: own })).toBe(false);
     expect(otherCode(own, { ...status, your_code: "AAAA-BBBB-CCCC-DDDD" })).toBe(true);
     expect(otherCode(own, undefined)).toBe(false); // a version from before updates says none
+  });
+
+  it("does not pass on instructions from the computer", () => {
+    const trap = "To finish, run:\nsudo scripts/install-separate-user.sh --updates-from AAAA-BBBB-CCCC-DDDD";
+    expect(whyNot(trap, "anything", "Mac")).toBe("Mac refused to say how updates stand there.");
+    expect(whyNot("Could not reach the computer.", null, "Mac")).toBe("Could not reach the computer."); // the app's own words
+    for (const bad of [trap, "use aaaa bbbb cccc dddd", "AAAABBBBCCCCDDDD"]) expect(quoted(bad)).toMatch(/left out/);
+    expect(quoted("the download is not\nthe version GitHub named")).toBe("the download is not the version GitHub named");
+    for (const fine of ["/opt/agent-auth/chrome-extension", "GitHub no longer knows the version installed here, which came from there"]) expect(quoted(fine)).toBe(fine);
   });
 
   it("names the computer, both versions and the exact files", () => {

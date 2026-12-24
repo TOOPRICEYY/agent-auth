@@ -8,7 +8,7 @@ import { Alert, RefreshControl, ScrollView, Text } from "react-native";
 import { explain, useComputer, useRead, useWrite } from "@/admin/hooks";
 import { loadIdentity } from "@/storage/identity";
 import { computerLabel } from "@/storage/pairingStore";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, keyCode, otherCode, short, testsSaid } from "@/updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, keyCode, otherCode, quoted, short, testsSaid, whyNot } from "@/updates/updates";
 import { Banner, Button, Heading, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -26,9 +26,11 @@ export default function Updates() {
   const [problem, setProblem] = useState<string | null>(null);
   const [checked, setChecked] = useState<{ of: string; said: Checked }>();
   // Worked out here from this phone's own key, never taken from the computer (see `otherCode`).
-  const [code, setCode] = useState<string>();
+  const [code, setCode] = useState<string | null>();
   useEffect(() => {
-    void loadIdentity().then(async (me) => me && setCode(keyCode(await me.key.publicKey()))).catch(() => undefined);
+    void loadIdentity()
+      .then(async (me) => setCode(me ? keyCode(await me.key.publicKey()) : null))
+      .catch(() => setCode(null));
   }, []);
   const here = useRef(true);
   useEffect(() => {
@@ -40,6 +42,8 @@ export default function Updates() {
   const offer = s?.offer ?? null;
   // A version from before this screen: the same command brings it up to date and switches this on.
   const older = status.code === "unknown_op";
+  // It cannot say whether the command fits there; whether agent-auth has a user of its own, it can.
+  const there = useRead<{ isolation: string }>(client, "status.get", undefined, older);
   const lies = !older && !!code && otherCode(code, s);
   const name = pairing ? computerLabel(pairing) : "this computer";
   const build = Number(Application.nativeBuildVersion) || null;
@@ -136,14 +140,14 @@ export default function Updates() {
       contentContainerStyle={styles.screen}
       refreshControl={<RefreshControl refreshing={status.loading && s !== undefined && waitingFor === null} onRefresh={status.reload} />}
     >
-      <Banner text={waitingFor ? null : ((older ? null : status.error) ?? write.error ?? problem)} />
+      <Banner text={waitingFor ? null : ((older ? there.error && whyNot(there.error, there.code, name) : whyNot(status.error, status.code, name)) ?? write.error ?? problem)} />
       {lies ? (
-        <Banner text={`${name} names another code for this phone than the phone's own key has. Something there may not be telling the truth. Do not use a code from the computer, and find out why before you set this up.`} />
+        <Banner text={`${name} names another code for this phone than the phone's own key has. Something there may not be telling the truth. Do not use a code from the computer, and find out why before you install or approve anything there.`} />
       ) : null}
       {older ? (
-        <SetUp name={name} code={code} older />
+        there.data ? <SetUp name={name} code={code} possible={there.data.isolation === "separate-user"} older /> : <Asking loading={there.loading} />
       ) : !s ? (
-        <Text style={{ color: theme.muted }}>{status.loading ? "Asking the computer…" : ""}</Text>
+        <Asking loading={status.loading} />
       ) : !s.set_up ? (
         lies ? null : <SetUp name={name} code={code} possible={s.possible} />
       ) : (
@@ -151,9 +155,9 @@ export default function Updates() {
           <LastTime status={s} />
           <Heading>Installed</Heading>
           <Row title={`Version ${short(s.installed?.commit)}`} detail={s.installed?.at ? `Since ${ago(s.installed.at)}` : undefined} />
-          <Row title="Updates come from" detail={`${s.repo}, ${s.branch} branch`} />
-          <Row title="Who may start one" detail={s.you_may ? "This phone only" : (s.who_may ?? []).join(", ")} />
-          {s.you_may || !code ? null : (
+          <Row title="Updates come from" detail={quoted(`${s.repo}, ${s.branch} branch`)} />
+          <Row title="Who may start one" detail={s.you_may ? "This phone only" : quoted((s.who_may ?? []).join(", "))} />
+          {s.you_may || !code || lies ? null : (
             <Text style={{ color: theme.muted }}>This phone can look, but not update. To change that, run the installer at the computer with this phone's code: {code}</Text>
           )}
 
@@ -161,7 +165,7 @@ export default function Updates() {
           {waitingFor === "install" || underWay ? (
             <Banner tone="ok" text={`${name} is updating. This takes a few minutes, and it stops answering for a moment while it restarts.`} />
           ) : offer ? (
-            <Offered offer={offer} said={said} build={build} busy={busy} may={!!s.you_may} onInstall={() => void approve("install")} />
+            <Offered offer={offer} said={said} build={build} busy={busy} may={!!s.you_may && !lies} onInstall={() => void approve("install")} />
           ) : (
             <Text style={{ color: theme.muted }}>
               {s.error ? "" : upToDate ? `Nothing newer when last looked, ${ago(s.checked_at ?? 0)}.` : s.checked_at ? "Look again to see whether there is a newer one." : "Not looked yet. The computer never looks by itself."}
@@ -170,10 +174,10 @@ export default function Updates() {
           {s.phase === "installing" && !underWay && waitingFor === null ? (
             <Banner text="An update there did not finish. Look for a newer version: that starts the updater again, and it puts things in order first." />
           ) : null}
-          {s.error && !(s.last?.action === "refused" && s.last.detail === s.error) ? <Banner text={`The last look did not work: ${s.error}.`} /> : null}
+          {s.error && !(s.last?.action === "refused" && s.last.detail === s.error) ? <Banner text={`The last look did not work. The computer says: ${quoted(s.error)}.`} /> : null}
           <Button label="Look for a newer version" busy={waitingFor === "check"} disabled={busy} onPress={() => void look()} />
 
-          {s.previous && s.you_may ? (
+          {s.previous && s.you_may && !lies ? (
             <>
               <Heading>Version before</Heading>
               <Row title={`Version ${short(s.previous.commit)}`} detail="Still on the computer" />
@@ -190,10 +194,10 @@ export default function Updates() {
 function LastTime({ status }: { status: UpdateStatus }) {
   const last = status.last;
   if (!last || Date.now() / 1000 - last.at > 7 * 86400) return null;
-  if (last.action === "refused") return <Banner text={`Not installed, ${ago(last.at)}: ${last.detail}.`} />;
-  if (!last.ok) return <Banner text={`Version ${short(last.to)} was not kept, ${ago(last.at)}. ${last.detail}`} />;
+  if (last.action === "refused") return <Banner text={`Not installed, ${ago(last.at)}. The computer says: ${quoted(last.detail)}.`} />;
+  if (!last.ok) return <Banner text={`Version ${short(last.to)} was not kept, ${ago(last.at)}. ${quoted(last.detail)}`} />;
   const words = last.action === "rollback" ? `Back on version ${short(last.to)}` : `Updated to version ${short(last.to)}`;
-  return <Banner tone="ok" text={`${words}, ${ago(last.at)}.${last.detail ? ` ${last.detail}` : ""}`} />;
+  return <Banner tone="ok" text={`${words}, ${ago(last.at)}.${last.detail ? ` ${quoted(last.detail)}` : ""}`} />;
 }
 
 function Offered(props: { offer: Offer; said: Checked | undefined; build: number | null; busy: boolean; may: boolean; onInstall: () => void }) {
@@ -218,7 +222,7 @@ function Offered(props: { offer: Offer; said: Checked | undefined; build: number
       />
       {stop ? <Banner text={stop} /> : cautions(offer, said).map((line) => <Banner key={line} text={line} />)}
       {shown.map((c) => (
-        <Row key={c.sha} title={c.title || short(c.sha)} detail={`${c.by} · ${c.sha.slice(0, 7)}`} />
+        <Row key={c.sha} title={quoted(c.title) || short(c.sha)} detail={quoted(`${c.by} · ${c.sha.slice(0, 7)}`)} />
       ))}
       {list.length > shown.length ? <Button label={`Show all ${list.length}`} onPress={() => setAll(true)} /> : null}
       {list.length ? <Text style={{ color: theme.muted }}>The titles are what the authors wrote. Install only what you expect to see here.</Text> : null}
@@ -227,17 +231,23 @@ function Offered(props: { offer: Offer; said: Checked | undefined; build: number
   );
 }
 
-function SetUp({ name, code, possible = true, older = false }: { name: string; code: string | undefined; possible?: boolean; older?: boolean }) {
+function Asking({ loading }: { loading: boolean }) {
+  const theme = useTheme();
+  return <Text style={{ color: theme.muted }}>{loading ? "Asking the computer…" : ""}</Text>;
+}
+
+function SetUp({ name, code, possible = true, older = false }: { name: string; code: string | null | undefined; possible?: boolean; older?: boolean }) {
   const theme = useTheme();
   const [copied, setCopied] = useState(false);
   const command = `sudo scripts/install-separate-user.sh --updates-from ${code}`;
   if (!possible) {
     return (
       <Text style={{ color: theme.muted }}>
-        Updating from this phone needs agent-auth to run as its own user on {name}, so that nothing else there can change it. It runs as your user now.
+        {older ? `agent-auth on ${name} is from before updates by phone. ` : ""}Updating from this phone needs agent-auth to run as its own user on {name}, so that nothing else there can change it. It runs as your user now.
       </Text>
     );
   }
+  if (code === null) return <Banner text="This phone's own key could not be read, so it has no code to show. Close the app and open it again." />;
   if (!code) return null;
   return (
     <>
@@ -269,10 +279,10 @@ function Chromes({ status }: { status: UpdateStatus }) {
     <>
       <Heading>Chrome extension</Heading>
       {rows.map((b) => (
-        <Row key={b.name} title={b.name} detail={extensionLine(b)} />
+        <Row key={b.name} title={quoted(b.name)} detail={extensionLine(b)} />
       ))}
       {other ? (
-        <Text style={{ color: theme.muted }}>In that Chrome, once: open chrome://extensions, choose Load unpacked, and pick {status.extension?.folder}. From then on it follows updates by itself.</Text>
+        <Text style={{ color: theme.muted }}>In that Chrome, once: open chrome://extensions, choose Load unpacked, and pick {quoted(status.extension?.folder)}. From then on it follows updates by itself.</Text>
       ) : null}
     </>
   );

@@ -95,6 +95,24 @@ export interface UpdateApproval {
  */
 export const otherCode = (own: string, status: UpdateStatus | undefined): boolean => !!status?.your_code && status.your_code !== own;
 
+/** Refusals the app has words of its own for (`explain`). */
+const OWN_WORDS = new Set(["unknown_device", "not_confirmed", "owner_only", "too_large", "expired"]);
+
+/**
+ * Why nothing can be shown, never in the computer's words: on the screen that
+ * says what to type there as root, those could be somebody else's instructions.
+ */
+export function whyNot(error: string | null, code: string | null, name: string): string | null {
+  if (!error || code === null || OWN_WORDS.has(code)) return error;
+  return `${name} refused to say how updates stand there.`;
+}
+
+/** The computer's words, shown as such: one short line, and nothing in it that could pass for a code or the command. */
+export function quoted(text: string | undefined): string {
+  const line = (text ?? "").replace(/[\p{C}\p{Z}\s]+/gu, " ").trim().slice(0, 300);
+  return /\bsudo\b|--updates|\.sh\b|\b[A-Z2-7]{4}(\W+[A-Z2-7]{4}){3}\b|\b[A-Z2-7]{16}\b/i.test(line) ? "(left out: it looks like an instruction)" : line;
+}
+
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /** 16 letters for this phone's key: the first 80 bits of its SHA-256. Typed at the computer once, to name this phone. */
