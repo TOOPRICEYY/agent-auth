@@ -11,6 +11,9 @@
 #   sudo scripts/install-separate-user.sh --no-relay      no relay on this computer (yours runs elsewhere)
 #   sudo scripts/install-separate-user.sh --relay-apns-key ~/AuthKey_XXXXXXXXXX.p8 --relay-apns-team TEAMID
 #                                          push straight to Apple; the key moves to the relay's account
+#   sudo scripts/install-separate-user.sh --updates-from CODE
+#                                          let the phone that shows this code update agent-auth here
+#                                          (docs/UPDATES.md); kept on later runs. --no-updates turns it off
 #   sudo scripts/install-separate-user.sh --uninstall     remove the rule, config and code (keeps the vault and the account)
 #
 # What it does, all of it visible below:
@@ -55,14 +58,21 @@ RELAY_APNS_TOPIC=""
 RELAY_LABEL="com.agentauth.relay"
 RELAY_PLIST="/Library/LaunchDaemons/$RELAY_LABEL.plist"
 RELAY_UNIT="/etc/systemd/system/agent-auth-relay.service"
+UPDATES_FROM=""
+UPDATES=1
+UPDATER_LABEL="com.agentauth.updater"
+UPDATER_PLIST="/Library/LaunchDaemons/$UPDATER_LABEL.plist"
+UPDATER_UNIT="/etc/systemd/system/agent-auth-updater"
 BROKER_LABEL="com.agentauth.broker"
 BROKER_PLIST="/Library/LaunchDaemons/$BROKER_LABEL.plist"
 SOURCE="$(cd "$(dirname "$0")/.." && pwd)"
 case "$(uname -s)" in
   Darwin) SERVICE_USER="_agentauth"; SERVICE_HOME="/var/db/agent-auth"
-          RELAY_USER="_agentauthrelay"; RELAY_HOME="/var/db/agent-auth-relay" ;;
+          RELAY_USER="_agentauthrelay"; RELAY_HOME="/var/db/agent-auth-relay"
+          BUILD_USER="_agentauthbuild"; UPDATE_HOME="/var/db/agent-auth-update" ;;
   Linux)  SERVICE_USER="agentauth";  SERVICE_HOME="/var/lib/agent-auth"
-          RELAY_USER="agentauthrelay"; RELAY_HOME="/var/lib/agent-auth-relay" ;;
+          RELAY_USER="agentauthrelay"; RELAY_HOME="/var/lib/agent-auth-relay"
+          BUILD_USER="agentauthbuild"; UPDATE_HOME="/var/lib/agent-auth-update" ;;
   *) echo "Unsupported system: $(uname -s)" >&2; exit 1 ;;
 esac
 
@@ -83,8 +93,10 @@ while [ $# -gt 0 ]; do
     --relay-apns-key-id) RELAY_APNS_KEY_ID="$2"; shift 2 ;;
     --relay-apns-team) RELAY_APNS_TEAM="$2"; shift 2 ;;
     --relay-apns-topic) RELAY_APNS_TOPIC="$2"; shift 2 ;;
+    --updates-from) UPDATES_FROM="$2"; shift 2 ;;
+    --no-updates) UPDATES=0; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -119,7 +131,40 @@ stop_broker() {  # stop the broker: its boot service (macOS) and any broker star
   for _ in $(seq 1 40); do pgrep -U "$SERVICE_USER" -f "$PREFIX/.* serve( --wait)?\$" >/dev/null 2>&1 || break; sleep 0.25; done
 }
 
+stop_updater() {  # stop the updater's service; its definition stays, so that a failed install can start it again
+  if [ "$(uname -s)" = "Darwin" ]; then
+    launchctl bootout "system/$UPDATER_LABEL" 2>/dev/null || true
+    for _ in $(seq 1 40); do launchctl print "system/$UPDATER_LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+  elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
+    systemctl stop agent-auth-updater.path agent-auth-updater.service >/dev/null 2>&1 || true
+  fi
+}
+
+start_updater() {  # start the updater's service as it is defined, if it is
+  if [ "$(uname -s)" = "Darwin" ]; then
+    [ -f "$UPDATER_PLIST" ] || return 0
+    launchctl bootstrap system "$UPDATER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$UPDATER_PLIST"; }
+  elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
+    systemctl daemon-reload
+    systemctl enable agent-auth-updater.service >/dev/null 2>&1
+    systemctl enable --now agent-auth-updater.path >/dev/null 2>&1
+    systemctl start --no-block agent-auth-updater.service
+  fi
+}
+
+remove_updater() {
+  stop_updater
+  if [ "$(uname -s)" != "Darwin" ] && [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
+    systemctl disable agent-auth-updater.path agent-auth-updater.service >/dev/null 2>&1 || true
+  fi
+  rm -f "$UPDATER_PLIST" "$UPDATER_UNIT.path" "$UPDATER_UNIT.service"
+  [ -d /run/systemd/system ] && systemctl daemon-reload || true
+}
+
 if [ "$UNINSTALL" = "1" ]; then
+  remove_updater
+  rm -f "$CONFIG_DIR/update.json"
+  rm -rf "$UPDATE_HOME"
   stop_relay
   stop_broker
   rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
@@ -229,12 +274,16 @@ tidy_up() {
     chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
     launchctl bootstrap system "$BROKER_PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap system "$BROKER_PLIST"; } || true
   fi
+  # Without it no update could be approved from the phone, only made here.
+  [ "$result" = "0" ] || start_updater || true
   exit "$result"
 }
 trap tidy_up EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+# An update approved on the phone must not replace the code while this does.
+stop_updater
 # A running broker would keep the old code, and launchd would restart it from a half-copied tree.
 if [ "$(uname -s)" = "Darwin" ] && [ -f "$BROKER_PLIST" ]; then BOOT_BEFORE="$(cat "$BROKER_PLIST")"; fi
 stop_broker
@@ -347,6 +396,14 @@ usable() {  # $1 = interpreter: out of the login user's reach, and new enough
   [ -z "$found" ]
 }
 finish() {  # hand what the service account built to root, with nothing special left on it
+  if [ "$(uname -s)" = "Darwin" ]; then
+    # Marks such as "cannot be changed" (uchg), and access control lists: a
+    # second set of permissions that chown and chmod 755 leave in place, so
+    # the account that built it could still write.
+    find "$1" -exec /usr/bin/chflags -h 0 {} +  # one by one: chflags and chmod take -h or -R, not both
+    chown -hR root "$1"
+    find "$1" -exec /bin/chmod -h -N {} +
+  fi
   chown -hR root "$1"
   chmod -R a-s,go-w "$1"
 }
@@ -440,9 +497,25 @@ id "$SOURCE_OWNER" >/dev/null 2>&1 || { echo "Cannot tell who owns $SOURCE." >&2
 sudo -n -u "$SOURCE_OWNER" /usr/bin/env -i PATH=/usr/bin:/bin tar -C "$SOURCE" \
     --exclude ./.git --exclude ./.venv --exclude ./apps --exclude node_modules -cf - . \
   | as_service tar -C "$BUILD/src" -xf -
-mkdir "$PREFIX/venv"; chown "$SERVICE_USER" "$PREFIX/venv"
+# Which version this is, when that can be said: a checkout with nothing changed in it.
+VERSION_COMMIT=""
+if as_owner "$SOURCE_OWNER" /usr/bin/git -C "$SOURCE" rev-parse HEAD >/dev/null 2>&1 \
+    && [ -z "$(as_owner "$SOURCE_OWNER" /usr/bin/git -C "$SOURCE" status --porcelain 2>/dev/null | head -1)" ]; then
+  VERSION_COMMIT="$(as_owner "$SOURCE_OWNER" /usr/bin/git -C "$SOURCE" rev-parse HEAD)"
+  case "$VERSION_COMMIT" in *[!0-9a-f]*) VERSION_COMMIT="" ;; esac
+fi
+VERSION_NAME="${VERSION_COMMIT:0:12}"
+[ -n "$VERSION_NAME" ] || VERSION_NAME="local-$(date +%Y%m%d%H%M%S)"
+# Each version in a folder of its own, and $PREFIX/venv a link to the one that
+# runs. An update approved on the phone builds the next beside it and turns the
+# link (scripts/updater.py). The environment is made at its real address, since
+# the programs in it have that address written into them.
+VENV="$PREFIX/versions/$VERSION_NAME/venv"
+mkdir -p "$PREFIX/versions/$VERSION_NAME"
+mkdir "$VENV"; chown "$SERVICE_USER" "$VENV"
+ln -s "versions/$VERSION_NAME/venv" "$PREFIX/venv"
 # --copies: the environment's own python is a file here, not a link back out.
-as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
+as_service "$PYTHON" -I -m venv --copies "$VENV"
 # A copy, not an editable install: the running code must not live in a
 # directory the login user can write to.
 # The relay goes into the same environment: one root-owned copy of the code,
@@ -452,13 +525,20 @@ as_service "$PYTHON" -I -m venv --copies "$PREFIX/venv"
 # what was reviewed and not whatever the package index serves today. Then our
 # own code, told to fetch nothing more.
 echo "    fetching the pinned dependencies (seconds to minutes, depending on the network)"
-as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --require-hashes -r "$BUILD/src/requirements.lock"
-as_service "$PREFIX/venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps "$BUILD/src" "$BUILD/src/services/relay"
+as_service "$VENV/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --require-hashes \
+  -r "$BUILD/src/requirements.lock" -r "$BUILD/src/requirements-build.lock"
+as_service "$VENV/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps --no-build-isolation "$BUILD/src" "$BUILD/src/services/relay"
 # Compiled now, while the service account may still write here. Once root
 # owns it nothing can write __pycache__, and every start would compile
 # everything again in memory (a minute or more for the relay's first start).
-as_service "$PREFIX/venv/bin/python" -I -m compileall -q "$PREFIX/venv" >/dev/null || true
-finish "$PREFIX/venv"
+as_service "$VENV/bin/python" -I -m compileall -q "$VENV" >/dev/null || true
+finish "$VENV"
+# The updater, and what the phone is told has changed since. Read as the service account, like everything of the checkout.
+mkdir -p "$PREFIX/updater"
+as_service /bin/cat "$BUILD/src/scripts/updater.py" > "$PREFIX/updater/updater.py"
+PARTS="$(as_service "$PYTHON" -I "$PREFIX/updater/updater.py" parts "$BUILD/src")"
+# The Chrome extension's files, where Chrome can go on loading them from.
+/usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" place-extension "$PREFIX" "$VERSION_NAME"
 mkdir -p "$PREFIX/bin"
 ln -sf "$PREFIX/venv/bin/agent-auth" "$BINARY"
 finish "$PREFIX"
@@ -753,6 +833,96 @@ Its log: sudo -H -u $SERVICE_USER /bin/cat $SERVICE_HOME/.agent-auth/daemon.log"
   fi
 fi
 
+UPDATE_NOTE=""
+if [ "$UPDATES" = "0" ]; then
+  remove_updater
+  rm -f "$CONFIG_DIR/update.json"
+elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
+  echo "==> updates approved on your phone (docs/UPDATES.md)"
+  # A fourth account, which owns nothing: it downloads and builds. The updater
+  # itself is root's, and does nothing without a phone's signature.
+  make_account "$BUILD_USER" /var/empty "agent-auth builds"
+  [ -L "$UPDATE_HOME" ] && { echo "Refusing: $UPDATE_HOME is a link." >&2; exit 1; }
+  mkdir -p "$UPDATE_HOME" "$UPDATE_HOME/staged" "$UPDATE_HOME/outbox" "$UPDATE_HOME/inbox"
+  chown root "$UPDATE_HOME" "$UPDATE_HOME/staged" "$UPDATE_HOME/outbox"; chmod 755 "$UPDATE_HOME"; chmod 700 "$UPDATE_HOME/staged"
+  chgrp "$SERVICE_GROUP" "$UPDATE_HOME/outbox"; chmod 750 "$UPDATE_HOME/outbox"
+  chown -h "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_HOME/inbox"; chmod 700 "$UPDATE_HOME/inbox"
+  RELAY_SET=""; [ "$RELAY" = "1" ] && RELAY_SET="$RELAY_USER"
+  if { printf '{"parts": %s, "broker": ' "$PARTS"; as_owner "$SERVICE_USER" "$PREFIX/venv/bin/python" -I -m agent_auth.updates; printf '}'; } \
+      | /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" enroll --code "$UPDATES_FROM" --commit "$VERSION_COMMIT" \
+          --set "prefix=$PREFIX" --set "state=$UPDATE_HOME" --set "python=$PYTHON" --set "service_user=$SERVICE_USER" \
+          --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT"; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+      cat > "$UPDATER_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$UPDATER_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$PYTHON</string>
+    <string>-I</string>
+    <string>$PREFIX/updater/updater.py</string>
+    <string>run</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>WorkingDirectory</key><string>/</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>QueueDirectories</key>
+  <array><string>$UPDATE_HOME/inbox</string></array>
+  <key>StandardOutPath</key><string>/var/log/agent-auth-updater.log</string>
+  <key>StandardErrorPath</key><string>/var/log/agent-auth-updater.log</string>
+</dict>
+</plist>
+PLIST
+      chown root:wheel "$UPDATER_PLIST"; chmod 644 "$UPDATER_PLIST"
+      plutil -lint "$UPDATER_PLIST" >/dev/null || { rm -f "$UPDATER_PLIST"; echo "The updater's launchd file did not validate." >&2; exit 1; }
+    else
+      cat > "$UPDATER_UNIT.service" <<UNIT
+[Unit]
+Description=agent-auth updater (acts only on an update approved on a phone)
+# Several requests in a few seconds must not make systemd give up on it for good.
+StartLimitIntervalSec=0
+After=agent-auth-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=$PYTHON -I $PREFIX/updater/updater.py run
+WorkingDirectory=/
+# It starts the broker again after an update, and the broker is to stay.
+KillMode=process
+# Killed half way (out of memory, say), it has to come back and finish or undo what it was at.
+Restart=on-failure
+RestartSec=10
+
+# At boot as well, for what a power cut interrupted.
+[Install]
+WantedBy=multi-user.target
+UNIT
+      cat > "$UPDATER_UNIT.path" <<UNIT
+[Unit]
+Description=Requests for the agent-auth updater
+
+[Path]
+DirectoryNotEmpty=$UPDATE_HOME/inbox
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+      chmod 644 "$UPDATER_UNIT.service" "$UPDATER_UNIT.path"
+    fi
+    start_updater
+  else
+    start_updater  # as it was, for the phone it was set up with
+    UPDATE_NOTE="agent-auth itself is installed. Run this again with --updates-from and the code from the app: the computer, then Updates."
+  fi
+fi
+
 cat <<DONE
 
 Installed. The broker now runs as $SERVICE_USER; its files are in $SERVICE_HOME.
@@ -770,6 +940,9 @@ if [ -n "$RELAY_NOTE" ]; then
 fi
 if [ -n "$PUSH_NOTE" ]; then
   printf '\nNOT FINISHED, push:\n%s\n' "$PUSH_NOTE"
+fi
+if [ -n "$UPDATE_NOTE" ]; then
+  printf '\nNOT FINISHED, updates from your phone:\n%s\n' "$UPDATE_NOTE"
 fi
 if [ -n "$BROKER_NOTE" ]; then
   printf '\nNOT FINISHED, the broker:\n%s\n' "$BROKER_NOTE"

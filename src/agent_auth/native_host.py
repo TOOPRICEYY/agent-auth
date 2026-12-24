@@ -31,7 +31,7 @@ from typing import BinaryIO
 
 import httpx
 
-from agent_auth import BASE, HOME, browser_headers
+from agent_auth import BASE, HOME, browser_headers, chrome_profile
 from agent_auth.approvals import ask_page
 from agent_auth.waiting import LONGEST_S
 
@@ -144,7 +144,8 @@ def handle(message: dict, http: httpx.Client) -> dict:
             body["reason"], body["guard"] = str(message.get("reason") or "")[:200], guard_id()
             r = http.post("/browser/page/ask", json=body, timeout=LONGEST_S)
         elif kind == "agent_next":
-            r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80], "guard": guard_id()}, timeout=40.0)
+            developer = chrome_profile.here(EXTENSION_ID)
+            r = http.get("/browser/agent-fill/next", params={"wait": 25, "listener": LISTENER, "name": str(message.get("name") or "")[:80], "guard": guard_id(), "version": str(message.get("version") or "")[:60], "developer": developer}, timeout=40.0)
         elif kind == "agent_step":
             r = http.post("/browser/agent-fill/step", json={"id": str(message.get("request", "")), "url": str(message.get("url", "")), "offer": message.get("offer"), "again": message.get("again") is True, "ask": message.get("ask"), "sent": message.get("sent") is True, "notice": message.get("notice") is True})
         elif kind == "agent_moved":
@@ -169,6 +170,9 @@ def handle(message: dict, http: httpx.Client) -> dict:
         return {"status": "error", "detail": STOPPED}
     if r.status_code != 200:
         return {"status": "error", "detail": str(answer.get("detail") or f"daemon answered {r.status_code}")}
+    if kind == "agent_next" and developer != "on":
+        # Told of newer files it would reload itself, and without Developer mode Chrome would not start it again.
+        answer.pop("extension", None)
     return {"status": "ok", **answer} if kind == "accounts" else answer
 
 
@@ -296,6 +300,11 @@ def manifest_dir(browser: str, home: Path | None = None) -> Path:
 
 
 def extension_dir() -> Path:
+    """Where to load the extension from. In separate-user mode a folder of root's that stays put across updates."""
+    from agent_auth.updates import managed_extension
+
+    if (managed := managed_extension()) is not None:
+        return managed
     return Path(__file__).resolve().parent / "chrome_extension"
 
 
@@ -312,7 +321,12 @@ def install(browser: str, extension_ids: list[str], launcher: Path, home: Path |
 
 def write_launcher(launcher: Path) -> Path:
     """The program a browser starts: this host, run with the Python agent-auth is installed for."""
-    launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' -m agent_auth native-host \"$@\"\n")
+    from agent_auth import separate
+
+    installed = separate.load()
+    # Where updates replace the program, by the name that stays the same: this very Python goes away with its version.
+    program = f"'{installed.binary}'" if installed else f"'{sys.executable}' -m agent_auth"
+    launcher.write_text(f"#!/bin/sh\nexec {program} native-host \"$@\"\n")
     launcher.chmod(0o755)
     return launcher
 

@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.gabrielprice.agentauth",
-      "buildNumber": "16",
+      "buildNumber": "20",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Face ID confirms it is you before an agent login is approved.",
         "ITSAppUsesNonExemptEncryption": false

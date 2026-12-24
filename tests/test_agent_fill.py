@@ -425,7 +425,7 @@ def test_the_native_host_carries_the_wait_and_the_outcome(monkeypatch):
     assert native_host.handle({"type": "agent_next", "name": "Chrome Ab3d"}, Http()) == {"status": "ok", "wish": None}
     native_host.handle({"type": "agent_done", "request": "w1", "status": "filled", "detail": "x" * 999}, Http())
     native_host.handle({"type": "fill", "url": ORIGIN, "account": "a", "methods": ["password"], "browser": {}, "agent_request": "w1", "tab_title": "t" * 999, "reason": "mine"}, Http())
-    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25, "listener": native_host.LISTENER, "name": "Chrome Ab3d", "guard": ""})
+    assert calls[0] == ("GET", "/browser/agent-fill/next", {"wait": 25, "listener": native_host.LISTENER, "name": "Chrome Ab3d", "guard": "", "version": "", "developer": ""})
     assert calls[1][2]["id"] == "w1" and len(calls[1][2]["detail"]) == 999
     sent = calls[2][2]
     assert sent["agent_request"] == "w1" and len(sent["tab_title"]) == 120 and "reason" not in sent
@@ -467,16 +467,16 @@ async def test_an_extension_not_heard_from_is_reported_soon_and_one_that_may_com
 
 @pytest.mark.parametrize("tool", ["sign_in_my_browser", "fill_in_my_browser"])
 async def test_the_agents_tools_say_which_chrome(monkeypatch, tool):
-    from agent_auth import mcp_server
+    from agent_auth import client, mcp_server
 
     sent = []
 
-    async def post(self, path, json):
+    async def request(self, method, path, json):
         sent.append(json["browser"])
         return httpx.Response(200, json={"status": "filled", "detail": "ok"}, request=httpx.Request("POST", "http://x"))
 
-    monkeypatch.setattr(mcp_server.AsyncDaemonClient, "post", post)
-    monkeypatch.setattr(mcp_server, "auth_headers", dict)
+    monkeypatch.setattr(client.AsyncDaemonClient, "request", request)
+    monkeypatch.setattr(client, "auth_headers", dict)
     call = partial(getattr(mcp_server, tool), SimpleNamespace(session=None))
     assert await call(url=ORIGIN) == "filled: ok"
     monkeypatch.setattr(mcp_server, "MY_BROWSER", "Agent")  # AGENT_AUTH_BROWSER, set once for this agent
@@ -514,6 +514,8 @@ async def test_a_page_that_goes_on_by_itself_takes_its_question_off_the_phone(ri
     asking = rig.agent(fill="phone_code")
     wish = await rig.collect()
     await rig.http.post("/browser/agent-fill/step", json={"id": wish["id"], "url": f"{ORIGIN}/", "ask": {"kind": "wait", "show": "47"}})
+    # Said before the question got here, it is not taken for an answer: the extension says it again.
+    assert not (await rig.http.post("/browser/agent-fill/moved", json={"id": wish["id"]})).json()["known"]
     rig.channel.release.clear()
     waiting = asyncio.create_task(rig.fill_for(wish))
     await asyncio.sleep(0.2)

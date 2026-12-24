@@ -48,6 +48,9 @@ class PageWatch:
         self.sent_at: float | None = None  # when something was last sent on this document
         self.loads = 0  # documents that arrived in the main frame
         self.loading = False
+        self.told_later = False  # this document can hear more by a way that counting its answers does not show: a socket, an event stream, one address called twice
+        self._called: set[str] = set()
+        page.on("websocket", self._socket)
         self._times: dict[tuple[str, str, int], int] = {}  # how often this document has made each call
         page.on("request", self._started)
         page.on("requestfinished", self._ended)
@@ -61,10 +64,22 @@ class PageWatch:
         except Exception:  # the frame does not exist yet, or no longer: a load in either case
             return True
 
+    def _socket(self, _: Any) -> None:
+        self.told_later = True
+
     def _started(self, request: Any) -> None:
+        if request.resource_type == "eventsource":
+            self.told_later = True
         if request.resource_type not in _COUNTED:
             return
         load = request.resource_type == "document" and self._is_load(request)
+        if load:
+            self.told_later = False
+            self._called.clear()
+        elif request.resource_type in ("xhr", "fetch"):
+            address = request.url.split("?")[0]
+            self.told_later = self.told_later or address in self._called
+            self._called.add(address)
         if not load:
             what = (request.method, request.url.split("?")[0], hash(request.post_data_buffer or b""))  # one address may serve every call, as with GraphQL
             self._times[what] = self._times.get(what, 0) + 1
@@ -154,6 +169,9 @@ async def quiet(page: Any, *, for_s: float = 0.2, within_s: float = 2.5) -> bool
 # thread a free moment, which is when a script-drawn form is drawn and wired up.
 _IDLE = """() => new Promise((done) => {
   if (document.readyState === 'loading') return done(false);
+  // A page that has nothing to draw gets its idle callback late, often only when the time is up. A background
+  // task runs as soon as nothing else is waiting, drawn or not.
+  if (window.scheduler?.postTask) scheduler.postTask(() => done(true), {priority: 'background'}).catch(() => done(true));
   if (!window.requestIdleCallback) return setTimeout(() => done(true), 50);
   requestIdleCallback(() => done(true), {timeout: 500});
 })"""

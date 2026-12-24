@@ -87,6 +87,9 @@ export class AdminRefused extends Error {
   }
 }
 
+/** What a change carries, or how to make it once the device key is unlocked. */
+export type WriteArgs = Record<string, unknown> | ((sign: (obj: unknown) => string) => Record<string, unknown>);
+
 async function deviceKey() {
   const identity = await loadIdentity();
   if (!identity) throw new AdminUnavailable("This phone has no keys yet. Pair it with a computer first.");
@@ -147,28 +150,35 @@ export class AdminClient {
   /**
    * A change. `prompt` is what Face ID shows, e.g. "Unpair Gabriel's Mac".
    * `secrets` (vault.put) are sealed for this call only; the caller should zero them after.
+   * `args` may be made inside that same Face ID, with the device key at hand, for a
+   * change that carries something signed of its own (an update's approval).
    */
   async write<T = Record<string, unknown>>(
     prompt: string,
     op: string,
-    args: Record<string, unknown> = {},
+    args: WriteArgs = {},
     secrets?: Record<string, Uint8Array>,
   ): Promise<T> {
     const transportKey = transportKeys.get(this.pairing.brokerId) ?? (await this.session(true)).transportKey;
     const replySecret = newSecretKey(random);
     try {
-      const call = buildCall({
-        op,
-        args,
-        brokerId: this.pairing.brokerId,
-        deviceId: this.pairing.deviceId,
-        transportKey,
-        replyKey: publicKeyOf(replySecret),
-        nowS: now(),
-        random,
-        secrets,
+      const build = (made: Record<string, unknown>) =>
+        buildCall({
+          op,
+          args: made,
+          brokerId: this.pairing.brokerId,
+          deviceId: this.pairing.deviceId,
+          transportKey,
+          replyKey: publicKeyOf(replySecret),
+          nowS: now(),
+          random,
+          secrets,
+        });
+      const ready = typeof args === "function" ? null : build(args);
+      const signed = await (await deviceKey()).unlock(prompt, (k) => {
+        const call = ready ?? build((args as (sign: (obj: unknown) => string) => Record<string, unknown>)((obj) => k.sign(obj)));
+        return { call, sig: k.sign(call) };
       });
-      const signed = await (await deviceKey()).unlock(prompt, (k) => ({ call, sig: k.sign(call) }));
       return await this.exchange<T>(signed.call.id, signed, openWith(replySecret), true);
     } finally {
       replySecret.fill(0);
