@@ -69,7 +69,8 @@ def shell_as(user: str, cmd: str) -> list[str]:
     """The command line that has this account's shell run `cmd`."""
     if MAC:
         return ["sudo", "-n", "-H", "-u", user, "/bin/bash", "-c", cmd]
-    return ["su", user, "-s", "/bin/bash", "-c", cmd]
+    # GitHub's machines name its own account's folder there for every account (/etc/environment).
+    return ["su", user, "-s", "/bin/bash", "-c", f"unset XDG_CONFIG_HOME; {cmd}"]
 
 
 def as_agent(cmd: str, check=True, timeout=120) -> subprocess.CompletedProcess:

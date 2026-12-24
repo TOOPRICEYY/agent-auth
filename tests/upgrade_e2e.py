@@ -46,8 +46,6 @@ from agent_auth.updates import key_code  # noqa: E402
 
 for name in ("AGENT_AUTH_SYSTEM_CONFIG", "AGENT_AUTH_HOME"):
     del os.environ[name]  # for this script's own imports only, not for what it starts
-for name in [n for n in os.environ if n.startswith("XDG_")]:
-    del os.environ[name]  # folders of whoever runs this, which GitHub's machines name: the agent's Chrome has its own
 
 OLD = "d14a0b314bedd3e31cd3992a49ab308912d5d2ec"
 SERVICES = w.MAC or Path("/run/systemd/system").exists()  # else nothing here starts a relay, and this script does
