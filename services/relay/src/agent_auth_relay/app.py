@@ -229,7 +229,8 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         # say whether a request will wake a phone or wait for the app to be opened.
         # `push_failed` is what the settings ask for and could not be switched
         # on: without it a relay with a lost key looks like one that is well.
-        return {"ok": True, "push": sorted(providers), "push_failed": sorted(push_failed)}
+        # `broker`: one is taking its phones' calls from here. The updater waits for that before it keeps a new version.
+        return {"ok": True, "push": sorted(providers), "push_failed": sorted(push_failed), "broker": app.state.broker_asks()}
 
     @app.post("/v1/mailboxes", status_code=201)
     async def create_mailbox(authorization: str | None = Header(default=None)):

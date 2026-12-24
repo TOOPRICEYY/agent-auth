@@ -355,3 +355,12 @@ test("a password in what is brought over is found in the forms sites keep it in"
   assert.equal(carries(["a session", b64("user:another-one"), "%zz"], [secret]), false);
   assert.equal(carries(["abc"], ["abc"]), false); // too short to tell from anything else
 });
+
+test("reloads only between two versions the updater wrote", async () => {
+  const { needsReload } = await import("../../src/agent_auth/chrome_extension/lib.js");
+  assert.equal(needsReload("0.1.0 (a)", "0.1.0 (b)"), true);
+  assert.equal(needsReload("0.1.0 (a)", "0.1.0 (a)"), false);
+  assert.equal(needsReload("", "0.1.0 (b)"), false); // a copy of one's own
+  assert.equal(needsReload("0.1.0 (a)", ""), false); // nothing is kept up to date here
+  assert.equal(needsReload("0.1.0 (a)", undefined), false); // a broker from before this
+});

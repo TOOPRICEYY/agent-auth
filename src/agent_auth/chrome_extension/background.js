@@ -27,8 +27,8 @@
 //      submitted at once, and what a later step of the same sign-in still
 //      needs waits at most STEP_MS for it.
 
-import { ensureKeys } from "./keys.js";
-import { AnswerError, b64uEncode, carries, cookieToCopy, cookieToSet, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
+import { ensureKeys, reloadedFor, setReloadedFor } from "./keys.js";
+import { AnswerError, b64uEncode, carries, cookieToCopy, cookieToSet, needsReload, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
 import { armPasskey, disarmPasskey, frameOrigin, onPage, pressMarked, pressPasskeyButton, putStorage, readStorage, settlePasskey, takePasskeyAsk } from "./page.js";
 import { HOW_TO_ALLOW, PrivateWindow, WINDOW_CLOSED, closeLeftOver, isAllowed } from "./private_window.js";
 import { standing } from "./standing.js";
@@ -39,10 +39,16 @@ const SELF = new URL(chrome.runtime.getURL("/")).origin;
 
 /** A sign-in in the private window that is under way: { tabId: the ordinary tab it is for, stop(why) }. */
 let inPrivate = null;
+/** Requests from agent-auth's own page under way. */
+let pageAsks = 0;
+/** Which files this is running, as the updater wrote it into the manifest; "" for a copy nobody updates. */
+const VERSION = chrome.runtime.getManifest().version_name ?? "";
 /** The fill in flight or just finished: { tabId, origin, account, code, status, detail, at }. One at a time. */
 let job = null;
 /** Approved values that had no field yet: { tabId, origin, password?, codes?, otp?, until }. */
 let held = null;
+/** Something of a sign-in is under way or kept for its next page: not the moment to start afresh. */
+const busy = () => job?.status === "waiting" || inPrivate !== null || pageAsks > 0 || (held !== null && held.until > Date.now());
 
 // -- the broker, by way of the native host ---------------------------------------
 
@@ -911,6 +917,18 @@ async function wentOn(tabId, found, ms, stop = () => false, answered = false) {
   return false;
 }
 
+/**
+ * Tell the broker that the page went on, until it has taken that in. A quick page is ahead of the question itself,
+ * which takes a moment to reach the broker: said only once, that was lost, and the phone went on asking for nothing.
+ */
+async function sayItWentOn(request, stop) {
+  while (!stop()) {
+    const heard = await tellHost({ type: "agent_moved", request }).catch(() => null);
+    if (heard?.known) return;
+    await pause(400);
+  }
+}
+
 /** Press the choice the owner made, as they saw it. "pressed", "changed" (nothing was sent on: the page is no longer as they saw it), or "stuck". */
 async function pressPick(tabId, origin, found, id) {
   const { label } = found.ask.choices.find((c) => c.id === id) ?? {};
@@ -1030,10 +1048,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     const shown = wish.privately ? await topDocument(tabId) : null; // the page the phone is about to name
     if (wish.found) {
       // The page may go on by itself, as when the owner approves in the site's own app: then there is nothing left to ask.
-      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then(async (moved) => {
-        // The broker knows of the question only once the call below has reached it, and a quick page can be ahead of that.
-        while (moved && !over && (await tellHost({ type: "agent_moved", request: wish.id }).catch(() => ({ known: true }))).known === false) await pause(200);
-      });
+      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then((moved) => moved && sayItWentOn(wish.id, () => over));
     }
     // What the page calls the fields that the agent pointed out: the owner sees that, and only that is filled.
     // Names are for the page they were given for; a code asked for after the login is another one.
@@ -1974,12 +1989,14 @@ chrome.runtime.onConnect.addListener((port) => {
       else if (message?.type === "cancel") stop?.();
       else if (message?.type === "ask" && !asking) {
         asking = true;
+        pageAsks += 1;
         try {
           const { status, detail, pages } = await ask(message);
           if (pages) tell({ type: "choose", pages });
           else tell({ type: "ended", status: String(status), detail: String(detail ?? "") });
         } finally {
           asking = false;
+          pageAsks -= 1;
         }
       }
     } catch (e) {
@@ -1987,6 +2004,31 @@ chrome.runtime.onConnect.addListener((port) => {
     }
   });
 });
+
+/**
+ * agent-auth was updated and its extension's files with it: start on the new ones.
+ *
+ * Chrome reads an unpacked extension's files when it is loaded and not again.
+ * The files' version (written into the manifest by the updater) differs from
+ * the running one's only after an update. Not in the middle of a sign-in, and
+ * once per version: a Chrome that loaded the extension from some other folder
+ * would come back just as it was, and must not go round for ever.
+ */
+async function reloadAfterUpdate(onDisk) {
+  if (!needsReload(VERSION, onDisk) || busy()) return false;
+  try {
+    if ((await reloadedFor()) === onDisk) return false;
+    await setReloadedFor(onDisk);
+    if (busy()) {
+      await setReloadedFor(""); // a sign-in began just now: this version is still to come
+      return false;
+    }
+  } catch {
+    return false; // could not be remembered: without that it might go round
+  }
+  chrome.runtime.reload();
+  return true;
+}
 
 /**
  * Keep one port open and ask it, over and over, whether the agent wants
@@ -2008,7 +2050,7 @@ async function listen() {
     if (agentPort !== port) return;
     idlePort = null; // from here on it waits for the next request
     try {
-      port.postMessage({ type: "agent_next", name });
+      port.postMessage({ type: "agent_next", name, version: VERSION });
     } catch {
       if (agentPort === port) agentPort = null;
     }
@@ -2031,7 +2073,7 @@ async function listen() {
       } catch {
         // one bad request must not end the listening
       }
-    }
+    } else if (await reloadAfterUpdate(answer.extension)) return;
     askNext();
   });
   port.onDisconnect.addListener(() => {

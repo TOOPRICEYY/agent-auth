@@ -263,9 +263,11 @@ attack paths, is in **[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)**.
 | Document | For |
 |---|---|
 | [docs/GUIDE.md](docs/GUIDE.md) | Setting up and running it: relay, pairing, vault, passkeys, policy, sync, second phone, troubleshooting |
+| [docs/CLIENT.md](docs/CLIENT.md) | Using agent-auth from your own Python program or agent, without MCP |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | `policy.toml`, environment variables, files under `~/.agent-auth` |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Who is trusted with what, attack paths, what each isolation level buys |
 | [docs/SEPARATE_USER.md](docs/SEPARATE_USER.md) | Running the broker as its own OS account, so an agent with a shell cannot tamper with it |
+| [docs/UPDATES.md](docs/UPDATES.md) | Updating a computer from your phone, one signed approval per version: what it protects against, setup, limits |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design choices and why, and the real-versus-stub table |
 | [docs/CHROME_EXTENSION.md](docs/CHROME_EXTENSION.md) | Filling a stored login into your own Chrome, approved on your phone, whether you click, the agent asks, or an agent with only a browser presses a button on agent-auth's own page: setup, design, limits |
 | [docs/MAC_APPROVER.md](docs/MAC_APPROVER.md) | Design spec for the Mac approver app; the code is in [apps/mac](apps/mac/README.md); pairing and approval not yet tried on a device |

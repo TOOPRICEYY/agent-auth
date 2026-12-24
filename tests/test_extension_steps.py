@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 pytest.importorskip("agent_auth_relay.app")
@@ -41,8 +43,37 @@ def test_a_yes_in_the_sites_own_app_needs_no_answer_here(rig):  # noqa: F811
     answer, first = start(rig, "/text/app")
     shown = until(lambda: next((p for p in rig.pending() if p.request.id != first.request.id), None), 30, "the number on the phone")
     assert shown.request.ask.kind == "wait" and shown.request.ask.show == "47"
-    rig.page.evaluate("home()")  # tapped in the site's app, so the page goes on
+    rig.page.evaluate("home()")
     until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled" and not rig.pending_ids(), answer
+
+
+def test_a_page_that_goes_on_before_its_question_reached_the_broker(rig):  # noqa: F811
+    launcher, asked = rig.tmp / "native-host", rig.tmp / "asked"
+    as_it_was = launcher.read_text()
+    slow = rig.tmp / "slow_host.py"
+    slow.write_text(f"""
+import sys, time
+import httpx
+from agent_auth.native_host import main
+post = httpx.Client.post
+def slowly(self, url, **kw):
+    if url == "/browser/fill":
+        with open({str(asked)!r}, "a") as f:
+            f.write("x")
+        time.sleep(2.5)
+    return post(self, url, **kw)
+httpx.Client.post = slowly
+sys.exit(main(sys.argv[1:]))
+""")
+    launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{slow}' \"$@\"\n")
+    try:
+        answer, _ = start(rig, "/text/app")
+        until(lambda: asked.exists() and asked.read_text() == "xx", 30, "the question to be on its way")
+        rig.page.evaluate("home()")
+        until(lambda: answer, 30, "the agent's answer")
+    finally:
+        launcher.write_text(as_it_was)
     assert answer["status"] == "filled" and not rig.pending_ids(), answer
 
 

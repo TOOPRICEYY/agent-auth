@@ -58,6 +58,20 @@ jobs:
       - run: sudo chmod go-w /opt
       - run: sudo env "PATH=$PATH" tests/separate_user_e2e.sh
 
+  updates:
+    # Updates approved on a phone: the real installer and updater as root, with a
+    # stand-in phone and a stand-in GitHub that offers bad versions too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --no-deps -e . -e services/relay
+      - run: sudo chmod go-w /opt
+      - run: sudo env "PATH=$PATH" python tests/updates_e2e.py
+
   sandbox:
     # The whole system end to end in a throwaway container: the real installer,
     # relay behind HTTPS, the broker, the agent over MCP, Chromium with the

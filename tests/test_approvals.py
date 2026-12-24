@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -245,3 +246,22 @@ def test_only_a_real_no_reaches_the_agent_as_denied():
     assert outcome_of(ApprovalRejected("bad signature")) == "denied"
     assert outcome_of(ApprovalTimeout("nobody answered")) == "no_answer"
     assert outcome_of(ApprovalUnavailable("nobody is paired")) == "unavailable"
+
+
+async def test_a_switch_of_account_is_logged_even_if_the_agent_leaves_during_the_clean_up(devices, audit, tmp_path):
+    class Slow(FakeChannel):
+        async def wait(self, request_id, timeout_s):
+            await asyncio.sleep(60)
+
+        async def cancel(self, request_id):
+            await asyncio.sleep(60)
+
+    channel = Slow(None)
+    svc = service(devices, audit, [channel])
+    asking = asyncio.create_task(svc.request(origin=ORIGIN, account="work", methods=[Method.PASSWORD], agent=AGENT))
+    await asyncio.sleep(0.05)
+    assert svc.switch(channel.delivered[0].request.id, "personal")
+    await asyncio.sleep(0.05)
+    asking.cancel()
+    await asyncio.gather(asking, return_exceptions=True)
+    assert "approval.switched" in (tmp_path / "audit.jsonl").read_text()

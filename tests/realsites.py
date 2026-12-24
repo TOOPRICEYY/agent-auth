@@ -142,8 +142,9 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     # One step after another, each of another kind, in one document. What was given is kept on the server.
     "steps": """<div id="app"><h1>Wie sollen wir Ihnen den Code senden?</h1><form onsubmit="told(this.m.value);later(`<h1>Code eingeben</h1><form onsubmit='told(this.c.value);later(question);return false'><label>Sicherheitscode<input name=c inputmode=numeric></label><button>Weiter</button></form>`);return false">
       <label><input type="radio" name="m" value="a"> SMS an •••12</label><label><input type="radio" name="m" value="b"> SMS an •••77</label><button>Weiter</button></form></div>""" + COMMON + _SHOW + _TELL + "</script>",
+    # Goes on when the test says so (home()), as when the owner taps the number in the site's own app.
     "app": '<div id="app"><h1>Check your phone</h1><p>Open the Acme app, and tap this number to sign in:</p><div style="font-size:48px">47</div><p>Expires in <span id=t>60</span> seconds</p></div>' + COMMON + _SHOW + _TELL
-    + "setInterval(() => { if (window.t) t.textContent -= 1; }, 1000);</script>",  # the test calls home() once the number is on the phone
+    + "setInterval(() => { if (window.t) t.textContent -= 1; }, 1000);</script>",
     # A link in a mail, with a clock and a button that wakes up; opened after a while.
     "link": '<div id="app"><h1>Check your inbox</h1><p>We sent a sign-in link to g•••@x.example.</p><p>Resend in <span id=t>4</span> seconds</p><button id=again disabled>Resend (4s)</button></div>' + COMMON + _SHOW + _TELL
     + """let n = 4; const tick = setInterval(() => { n -= 1; t.textContent = n; again.textContent = n > 0 ? `Resend (${n}s)` : "Resend"; again.disabled = n > 0; if (n <= 0) clearInterval(tick); }, 1000); setTimeout(() => home(), 22000);</script>""",

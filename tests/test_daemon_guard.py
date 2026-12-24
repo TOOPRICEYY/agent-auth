@@ -52,3 +52,23 @@ def test_passkey_enrolment_refuses_insecure_and_malformed_addresses(client):
         r = client.post("/sessions/demo/passkey", json={"url": url}, headers=headers)
         assert r.status_code == 400, url
     assert client.post("/sessions/demo/passkey", json={"url": "https://example.com"}).status_code == 401
+
+
+@pytest.mark.parametrize("name", ["%2E%2E", "%2E", "work%0A"])
+def test_a_session_name_cannot_be_the_folder_above(client, tmp_path, name):
+    """Deleting a session deletes the folder of its name. Of "..", that would be everything, the vault included."""
+    vault = tmp_path / "home" / "vault.json"
+    headers = agent_auth.auth_headers()
+    vault.write_text("{}")
+    assert client.delete(f"/sessions/{name}", headers=headers).status_code == 400
+    assert client.post(f"/sessions/{name}/browse", json={"url": "https://example.com"}, headers=headers).status_code == 400
+    assert vault.exists()
+
+
+def test_an_agent_cannot_pass_for_the_persons_own_chrome():
+    from agent_auth.daemon import _profile, _who
+
+    assert _who("claude-code") == "claude-code"
+    assert _who("chrome-extension") == _who(" chrome-\u200bextension\n") == _who("") == "unknown"
+    with pytest.raises(Exception, match="name must be"):
+        _profile("..")

@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 relay_app = pytest.importorskip("agent_auth_relay.app")
@@ -196,6 +197,16 @@ def _install(home: Path, port: int, url: str | None = "https://mini.tail1234.ts.
     (home / relay_service.TOKEN_NAME).write_text("admin-token")
 
 
+def test_the_relay_says_whether_a_broker_takes_its_calls(running_relay):
+    """The updater keeps a new version only if this is so again: without it no phone can reach the computer."""
+    port, store = running_relay
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as http:
+        box = http.post("/v1/mailboxes", headers={"Authorization": "Bearer admin-token"}).json()
+        ask = lambda token: http.get(f"/v1/mailboxes/{box['mailbox_id']}/admin", headers={"Authorization": f"Bearer {token}"}).status_code  # noqa: E731
+        assert ask(box["device_token"]) in (401, 403) and http.get("/healthz").json()["broker"] is False
+        assert ask(box["broker_token"]) == 204 and http.get("/healthz").json()["broker"] is True
+
+
 def test_pair_with_no_arguments_uses_the_relay_on_this_computer(home, running_relay, capsys):
     port, store = running_relay
     _install(home, port)
@@ -350,7 +361,7 @@ def test_a_relay_that_cannot_load_its_apns_key_says_so(tmp_path, monkeypatch, ke
     for name, value in dict(KEY_FILE=str(path), KEY_ID="ABC", TEAM_ID="TEAM", TOPIC="x.y").items():
         monkeypatch.setenv(f"APNS_{name}", value)
     with TestClient(relay_app.create_app(Store(tmp_path / "m.json"))) as client:
-        assert client.get("/healthz").json() == {"ok": True, "push": ["none"], "push_failed": ["apns"]}
+        assert client.get("/healthz").json() == {"ok": True, "push": ["none"], "push_failed": ["apns"], "broker": False}
 
 
 def test_check_reports_a_relay_that_is_down_and_funnel(home, tmp_path, monkeypatch):
