@@ -63,7 +63,7 @@ def quicken_extension(copy: Path) -> None:
 
 
 # module: (name, the least it may become), in seconds, or in milliseconds where the name says so. Not here: limits on
-# work that this computer really does, such as LOOK_FIRST_S in daemon.py, within which a browser has to start.
+# work that this computer really does, such as LOOK_FIRST_S in daemon/handing_over.py, within which a browser has to start.
 DAEMON = {
     "agent_auth.auth.detect": {"SETTLE_MS": 1_500, "STILL_LOADING_MS": 3_500, "LOOK_MS": 75, "ENTERED_LOOK_MS": 40},
     "agent_auth.auth.password": {"SLOW_SITE_MS": 1_500},

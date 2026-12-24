@@ -285,13 +285,13 @@ def test_an_upgraded_playwright_gets_its_own_browser(machine, tmp_path, monkeypa
     from agent_auth import daemon
 
     ran = []
-    monkeypatch.setattr(daemon, "ensure_home", lambda: machine.home)
-    monkeypatch.setattr(daemon.subprocess, "Popen", lambda cmd, **kw: ran.append(cmd) or SimpleNamespace(wait=lambda: 0))
-    daemon._ensure_chromium()
+    monkeypatch.setattr(daemon.browsing, "ensure_home", lambda: machine.home)
+    monkeypatch.setattr(daemon.browsing.subprocess, "Popen", lambda cmd, **kw: ran.append(cmd) or SimpleNamespace(wait=lambda: 0))
+    daemon.browsing._ensure_chromium()
     assert ran == []
     (machine.home / ".chromium").write_text("ok\n")
-    daemon._ensure_chromium()
-    daemon._ensure_chromium()
+    daemon.browsing._ensure_chromium()
+    daemon.browsing._ensure_chromium()
     assert len(ran) == 1
 
 
@@ -304,21 +304,21 @@ async def test_stopping_ends_a_browser_download(tmp_path, monkeypatch):
     fake = tmp_path / "python"  # stands in for `python -m playwright install`, which starts a program of its own
     fake.write_text("#!/bin/sh\nsleep 60 &\necho $! > \"$0.child\"\nwait\n")
     fake.chmod(0o755)
-    monkeypatch.setattr(daemon, "ensure_home", lambda: tmp_path)
-    monkeypatch.setattr(daemon.sys, "executable", str(fake))
-    monkeypatch.setattr(daemon, "_stopping", False)
-    fetching = asyncio.create_task(asyncio.to_thread(daemon._ensure_chromium))
+    monkeypatch.setattr(daemon.browsing, "ensure_home", lambda: tmp_path)
+    monkeypatch.setattr(daemon.browsing.sys, "executable", str(fake))
+    monkeypatch.setattr(daemon.browsing, "_stopping", False)
+    fetching = asyncio.create_task(asyncio.to_thread(daemon.browsing._ensure_chromium))
     child = tmp_path / "python.child"
     while not (child.exists() and child.read_text().strip()):
         await asyncio.sleep(0.05)
-    daemon._stop_download()
+    daemon.browsing._stop_download()
     with pytest.raises(subprocess.CalledProcessError):
         await asyncio.wait_for(fetching, 3)
     await asyncio.sleep(0.2)
     assert "sleep" not in command(int(child.read_text()))
     assert not (tmp_path / ".chromium").exists()
     with pytest.raises(RuntimeError, match="stopping"):  # nor does one start now
-        daemon._ensure_chromium()
+        daemon.browsing._ensure_chromium()
 
 
 def test_changes_to_the_device_list_do_not_undo_each_other(tmp_path):
@@ -369,11 +369,11 @@ async def test_a_browser_cleaned_out_of_the_cache_is_fetched_again(tmp_path, mon
         calls.append("fetch" if not (tmp_path / ".chromium").exists() else "have")
 
     (tmp_path / ".chromium").write_text("1.0\n")
-    monkeypatch.setattr(daemon, "HOME", tmp_path)
-    monkeypatch.setattr(daemon, "pw", SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch)))
-    monkeypatch.setattr(daemon, "_have_chromium", fetch)
+    monkeypatch.setattr(daemon.browsing, "HOME", tmp_path)
+    monkeypatch.setattr(daemon.browsing, "pw", SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch)))
+    monkeypatch.setattr(daemon.browsing, "_have_chromium", fetch)
     monkeypatch.setenv("AGENT_AUTH_CHANNEL", "chromium")
-    assert await daemon._launch_isolated(tmp_path / "p", headless=True) == "a browser"
+    assert await daemon.browsing._launch_isolated(tmp_path / "p", headless=True) == "a browser"
     assert calls == ["have", "launch", "fetch", "launch"]
 
 
@@ -395,10 +395,10 @@ async def test_an_installed_broker_starts_its_browser_once_before_anyone_needs_i
         did.append(path.name)
         return SimpleNamespace(pages=[SimpleNamespace(goto=goto)], close=close)
 
-    monkeypatch.setattr(daemon, "ensure_home", lambda: tmp_path)
-    monkeypatch.setattr(daemon, "_launch_isolated", launch)
-    await daemon._warm_browser()
+    monkeypatch.setattr(daemon.lifecycle, "ensure_home", lambda: tmp_path)
+    monkeypatch.setattr(daemon.browsing, "_launch_isolated", launch)
+    await daemon.lifecycle._warm_browser()
     assert did == []  # not where the daemon is only one program among the user's own
     monkeypatch.setattr(separate, "load", lambda: SimpleNamespace(is_service_process=lambda: True))
-    await daemon._warm_browser()
+    await daemon.lifecycle._warm_browser()
     assert did == [".warm-up", "about:blank", "closed"] and not (tmp_path / ".warm-up").exists()

@@ -449,8 +449,8 @@ def main() -> None:
 
     # A version that cannot start is never switched to; one that starts and then dies is switched back.
     gh.write("src/agent_auth/update_test_broken.py", "")
-    cli = (gh.src / "src/agent_auth/daemon.py").read_text()
-    gh.write("src/agent_auth/daemon.py", "raise RuntimeError('broken')\n" + cli)
+    broker = (gh.src / "src/agent_auth/daemon/__init__.py").read_text()
+    gh.write("src/agent_auth/daemon/__init__.py", "raise RuntimeError('broken')\n" + broker)
     gh.commit("Broken at import")
     s = pc.check()
     pc.approve(pc.approval(s))
@@ -459,7 +459,7 @@ def main() -> None:
     assert running() == second[:12] and s["error"] and up(), s
     said("a version that does not start is found out before anything is stopped")
     main_cli = (gh.src / "src/agent_auth/cli.py").read_text()
-    gh.write("src/agent_auth/daemon.py", cli)
+    gh.write("src/agent_auth/daemon/__init__.py", broker)
     gh.write("src/agent_auth/cli.py", main_cli.replace("def _serve(", "def _serve(*a, **k):\n    sys.exit(3)\n\n\ndef _never(", 1))
     dies = gh.commit("Dies when it serves")
     s = pc.check()
@@ -489,7 +489,10 @@ def main() -> None:
             assert running() == second[:12] and s["last"]["to"] == no_relay and not s["last"]["ok"], s
             said(f"a version whose relay {what} is replaced by the one before it, relay included")
         gh.write(app, good_app)
-        gh.write("src/agent_auth/daemon.py", cli.replace("    _start_admin_channel()\n", "", 1))
+        starts = (gh.src / "src/agent_auth/daemon/lifecycle.py").read_text()
+        deaf_starts = starts.replace("    _start_admin_channel()\n", "", 1)
+        assert deaf_starts != starts
+        gh.write("src/agent_auth/daemon/lifecycle.py", deaf_starts)
         deaf = gh.commit("A broker that no longer listens to phones")
         s = pc.check()
         pc.approve(pc.approval(s))
@@ -498,7 +501,7 @@ def main() -> None:
         s = pc.status()
         assert running() == second[:12] and s["last"]["to"] == deaf and not s["last"]["ok"], s
         said("a version whose broker runs but takes no calls from phones is replaced by the one before it")
-        gh.write("src/agent_auth/daemon.py", cli)
+        gh.write("src/agent_auth/daemon/lifecycle.py", starts)
 
     # An older version, put in place of the newest by whoever holds the repository.
     gh.git("checkout", "-q", "-f", "-B", "main", first)

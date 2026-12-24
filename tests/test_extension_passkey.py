@@ -99,7 +99,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault):
 
     r.load = load
     load()
-    monkeypatch.setattr(daemon, "_broker", lambda: r.broker)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: r.broker)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=daemon.app), base_url=f"http://127.0.0.1:{PORT}",
                                  auth=both_roles()) as client:
         r.http = client

@@ -344,7 +344,7 @@ class AgentFills:
                         return ended
                 return self._end(wish, "unavailable", "nothing came back from the browser in time")
             except asyncio.CancelledError:
-                # The agent has gone. A request still on the phone comes off it (daemon.py, _while_chrome_waits).
+                # The agent has gone. A request still on the phone comes off it (daemon/callers.py, _while_chrome_waits).
                 wish.gone.set()
                 self._end(wish, "withdrawn", "")
                 raise

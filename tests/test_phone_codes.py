@@ -151,7 +151,7 @@ def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):  # noqa
         agent_fills=AgentFills(tmp_path / "blocked.json", audit),
     )
     r.broker = broker
-    monkeypatch.setattr(daemon, "_broker", lambda: broker)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: broker)
     r.http = lambda: httpx.AsyncClient(
         transport=httpx.ASGITransport(app=daemon.app), base_url=f"http://127.0.0.1:{PORT}", headers=agent_auth.browser_headers()
     )

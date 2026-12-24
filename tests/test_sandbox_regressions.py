@@ -130,8 +130,8 @@ def test_broker_reaches_its_own_relay_over_loopback(tmp_path, monkeypatch):
         "base_url": "https://relay.tailnet.ts.net", "local_url": "http://127.0.0.1:8787",
         "mailbox_id": "mbx_1", "broker_token": "rb_x", "device_token": "rd_x",
     })
-    monkeypatch.setattr(daemon, "HOME", tmp_path)
-    channel = daemon._relay_channel()
+    monkeypatch.setattr(daemon.sessions, "HOME", tmp_path)
+    channel = daemon.sessions._relay_channel()
     assert str(channel._http.base_url).rstrip("/") == "http://127.0.0.1:8787"
 
 

@@ -445,7 +445,7 @@ def daemon_client(tmp_path, monkeypatch, devices, audit, phone, vault, extension
         policy=policy, vault=vault, fills=desk(devices, audit, channel), audit=audit, devices=devices,
         links=Links(tmp_path / "links.json", audit),
     )
-    monkeypatch.setattr(daemon, "_broker", lambda: broker)
+    monkeypatch.setattr(daemon.core, "_broker", lambda: broker)
     # Every call here is one the extension makes, so the extension's token.
     client = TestClient(daemon.app, base_url=f"http://127.0.0.1:{PORT}", headers=agent_auth.browser_headers())
     return client, channel
@@ -461,7 +461,7 @@ def test_filling_is_off_where_the_owner_turned_it_off(daemon_client, extension, 
     client, channel = daemon_client
     from agent_auth import daemon
 
-    daemon._broker().policy = PolicyEngine.load(_policy(tmp_path, '[site."https://other.example"]\nfill_in_browser = false\n'))
+    daemon.core._broker().policy = PolicyEngine.load(_policy(tmp_path, '[site."https://other.example"]\nfill_in_browser = false\n'))
     browser = extension.ask().model_dump()
     listed = client.get("/browser/accounts", params={"url": "https://other.example/login"}).json()
     assert listed["enabled"] is False and listed["accounts"] == [] and "fill_in_browser" in listed["detail"]
@@ -510,7 +510,7 @@ def test_a_site_with_no_rules_may_be_filled_but_only_with_something_stored(daemo
     client, channel = daemon_client
     from agent_auth import daemon
 
-    daemon._broker().policy = PolicyEngine()
+    daemon.core._broker().policy = PolicyEngine()
     fill_in = {"account": "work", "browser": extension.ask().model_dump()}
     assert client.post("/browser/fill", json={**fill_in, "url": ORIGIN, "methods": ["password"]}).json()["status"] == "approved"
     # Any page at all could otherwise have the phone ask for a code to be typed.
@@ -635,7 +635,7 @@ def test_only_what_policy_allows_is_offered_so_what_is_offered_can_be_asked_for(
     client, _ = daemon_client
     from agent_auth import daemon
 
-    broker = daemon._broker()
+    broker = daemon.core._broker()
     broker.policy = PolicyEngine.load(
         _policy(tmp_path, f'[site."{ORIGIN}"]\nfill_in_browser = true\nmethods = ["password"]\n')
     )
@@ -649,6 +649,6 @@ def test_a_code_from_the_phone_is_offered_where_no_login_is_stored(daemon_client
     from agent_auth import daemon
 
     other = "https://codes.example"
-    daemon._broker().policy = PolicyEngine.load(_policy(tmp_path, f'[site."{other}"]\nfill_in_browser = true\n'))
+    daemon.core._broker().policy = PolicyEngine.load(_policy(tmp_path, f'[site."{other}"]\nfill_in_browser = true\n'))
     listed = client.get("/browser/accounts", params={"url": f"{other}/verify"}).json()
     assert listed["accounts"] == [{"label": "code only", "methods": ["otp"]}]
