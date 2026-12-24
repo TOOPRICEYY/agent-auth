@@ -2165,8 +2165,10 @@ async def _hand_over_after_look(
             broker.audit.append("handover.failed", request_id=grant.request_id, origin=origin, why="error_page")
             return ended("failed", "The login was sent, and the site then showed an error page, so it is most likely not signed in. "
                          "The login itself may be right. Do not try again by yourself: tell the user, and ask")
-        calls = await calls_answered(page) if not half and await looks_signed_in(page) else None
         from agent_auth.policy.engine import origin_of
+
+        # Not where the sign-in ended on another address: the tab then opens a page that our browser never saw.
+        calls = await calls_answered(page) if not half and origin_of(page.url) == origin and await looks_signed_in(page) else None
 
         landed = page.url if origin_of(page.url) == origin else origin + "/"
         # What that browser would send to the approved origin, and nothing it holds for anywhere else.

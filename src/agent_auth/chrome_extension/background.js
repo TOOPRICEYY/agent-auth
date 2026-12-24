@@ -1363,9 +1363,9 @@ const SURE_LOOKS = 20;
  */
 const SURE_LOOKS_AFTER = 4;
 
-/** Runs in the page. The calls it has made that have been answered; auth/detect.py counts the same way. */
+/** Runs in the page. The addresses it has called and had an answer from; auth/detect.py counts the same way. */
 function callsAnswered() {
-  return performance.getEntriesByType("resource").filter((e) => ["fetch", "xmlhttprequest"].includes(e.initiatorType)).length;
+  return new Set(performance.getEntriesByType("resource").filter((e) => ["fetch", "xmlhttprequest"].includes(e.initiatorType)).map((e) => e.name.split("?")[0])).size;
 }
 
 async function hadItsAnswers(tabId, calls) {
@@ -1380,31 +1380,31 @@ async function judge(tabId, origin, site, secondStep, slow = SLOW_MS, calls = nu
   let calm = 0;
   let second = 0;
   let sure = 0;
+  let soon = 0; // looks begun after the page had had its answers: what it does with the last one takes it a moment
   let away = 0;
-  let still = 0; // since when a page that has loaded asks to sign in
   while (Date.now() < until) {
     const at = await onSite(tabId, origin, site);
-    if (at !== v.at) calm = second = sure = 0;
+    if (at !== v.at) calm = second = sure = soon = 0;
     v.at = at;
     away = at ? 0 : away + 1;
     if (away >= 12) break;
     const loading = (await chrome.tabs.get(tabId).catch(() => null))?.status === "loading";
     if (loading) until = Math.min(most, Date.now() + RESULT_MS);
+    const had = !secondStep && Number.isInteger(calls) && !loading && (await hadItsAnswers(tabId, calls));
     const documents = at ? await look(tabId, at) : [];
     v.broken = documents.some((d) => d.broken);
     const stands = await standingOf(tabId, documents);
     v.signedIn = stands.some((s) => s.signedIn) && !stands.some((s) => s.second || s.shut); // one frame's "Log out" does not outvote another's doubt
     sure = v.signedIn ? sure + 1 : 0;
+    soon = v.signedIn && had ? soon + 1 : 0;
     v.asking = documents.some((d) => d.signIn);
-    still = v.asking && !loading ? still || Date.now() : 0;
-    if (still && Date.now() - still >= ASKS_AGAIN_MS) break;
     v.silent = loading && (v.asking || !documents.length); // what is left of the page before says nothing
     v.wants = stands.find((s) => s.wants)?.wants ?? (documents.some((d) => d.code) ? "a code" : "");
     // Security settings read much like the question itself. On a page like that, it is only a question if the broker met one too.
     const asked = stands.some((s) => s.second && (!(s.leaves || s.full) || secondStep)) || documents.some((d) => d.code || (d.texts && !stands.some((s) => s.leaves)));
     second = !v.asking && asked ? second + 1 : 0;
     calm = !v.asking && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-    if (second >= 5 || (!secondStep && (sure >= SURE_LOOKS || (Number.isInteger(calls) && sure >= SURE_LOOKS_AFTER && (await hadItsAnswers(tabId, calls))))) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
+    if (second >= 5 || (!secondStep && (sure >= SURE_LOOKS || soon >= SURE_LOOKS_AFTER)) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
     await pause(250);
   }
   v.second = second > 0;
