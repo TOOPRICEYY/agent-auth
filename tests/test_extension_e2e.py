@@ -79,6 +79,11 @@ def until(check, timeout=20.0, what="condition"):
     raise AssertionError(f"timed out waiting for {what}")
 
 
+# The servers here close an idle connection after 5 s, which is also when httpx stops using one. At that very moment a
+# request can go out on a connection that is being closed, and fail.
+LETS_GO_FIRST = httpx.Limits(keepalive_expiry=2)
+
+
 class Rig:
     """Everything running, with the handles a test needs."""
 
@@ -101,7 +106,7 @@ class Rig:
         self._relay = uvicorn.Server(uvicorn.Config(relay_app.create_app(), host="127.0.0.1", port=relay_port, log_level="error"))
         threading.Thread(target=self._relay.run, daemon=True).start()
         relay_url = f"http://127.0.0.1:{relay_port}"
-        self.relay = httpx.Client(base_url=relay_url, trust_env=False, timeout=10,
+        self.relay = httpx.Client(base_url=relay_url, trust_env=False, timeout=10, limits=LETS_GO_FIRST,
                                   event_hooks={"request": [lambda sent: No.seen(sent, self.no_s)]})
         until(lambda: self._relay.started, what="the relay")
         box = self.relay.post("/v1/mailboxes").json()
@@ -151,7 +156,7 @@ class Rig:
         self._daemon = subprocess.Popen(
             [sys.executable, "-m", "agent_auth", "serve"], env=env, stdout=self.daemon_log, stderr=subprocess.STDOUT
         )
-        daemon = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": f"Bearer {token}"}, trust_env=False)
+        daemon = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": f"Bearer {token}"}, trust_env=False, limits=LETS_GO_FIRST)
 
         def up():
             try:
