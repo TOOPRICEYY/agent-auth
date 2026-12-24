@@ -41,6 +41,7 @@ def test_a_yes_in_the_sites_own_app_needs_no_answer_here(rig):  # noqa: F811
     answer, first = start(rig, "/text/app")
     shown = until(lambda: next((p for p in rig.pending() if p.request.id != first.request.id), None), 30, "the number on the phone")
     assert shown.request.ask.kind == "wait" and shown.request.ask.show == "47"
+    rig.page.evaluate("home()")  # tapped in the site's app, so the page goes on
     until(lambda: answer, 40, "the agent's answer")
     assert answer["status"] == "filled" and not rig.pending_ids(), answer
 

@@ -507,6 +507,8 @@ const TEXT_IDLE_MS = 8_000; // and since the last thing that could be pressed
 const PRESSED_MS = 1_000;
 const HOLD_ASK_MS = 900_000; // the longest a question may wait on the phone
 const RESULT_MS = 12_000; // how long a site gets to take a login before the agent is told it did not,
+const CALM_MS = 600; // how long a page has to have stopped asking for what was sent before that is said
+const CODE_CALM_MS = 300; // the same where it asks for a code instead, which no page does by accident
 const ASKS_AGAIN_MS = 5_000; // how long a page that has loaded since may go on asking for it before that is its answer,
 const SLOW_MS = 45_000; // and how long while its answer has not even begun to arrive
 
@@ -719,15 +721,15 @@ async function howItWent(tabId, origin, sentPassword, from) {
     still = asking && last[0].documentId !== from ? still || now : 0;
     if (still && now - still >= ASKS_AGAIN_MS) break; // the site has answered, and wants it once more
     const calmFor = calm ? now - calm : -1;
-    if (code && calmFor >= 300) {
+    if (code && calmFor >= CODE_CALM_MS) {
       return ["filled", "The page now asks for a code: for an authenticator code, ask again with fill=code; for one sent to the user, fill=phone_code.", origin];
     }
-    if (sentPassword && calmFor >= 600 && last.some((d) => d.texts)) return ["filled", WAYS_SAID, origin, true];
+    if (sentPassword && calmFor >= CALM_MS && last.some((d) => d.texts)) return ["filled", WAYS_SAID, origin, true];
     // Not the page's own words or title: a page that kept the password could pass it to the agent that way.
-    if (calmFor >= 600 && last.some((d) => d.broken)) {
+    if (calmFor >= CALM_MS && last.some((d) => d.broken)) {
       return ["not_accepted", "But the site then showed an error page, so it is most likely not signed in. The login itself may be right. Do not send it again by yourself: look at the page, tell the user, and ask whether to try once more."];
     }
-    if (calmFor >= 600) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page. " + WAITS];
+    if (calmFor >= CALM_MS) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page. " + WAITS];
   }
   if (waiting) return ["filled", "The site has not answered yet, so whether it took it is not known. Do not send it again: look at the page in a while."];
   if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
