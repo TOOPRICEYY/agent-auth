@@ -113,3 +113,8 @@ const WINDOW = "private-window";
 export const noteWindow = (id) => run("readwrite", (store) => store.put(id, WINDOW));
 export const notedWindow = () => run("readonly", (store) => store.get(WINDOW));
 export const forgetWindow = () => run("readwrite", (store) => store.delete(WINDOW));
+
+// Whether the user was taken to Chrome's switch for that window, which is done once.
+const SWITCH = "switch-shown";
+export const noteSwitchShown = () => run("readwrite", (store) => store.put(true, SWITCH));
+export const wasSwitchShown = () => run("readonly", (store) => store.get(SWITCH));

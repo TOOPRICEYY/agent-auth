@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Callable, Coroutine
 from typing import Any, Protocol
 
 from agent_auth.approvals.models import SignedDecision, SignedRequest, Verdict
@@ -20,6 +21,22 @@ class ChannelUnavailable(Exception):
     def __init__(self, message: str, *, may_have_rung: bool = False):
         super().__init__(message)
         self.may_have_rung = may_have_rung
+
+
+_to_the_end: set[asyncio.Task] = set()  # the loop itself holds a task only weakly
+
+
+async def to_the_end(work: Coroutine) -> None:
+    """Await `work`, which goes on to its end even if whoever awaits it is cancelled.
+
+    For taking a request off the phone. That runs because its caller was
+    cancelled, and a second cancel can follow at once: Chrome closing is first
+    a page that is gone, then a connection that is.
+    """
+    task = asyncio.create_task(work)
+    _to_the_end.add(task)
+    task.add_done_callback(_to_the_end.discard)
+    await asyncio.shield(task)
 
 
 class ApprovalChannel(Protocol):

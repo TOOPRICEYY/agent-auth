@@ -117,12 +117,14 @@ export const answersOf = (ask: PageAsk, typed: Typed): { id: string; value: stri
   // Not trimmed when hidden from view: a space there may be part of it.
   (ask.inputs ?? []).map((i) => ({ id: i.id, value: i.secret ? (own(typed, i.id) ?? "") : (own(typed, i.id) ?? "").trim() }));
 
+export type SignIn = Pick<FillRequest, "id" | "broker_id" | "origin" | "login_origin" | "account" | "created_at">;
+
 /**
  * Whether `next` carries on the sign-in that `asked` was a step of, after a
  * pick or "text me". The page may have moved to another address of the site,
  * so what has to be the same is the login: who it is for and where it is saved.
  */
-export const carriesOn = (asked: FillRequest, next: FillRequest): boolean =>
+export const carriesOn = (asked: SignIn, next: FillRequest): boolean =>
   next.id !== asked.id &&
   next.broker_id === asked.broker_id &&
   (next.login_origin ?? next.origin) === (asked.login_origin ?? asked.origin) &&

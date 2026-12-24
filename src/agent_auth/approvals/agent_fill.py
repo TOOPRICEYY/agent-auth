@@ -91,6 +91,7 @@ class Wish:
     after_notice: list[str] | None = None  # set while the site's notice before its form is the question: what to ask for then
     form_at: str = ""  # the page with the form in the owner's tab, where another one was opened to get to it
     may_go_private: bool = False  # agent-auth's own browser was turned away, or its session may be
+    for_sure: bool = False  # it answered that it does not want it, or did not take the session; not merely out of reach
     named: bool = False  # the agent said which Chrome; otherwise it is for the only one known when it was asked
     guard: str = ""  # set: only for the Chrome that this guard started (chrome_guard.py); "": never for a guarded one
     asked_on: str = ""  # "page": asked with a button on agent-auth's own page (ask_page.py), not through a tool

@@ -274,7 +274,7 @@ async def run(
     request = signed.request
     log = audit.append if audit is not None else (lambda *a, **k: None)
     await channel.deliver(signed)
-    from agent_auth.approvals.channels.base import MalformedAnswer
+    from agent_auth.approvals.channels.base import MalformedAnswer, to_the_end
 
     try:
         answer = await channel.wait(request.id, request.expires_at - request.created_at, SignedHandoffDecision)
@@ -282,7 +282,7 @@ async def run(
         log("handoff.rejected", request_id=request.id, origin=request.origin, why=str(e))
         return "rejected"
     finally:
-        await channel.cancel(request.id)
+        await to_the_end(channel.cancel(request.id))
     if answer is None:
         log("handoff.timeout", request_id=request.id, origin=request.origin)
         return "timeout"

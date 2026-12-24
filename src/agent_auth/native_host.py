@@ -101,7 +101,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
     kind = message.get("type")
     try:
         if kind == "hello":
-            return {"status": "ok", "page": BASE + ask_page.PATH}
+            return {"status": "ok", "page": BASE + ask_page.PATH, "guarded": bool(guard_id())}
         if kind == "accounts":
             r = http.get("/browser/accounts", params={"url": str(message.get("url", ""))})
         elif kind == "fill":
@@ -121,6 +121,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "agent_request": str(message.get("agent_request", "")),
                 "tab_title": str(message.get("tab_title") or "")[:120],
                 "private_window": message.get("private_window") is True,
+                "window_open": message.get("window_open") is True,
                 "fields": message.get("fields"),
             }
             r = http.post("/browser/session", json=body, timeout=LONGEST_S)

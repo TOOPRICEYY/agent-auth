@@ -8,7 +8,9 @@ import { clearAnsweredNotifications } from "@/notifications/push";
 import { type Found, type Inbox, emptyInbox, emptyText, fetchInbox, forgetRequest, knownInbox } from "@/approvals/inbox";
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
-import { routeFor } from "@/approvals/useRequest";
+import { openByItself, wasOpened, watchHere } from "@/approvals/opening";
+import { routeFor } from "@/approvals/routes";
+import { watchComputer } from "@/approvals/watch";
 import type { FillRequest } from "@/protocol/types";
 import { transferSummary } from "@/transfer/transfer";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
@@ -21,6 +23,7 @@ import { useTheme } from "@/ui/theme";
 const POLL_MS = 15_000;
 // Sooner while a computer cannot be reached: the network may be back any moment.
 const REACH_AGAIN_MS = 5_000;
+const SIGN_INS = new Set<Found["kind"]>(["approval", "fill", "session"]);
 
 /** The page's own words stay on the request's screen, where they are marked as such. */
 function fillDetail(request: FillRequest): string {
@@ -86,6 +89,8 @@ export default function InboxScreen() {
   // Only the newest refresh may write: a slow older one must not overwrite it.
   const latest = useRef(0);
   const asking = useRef(false);
+  const [front, setFront] = useState(false);
+  const computers = (pairings ?? []).map((p) => p.brokerId).join();
   const cutOff = (inbox?.unreachable ?? 0) > 0;
 
   const refresh = useCallback(async (byHand = false) => {
@@ -132,12 +137,23 @@ export default function InboxScreen() {
       const app = AppState.addEventListener("change", (s) => {
         if (s === "active") void refresh();
       });
-      const push = Notifications.addNotificationReceivedListener(() => void refresh());
+      setFront(true);
       return () => {
         app.remove();
-        push.remove();
+        setFront(false);
       };
     }, [refresh]),
+  );
+
+  // Where a computer cannot be reached, a notification may be all there is to see of its request.
+  useFocusEffect(useCallback(() => (inbox && !cutOff ? watchHere() : undefined), [!inbox, cutOff])); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A new request is here the moment its computer sends it. The slower look below stays, for what no relay says.
+  useFocusEffect(
+    useCallback(() => {
+      const stops = (pairings ?? []).map((p) => watchComputer(p, () => refresh(), POLL_MS));
+      return () => stops.forEach((stop) => stop());
+    }, [computers, refresh]), // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   useFocusEffect(
@@ -163,6 +179,16 @@ export default function InboxScreen() {
     const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  const sending = new Set(answers.filter((a) => a.state === "sending").map((a) => a.id));
+  const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now && !sending.has(f.signed.request.id)) : [];
+
+  // The only thing waiting, and a sign-in: open it. Once, so that going back to the list is possible, and not over
+  // an answer that did not arrive. Two or more are for the person to choose from.
+  const only = front && waiting.length === 1 && answers.length === 0 && SIGN_INS.has(waiting[0].kind) ? waiting[0] : null;
+  useEffect(() => {
+    if (only && AppState.currentState === "active" && !wasOpened(only.signed.request.id)) openByItself(only.kind, only.signed.request.id, "push");
+  }, [only]);
 
   const settings = (
     <Link href="/settings" asChild>
@@ -196,8 +222,6 @@ export default function InboxScreen() {
     );
   }
 
-  const sending = new Set(answers.filter((a) => a.state === "sending").map((a) => a.id));
-  const waiting = inbox ? all(inbox).filter((f) => f.signed.request.expires_at > now && !sending.has(f.signed.request.id)) : [];
   const several = pairings.length > 1;
   // Not said of a computer that cannot be reached: that is the bigger news, and stands above.
   const silent = pairings.filter((p) => p.push === false && !inbox?.unreachableComputers.some((u) => u.brokerId === p.brokerId));

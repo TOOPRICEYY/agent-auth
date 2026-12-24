@@ -28,9 +28,9 @@
 //      needs waits at most STEP_MS for it.
 
 import { ensureKeys, reloadedFor, setReloadedFor } from "./keys.js";
-import { AnswerError, b64uEncode, carries, cookieToCopy, cookieToSet, needsReload, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
+import { AnswerError, INCOGNITO_OFF, b64uEncode, carries, cookieToCopy, cookieToSet, needsReload, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
 import { armPasskey, disarmPasskey, frameOrigin, onPage, pressMarked, pressPasskeyButton, putStorage, readStorage, settlePasskey, takePasskeyAsk } from "./page.js";
-import { HOW_TO_ALLOW, PrivateWindow, WINDOW_CLOSED, closeLeftOver, isAllowed } from "./private_window.js";
+import { PrivateWindow, WINDOW_CLOSED, closeLeftOver, isAllowed, setUpSwitch } from "./private_window.js";
 import { standing } from "./standing.js";
 
 const HOST = "com.agentauth.fill";
@@ -1506,7 +1506,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   };
   const unasked = /phone was not asked/.test(why) ? "" : " The phone was not asked for that.";
   if (!allowed) {
-    return ended(status, `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${HOW_TO_ALLOW}${unasked}`);
+    return ended(status, `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${INCOGNITO_OFF}${unasked}`);
   }
   // A site shares its cookies between its addresses, and Chrome shows an extension only those of addresses it was given.
   const { protocol } = new URL(site.origin);
@@ -1698,6 +1698,7 @@ async function agentSession(wish) {
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
       private_window: true,
+      window_open: await isAllowed(),
       ...(named ? { fields: { parts: named.parts, differs: named.differs } } : {}),
     });
     if (answer.status === "turned_away") {
@@ -2096,8 +2097,18 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // Before anything else is done for the agent: a private window that this script did not live to close.
 const tidied = closeLeftOver().catch(() => {});
 chrome.runtime.onStartup.addListener(listen);
-chrome.runtime.onInstalled.addListener(listen);
+chrome.runtime.onInstalled.addListener(() => {
+  listen();
+  // Not before the host answers: only it knows whether this is a guarded Chrome. Then the menu still offers it.
+  callHost({ type: "hello" }).then((host) => host.status === "ok" && setUpSwitch(host.guarded === true)).catch(() => {});
+});
 listen();
+
+/** What is left of setting up, for the menu. A guarded Chrome has no use for the private window. */
+async function setUpLeft() {
+  const allowed = await isAllowed();
+  return { incognito: !allowed && (await callHost({ type: "hello" })).guarded !== true };
+}
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Only this extension's own pages. ask.js, on agent-auth's page, has a port of its own (above) and nothing here.
@@ -2114,6 +2125,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
             ? progress(tabId).then((p) => p.out)
             : message?.type === "seen"
               ? Promise.resolve(forget())
+              : message?.type === "setup"
+                ? setUpLeft()
               : Promise.resolve({ error: "unknown message" });
   work.then(respond, (e) => respond({ error: String(e?.message ?? e) }));
   return true; // the answer comes later

@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { type Typed, asksPrivate, isCodeBox, isMatchNumber, own, pageLine, pageText, soundsLikeChange } from "@/fill/ask";
 import type { ChosenFields, PageAsk } from "@/protocol/types";
 import { Card, ForeignCode, rs, useCodeEntry } from "@/ui/request";
-import { useReveal } from "@/ui/RequestFrame";
+import { useReveal } from "@/ui/reveal";
 import { useTheme } from "@/ui/theme";
 
 /** Words the page wrote, set off by a bar so that they cannot pass for this app's. */
@@ -39,10 +39,14 @@ interface AskProps {
   picked: string | null;
   onPick: (id: string | null) => void;
   disabled: boolean;
+  /** Put the cursor into the box for a code right away: iPhone then offers a texted one without a tap. */
+  focus: boolean;
+  /** A code came in whole, not typed. */
+  onFilled?: () => void;
 }
 
 /** One step of a sign-in as the page puts it: its words, a number to match, ways to pick from, boxes to fill in. */
-export function AskCard({ ask, site, origins, own: works, onType, typed, onChange, picked, onPick, disabled }: AskProps) {
+export function AskCard({ ask, site, origins, own: works, onType, typed, onChange, picked, onPick, disabled, focus, onFilled }: AskProps) {
   const theme = useTheme();
   const show = pageLine(ask.show);
   const number = isMatchNumber(show);
@@ -128,8 +132,10 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
             key={input.id}
             input={input}
             code={isCodeBox(ask)}
+            focus={focus && isCodeBox(ask)}
             value={own(typed, input.id) ?? ""}
             origins={origins}
+            onFilled={onFilled}
             onChange={(value) => onChange({ ...typed, [input.id]: value })}
           />
         ))
@@ -179,15 +185,15 @@ export function AskCard({ ask, site, origins, own: works, onType, typed, onChang
   );
 }
 
-function AnswerBox(props: { input: NonNullable<PageAsk["inputs"]>[number]; code: boolean; origins: string[]; value: string; onChange: (v: string) => void }) {
+function AnswerBox(props: { input: NonNullable<PageAsk["inputs"]>[number]; code: boolean; focus: boolean; origins: string[]; value: string; onChange: (v: string) => void; onFilled?: () => void }) {
   const theme = useTheme();
   const { input, code, value, onChange } = props;
   const [shown, setShown] = useState(false);
   const reveal = useReveal();
-  const { enter, foreign } = useCodeEntry(props.origins, (v) => onChange(v.slice(0, max)));
+  const max = input.max_length ?? 64;
+  const { enter, foreign } = useCodeEntry(props.origins, value, onChange, props.onFilled, max);
   const label = pageLine(input.label) || "no name";
   const hidden = !!input.secret && !shown;
-  const max = input.max_length ?? 64;
   return (
     <View style={styles.box}>
       <PageWords>{label}</PageWords>
@@ -198,6 +204,7 @@ function AnswerBox(props: { input: NonNullable<PageAsk["inputs"]>[number]; code:
           // Cut to length here and not by the box itself, which would do it before the code is found in a pasted
           // message, or before the spaces that came along are dropped.
           onChangeText={(t) => (code ? enter(t) : onChange((input.secret ? t : t.trimStart()).slice(0, max)))}
+          autoFocus={props.focus}
           onFocus={reveal}
           secureTextEntry={hidden}
           keyboardType={input.keyboard === "number" ? "number-pad" : "default"}

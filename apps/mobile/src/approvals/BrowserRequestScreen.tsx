@@ -6,12 +6,14 @@ import { Stack } from "expo-router";
 import { lacksKeys } from "@/approvals/decide";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { relayFor } from "@/approvals/inbox";
-import { NextRequest } from "@/approvals/NextRequest";
+import { NextRequest, SignInGoesOn } from "@/approvals/NextRequest";
+import { nextStepOf } from "@/approvals/nextStep";
 import { AskCard, FieldsCard, PageWords } from "@/approvals/AskCard";
 import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
+import { openedAsNext, openedByItself } from "@/approvals/opening";
 import { useRequest } from "@/approvals/useRequest";
-import { type BrowserCard, askedByAgent, asksForTextedCode, browserMatches, buildFillDecision, buildPick, buildTextInstead, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
-import { type Typed, allTyped, answersOf, carriesOn, clip, ownCodeFits, pageLine, pageText, waitsElsewhere } from "@/fill/ask";
+import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildPick, buildTextInstead, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
+import { type Typed, allTyped, answersOf, asksPrivate, clip, ownCodeFits, pageLine, pageText, waitsElsewhere } from "@/fill/ask";
 import { hostName, sameSite } from "@/protocol/site";
 import type { FillRequest, LinkScope, SessionRequest, Verdict } from "@/protocol/types";
 import { buildSessionDecision, sessionAskedBy, sessionWith } from "@/session/session";
@@ -34,6 +36,7 @@ import {
   UnreachableView,
   isCode,
   rs,
+  sendsItself,
   useScanner,
 } from "@/ui/request";
 import { FOOTER_SCALE, FooterNote, ReasonLine, RequestFrame, SiteLine } from "@/ui/RequestFrame";
@@ -52,7 +55,7 @@ function WentOn({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) {
   return (
     <NextRequest
       pairing={pairing}
-      isNext={(f) => f.kind === "fill" && carriesOn(asked, f.signed.request)}
+      isNext={(f) => nextStepOf(asked, f)}
       words="The page went on, or the agent stopped waiting. Looking for a next step."
       waitMs={15_000}
       nothing={{ title: "No longer waiting", body: "The page went on, or the agent stopped waiting. Nothing more is asked of you now." }}
@@ -65,7 +68,7 @@ function PickWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
   return (
     <NextRequest
       pairing={pairing}
-      isNext={(f) => f.kind === "fill" && carriesOn(asked, f.signed.request)}
+      isNext={(f) => nextStepOf(asked, f)}
       words={`Passing your choice to ${asked.origin}…`}
       waitMs={TEXT_WAIT_MS}
       nothing={{
@@ -81,9 +84,7 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
   return (
     <NextRequest
       pairing={pairing}
-      isNext={(f) =>
-        (f.kind === "fill" && carriesOn(asked, f.signed.request)) || (f.kind === "approval" && asksForTextedCode(asked, f.signed.request))
-      }
+      isNext={(f) => nextStepOf(asked, f)}
       words={asked.text_offer ? `Asking ${asked.origin} to text you the code…` : `Opening the text option on ${asked.origin}…`}
       waitMs={TEXT_WAIT_MS}
       nothing={{
@@ -116,9 +117,9 @@ function TextWait({ pairing, asked }: { pairing: Pairing; asked: FillRequest }) 
  */
 export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; id: string }) {
   const theme = useTheme();
-  const { state, secondsLeft, busy: sending, error, send, retry, settle } = useRequest(mode, id);
+  const { state, secondsLeft, busy: sending, held, error, send, retry, settle } = useRequest(mode, id);
   const other = useOtherAccount(settle);
-  const busy = sending || other.busy;
+  const busy = sending || other.busy || held;
   const [pinned, setPinned] = useState<BrowserCard | null | undefined>(undefined);
   const [mismatch, setMismatch] = useState(false);
   const [otp, setOtp] = useState("");
@@ -201,16 +202,17 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
 
   if (other.switched) return <AfterSwitch {...other.switched} />;
   if (sent) {
+    const goesOn = ready ? { pairing: ready.pairing, asked: ready.request } : null;
     if (sent.verdict === "text" && ready && fill) return <TextWait pairing={ready.pairing} asked={fill} />;
     if (sent.verdict === "pick" && ready && fill) return <PickWait pairing={ready.pairing} asked={fill} />;
-    if (sent.verdict === "approve" && fill?.ask && !fill.ask.inputs?.length) {
-      return <SentView title="Thanks" body="The computer carries on once the site has let you in." autoClose />;
+    if (sent.verdict === "approve" && goesOn && fill?.ask && !fill.ask.inputs?.length) {
+      return <SignInGoesOn {...goesOn} title="Thanks" words="The computer carries on once the site has let you in." />;
     }
-    if (sent.verdict === "approve") {
+    if (sent.verdict === "approve" && goesOn) {
       return mode === "fill" ? (
-        <SentView title="Sent to Chrome" autoClose />
+        <SignInGoesOn {...goesOn} title={fill?.own_browser ? "Sent" : "Sent to Chrome"} words={`Signing in to ${goesOn.asked.origin}.`} />
       ) : (
-        <SentView title="Approved" body="The computer is signing in now. Chrome follows in a moment." autoClose />
+        <SignInGoesOn {...goesOn} title="Approved" words={`The computer is signing in to ${goesOn.asked.origin} now. Chrome follows in a moment.`} />
       );
     }
     return (
@@ -262,6 +264,12 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const sendsTo = fill?.sends_to;
   const leaves = !!sendsTo && !(sendsTo.startsWith("https://") && sameSite(hostName(sendsTo), hostName(request.origin)));
   const doubtful = !!fill?.fields?.differs || fill?.link === "ask" || leaves;
+  // Not over a warning, nor on a page nobody has been told about yet.
+  const focus = (fill?.follows === true || openedByItself(id)) && !doubtful && (!!pinned || ownBrowser);
+  // Send a code the moment iPhone fills it in; Face ID follows and names the site. Only on from an approval given a
+  // moment ago: the first request of a sign-in is for reading.
+  const quick = focus && !!fill && (fill.follows === true || openedAsNext(id)) && !fill.code_origins?.length && sendsItself(fill.methods) && !(ask && asksPrivate(ask)) && !mismatch && !keyless && !linking && !busy && !needsCode;
+  const onFilled = quick ? () => void answer("approve") : undefined;
   const asker = mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified):" : "The agent says (unverified):";
 
   const primary = mismatch ? null : picking && !way ? (
@@ -357,6 +365,8 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
       picked={picked}
       onPick={setPicked}
       disabled={busy}
+      focus={focus}
+      onFilled={onFilled}
     />
   ) : offer ? (
     <Card>
@@ -546,7 +556,7 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
         </Card>
       ) : null}
 
-      {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} origins={origins} /> : null}
+      {wantsCode && pinned && !keyless ? <CodeCard own={ownCode} typing={typing} onType={() => setTyping(true)} value={otp} onChange={setOtp} onFilled={onFilled} origins={origins} focus={focus} /> : null}
 
       {fill?.can_text && !fill.text_offer && (!ask || (ask.kind === "code" && choices === 0)) && !mismatch ? (
         <>

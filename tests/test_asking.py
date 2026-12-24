@@ -192,3 +192,29 @@ def test_a_desk_for_the_persons_chrome_cannot_be_made_without_the_sites_policy(d
     for kind in (BrowserFills, Handovers):
         with pytest.raises(TypeError, match="may_approve"):
             kind(broker_id="brk", key=signing.generate_private_key(), devices=devices, channels=[], audit=audit)
+
+
+async def test_a_second_cancel_does_not_leave_the_request_on_the_phone(desk):
+    """Closing Chrome cancels twice in a row: the page is gone, then the connection is. The second meets the taking down."""
+
+    class Slow(Channel):
+        async def wait(self, request_id, timeout_s, admit):
+            await asyncio.sleep(60)
+
+        async def cancel(self, request_id):
+            taking_down.set()
+            await asyncio.sleep(0.05)
+            self.cancelled.append(request_id)
+
+    taking_down = asyncio.Event()
+    channels = Slow(), Slow()
+    q = question()
+    asked = asyncio.create_task(desk(*channels).ask(q))
+    await asyncio.sleep(0.05)
+    asked.cancel()
+    await taking_down.wait()
+    asked.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asked
+    await asyncio.sleep(0.2)
+    assert [c.cancelled for c in channels] == [[q.id], [q.id]]

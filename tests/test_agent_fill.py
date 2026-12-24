@@ -19,6 +19,7 @@ from agent_auth.approvals.agent_fill import AgentFillRefused, AgentFills
 from agent_auth.approvals.fill import FillDenied, FillRejected
 from agent_auth.approvals.links import Links
 from agent_auth.approvals.models import Method, SignedFillDecision, SignedFillRequest, Verdict
+from agent_auth.approvals.turned_away import TurnedAway
 from agent_auth.policy.engine import PolicyEngine
 from agent_auth.vault.base import PasswordLogin, Secret
 from conftest import both_roles, phone_decide_fill
@@ -172,7 +173,7 @@ async def rig(tmp_path, monkeypatch, devices, audit, phone, vault, extension):
         r.broker = SimpleNamespace(
             policy=PolicyEngine.load(_policy(tmp_path, text)), vault=vault, audit=audit, devices=devices,
             fills=fills_desk(devices, audit, r.channel, on_never=r.wishes.block), agent_fills=r.wishes,
-            links=Links(tmp_path / "links.json", audit),
+            links=Links(tmp_path / "links.json", audit), turned_away=TurnedAway(tmp_path / "turned-away.json"),
         )
 
     r.load = load

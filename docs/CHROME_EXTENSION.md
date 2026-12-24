@@ -33,7 +33,15 @@ passkey (below); the passkey's private key stays with the broker.
    an agent do this with chrome-devtools-mcp's `reload_extension`: on a Mac,
    the extension was no longer registered after Chrome next closed.
 
-3. Nothing to allow: any stored login may be used in this Chrome, each time
+3. Turn on **Allow in Incognito** for agent-auth. Chrome has it off for every
+   extension and lets only you change it, so the extension takes you to the
+   switch once, when it is first loaded; its menu and its options page show it
+   until it is on. Some sites can only be signed in to that way ([why](#sites-that-turn-agent-auths-own-browser-away)).
+   Leave the same switch **off** for the extension your agent uses, such as
+   Claude: with it on, the agent could read the password in that window, and
+   agent-auth cannot check that for you.
+
+4. Nothing else to allow: any stored login may be used in this Chrome, each time
    after an approval on your phone. To keep a site out of it, turn off **Use
    in Chrome** for that site in the phone app, or in
    `~/.agent-auth/policy.toml`:
@@ -44,7 +52,7 @@ passkey (below); the passkey's private key stays with the broker.
    The same line under `[default]` keeps out every site that does not say
    `true`.
 
-4. Link your phone, once per browser. The first time you fill something, the
+5. Link your phone, once per browser. The first time you fill something, the
    phone says this Chrome is not linked and offers **Scan Chrome's code**.
    Open the extension's menu, choose **Link your phone**, and scan the code
    shown there.
@@ -106,6 +114,11 @@ toolbar button. Approving is all you do. Then:
    sign out, or an account menu, on a page with things to do on it and nothing
    unfinished about it. The agent sees the page and judges better than any list
    of words, so where there is doubt it is asked to.
+   If you allowed the private window (next section), a site that refused is
+   remembered and goes straight there the next time, so that you are not asked
+   to approve something that will not work: for a week, or for an hour if it was
+   out of reach or busy. It is forgotten as soon as a sign-in in that window
+   does not work. Without the private window nothing is skipped.
 5. If the page still asks to sign in, the site did not take the session.
    Some sites tie a session to the browser that made it. If you allowed the
    private window (next section), it goes on there. Otherwise the agent is told
@@ -131,7 +144,7 @@ Incognito windows only if you allow that for that very extension, so with the
 setting on for agent-auth and off for the agent's extension, the agent cannot
 list, read, picture or script the page your password is typed into.
 
-Set it up once, on the computer:
+This is step 3 of setting up. If it was left out:
 
 1. Open `chrome://extensions`, choose **Details** under **agent-auth**, and turn
    on **Allow in Incognito**.

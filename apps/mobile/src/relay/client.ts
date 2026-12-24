@@ -133,8 +133,13 @@ export class RelayClient {
     await this.call("PUT", "/push-target", { provider, target });
   }
 
-  async pending(): Promise<PendingEnvelope[]> {
-    const ask = (limitMs?: number) => this.call("GET", "/requests", undefined, false, 0, limitMs);
+  /**
+   * With `held`, the relay may keep the question open for `waitS` until it lists something else than `seen`.
+   * An older relay does not know that and answers at once.
+   */
+  async pending(held?: { waitS: number; seen: string[] }): Promise<PendingEnvelope[]> {
+    const path = held ? `/requests?wait=${held.waitS}&seen=${held.seen.map(encodeURIComponent).join(",")}` : "/requests";
+    const ask = (limitMs?: number) => this.call("GET", path, undefined, false, held?.waitS, limitMs);
     const response = await ask(FIRST_TRY_MS).catch((e: unknown) => {
       if (e instanceof RelayUnreachable) return ask();
       throw e;

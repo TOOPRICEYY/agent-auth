@@ -4,6 +4,7 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
+import { isWatching } from "@/approvals/opening";
 import { RelayUnreachable } from "@/relay/client";
 
 /**
@@ -21,7 +22,10 @@ Notifications.setNotificationHandler({
   // answer did not arrive. iOS shows it without asking when it is not.
   handleNotification: async (notification) => {
     const show = notification.request.content.data?.unsent !== true;
-    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+    // The list brings up whatever comes, from every computer: a sound is enough there. A screen that waits for one
+    // sign-in does not, and what it leaves out would go unseen.
+    const banner = show && !isWatching();
+    return { shouldShowBanner: banner, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   },
 });
 

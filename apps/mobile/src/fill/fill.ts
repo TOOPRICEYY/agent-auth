@@ -127,14 +127,6 @@ function textMakesSense(request: FillRequest): boolean {
   return typeof button === "string" && button.trim() !== "" && button.length <= 80 && typeof says === "string" && says.length <= 500;
 }
 
-/** Whether `next` is for the texted code that `asked` led to, where the computer signs in in its own browser: that is asked for by an ordinary request. */
-export const asksForTextedCode = (asked: FillRequest, next: ApprovalRequest): boolean =>
-  next.wants_otp &&
-  next.broker_id === asked.broker_id &&
-  next.origin === asked.origin &&
-  next.account === asked.account &&
-  next.created_at >= asked.created_at;
-
 /** How far an approval may link the two addresses. A password in the request needs the wider link. */
 export function linkChoices(request: FillRequest): LinkScope[] {
   if (request.link !== "ask") return [];

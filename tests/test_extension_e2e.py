@@ -79,11 +79,17 @@ def until(check, timeout=20.0, what="condition"):
     raise AssertionError(f"timed out waiting for {what}")
 
 
+# The servers here close an idle connection after 5 s, which is also when httpx stops using one. At that very moment a
+# request can go out on a connection that is being closed, and fail.
+LETS_GO_FIRST = httpx.Limits(keepalive_expiry=2)
+
+
 class Rig:
     """Everything running, with the handles a test needs."""
 
     chrome_args: list[str] = []
     no_s = 8  # how long a "no" keeps things quiet; conftest waits that out before the next test
+    set_up = False  # whether its new extension has been through setting up
     daemon_waits = ""  # further lines for the sitecustomize of its daemon (quick.py)
 
     def __init__(self, tmp: Path, site=None):
@@ -100,7 +106,7 @@ class Rig:
         self._relay = uvicorn.Server(uvicorn.Config(relay_app.create_app(), host="127.0.0.1", port=relay_port, log_level="error"))
         threading.Thread(target=self._relay.run, daemon=True).start()
         relay_url = f"http://127.0.0.1:{relay_port}"
-        self.relay = httpx.Client(base_url=relay_url, trust_env=False, timeout=10,
+        self.relay = httpx.Client(base_url=relay_url, trust_env=False, timeout=10, limits=LETS_GO_FIRST,
                                   event_hooks={"request": [lambda sent: No.seen(sent, self.no_s)]})
         until(lambda: self._relay.started, what="the relay")
         box = self.relay.post("/v1/mailboxes").json()
@@ -150,7 +156,7 @@ class Rig:
         self._daemon = subprocess.Popen(
             [sys.executable, "-m", "agent_auth", "serve"], env=env, stdout=self.daemon_log, stderr=subprocess.STDOUT
         )
-        daemon = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": f"Bearer {token}"}, trust_env=False)
+        daemon = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": f"Bearer {token}"}, trust_env=False, limits=LETS_GO_FIRST)
 
         def up():
             try:
@@ -215,7 +221,22 @@ class Rig:
         )
         self.browser_key = b64u_encode(bytes(keys["pub"]))
         self.pin = bytes(keys["pin"])
+        self.past_setup()
         self.page = self.context.new_page()
+
+    def past_setup(self):
+        """A new extension opens its page at chrome://extensions once, in front (setUpSwitch). A test's own page would be
+        behind it, where Chrome slows it down by seconds, so that tab has come and gone before a test begins."""
+        if self.set_up:
+            return
+
+        def shown():
+            self.ext_page.wait_for_timeout(50)  # Playwright hears of new tabs only while it is at work
+            return [p for p in self.context.pages if p.url.startswith("chrome://extensions")]
+
+        for page in until(shown, what="the extension to show the switch"):
+            page.close()
+        self.set_up = True
 
     # -- the extension, as its popup drives it
 
@@ -347,8 +368,8 @@ class Rig:
 def _a_fresh_prompt_budget(rig):
     """One daemon serves every test here, and together they ask the phone far more often than
     the broker lets anyone ask in ten minutes (agent_auth/policy/budget.py). Each test starts the count again,
-    and without a page where signing in worked before."""
-    for name in ("prompts.json", "sign-in-pages.json"):
+    and without what was remembered of where signing in worked, or did not."""
+    for name in ("prompts.json", "sign-in-pages.json", "turned-away.json"):
         (rig.home / name).unlink(missing_ok=True)
 
 

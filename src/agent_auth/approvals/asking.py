@@ -29,12 +29,16 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from agent_auth import sealed
 from agent_auth.approvals import signing
 from agent_auth.approvals.canonical import canonical_bytes, sha256_b64u
-from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, wait_counted
+from agent_auth.approvals.channels.base import ApprovalChannel, ChannelUnavailable, MalformedAnswer, cannot_serve, to_the_end, wait_counted
 from agent_auth.approvals.devices import Device, DeviceRegistry
 from agent_auth.audit.log import AuditLog
 from agent_auth.policy.budget import ANSWER_WITHIN_S, PromptBudget, spend_from
 
 T = TypeVar("T")
+
+
+async def _take_down(channels: list[ApprovalChannel], request_id: str) -> None:
+    await asyncio.gather(*(c.cancel(request_id) for c in channels), return_exceptions=True)
 
 
 def signed_body(decision: Any) -> dict:
@@ -238,8 +242,4 @@ class Desk:
             raise
         finally:
             self._over(request)
-            for channel in channels:
-                try:
-                    await channel.cancel(request.id)
-                except Exception:
-                    pass
+            await to_the_end(_take_down(channels, request.id))

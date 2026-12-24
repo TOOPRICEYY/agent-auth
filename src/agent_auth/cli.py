@@ -315,7 +315,10 @@ def main(argv: list[str] | None = None) -> None:
             print("     starts on the new ones by itself. Loaded from another folder before? Load this one instead.")
         else:
             print("     Already loaded? After an update, press its reload button there, by hand.")
-        print("  3. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
+        print("  3. Chrome then shows agent-auth's own page there: turn on Allow in Incognito. Some sites can only be")
+        print("     signed in to that way. Leave it off for the extension your agent uses (Claude), or the agent")
+        print("     could read the password; agent-auth cannot check that one for you.")
+        print("  4. Open the extension's menu, Link your phone, and keep that page handy for the first fill.")
         print()
         print("Every login used in this browser is approved on your phone first. For the agent to ask for one,")
         print("switch on 'Let the agent ask' on the extension's options page, for the sites you choose or for")

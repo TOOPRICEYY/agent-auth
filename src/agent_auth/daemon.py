@@ -1833,6 +1833,7 @@ class SessionIn(BaseModel):
     tab_title: str = ""
     fields: dict | None = None  # what the page in the tab calls the boxes the agent pointed out
     private_window: bool = False  # this extension can go on in a window of its own where our browser is turned away
+    window_open: bool = False  # and the owner has allowed that window in Chrome
 
 
 @app.post("/browser/session")
@@ -1871,6 +1872,14 @@ async def _browser_session(body: SessionIn):
     methods = _session_methods(site, account) if account else []
     if not methods:
         return ended("refused", f"nothing agent-auth can sign in with is stored for {origin} [{wish.account}]")
+    from agent_auth.approvals.models import Method
+
+    window = body.private_window and body.window_open and not wish.guard and site.agent_fill and Method.PASSWORD in methods and Method.PASSKEY not in methods
+    if window and origin in broker.turned_away:
+        # Asking for this first would cost the owner an approval, or everyone a wait, and end in the same place. Only with
+        # the window to go on in: without it this is the one way that keeps the password out of the agent's Chrome.
+        return _turned_away(body, wish, "Lately this site did not take a sign-in made in agent-auth's own browser, so that was not tried again. The phone "
+                            'was not asked. Use fill_in_my_browser with fill="login" on the page that shows the form.', ended)
     # Sign in inside a profile made for this and thrown away after, so the
     # session ends up in one place: the Chrome it was approved for.
     name = "handover-" + _secrets.token_hex(6)
@@ -1887,6 +1896,7 @@ async def _browser_session(body: SessionIn):
 _tidying: set[asyncio.Task] = set()
 STALE_FORM_S = 120  # a sign-in page older than this is loaded again: its form's token may have run out
 REFUSALS = (401, 403, 429, 503)  # what sites answer a browser they do not want
+LASTING = (401, 403)  # and of these, what is not over in a moment
 REFUSED = ("The site seems to turn agent-auth's own browser away, which it does not try to get around. Do not retry; use ")
 
 
@@ -1912,6 +1922,7 @@ async def _hand_over(body: SessionIn, broker, wish, origin: str, account, method
     try:
         await asyncio.wait({looking}, timeout=LOOK_FIRST_S)
         if looking.done() and (trouble := looking.result().trouble):
+            wish.for_sure = looking.result().status in LASTING
             return _turned_away(body, wish, f"{trouble} The phone was not asked.", ended)
         return await _hand_over_after_look(body, broker, wish, origin, account, methods, browser, name, looking, ended)
     finally:
@@ -1984,7 +1995,7 @@ async def _look_at_sign_in(broker, origin: str, account, url: str, starting, nam
         saw = _what_it_saw(status)
         broker.audit.append("handover.no_form", origin=origin, account=account.label, why=obstacle, http=status)
         advice = REFUSED if status in REFUSALS else "Give the address of the sign-in page itself, or use "
-        return _Look(trouble=f"agent-auth cannot sign in at that address in its own browser: {obstacle}{saw}. {advice}"
+        return _Look(status=status, trouble=f"agent-auth cannot sign in at that address in its own browser: {obstacle}{saw}. {advice}"
                      "fill_in_my_browser on the page that shows the form.")
     except HTTPException as e:  # also: no browser to sign in with
         why = "" if not getattr(e, "dropped", False) else (
@@ -2138,6 +2149,7 @@ async def _hand_over_after_look(
     try:
         look = await looking
         if look.trouble:
+            wish.for_sure = look.status in LASTING
             return _turned_away(body, wish, look.trouble, ended)
         ctx, page, status = look.ctx, look.page, look.status
         if time.monotonic() - look.at > STALE_FORM_S:
@@ -2210,7 +2222,7 @@ async def _hand_over_after_look(
     finally:
         grant.keys.clear()
     broker.audit.append("handover.sealed", request_id=grant.request_id, origin=origin, cookies=len(cookies), second_step=half)
-    wish.may_go_private = True  # the site may not take this session from another browser
+    wish.may_go_private = wish.for_sure = True  # if it comes to that: the site did not take this session from another browser
     # The agent hears the end from the extension, once the session is in Chrome.
     return {
         "status": "approved",
@@ -2604,11 +2616,17 @@ async def browser_agent_fill_window(body: AgentFillWindow):
     if not wish.follows and (budget := _page_budget(wish)) and (why := budget.spend(origin)):
         return {"status": "refused", "detail": why}  # the page's own limit, not spent yet if the phone has not rung
     methods = [Method.PASSWORD] + [Method.TOTP] * (account.has_totp and site.allows(Method.TOTP))
-    wish.url = _sign_in_page(origin, body.url)[:2048]
+    page = _sign_in_page(origin, body.url)[:2048]
+    # The agent names the address our browser looked at. Another one than the tab's says nothing about signing in.
+    same_page = urlsplit(_sign_in_page(origin, wish.url)).path == urlsplit(page).path
+    wish.url = page
     try:
         broker.agent_fills.in_private(body.id, [m.value for m in methods])
     except AgentFillRefused as e:
         return {"status": e.status, "detail": str(e)}
+    # The tab does show the form (background.js, signInPrivately), so it is our browser that the site does not want.
+    if same_page:
+        broker.turned_away.note(origin, wish.for_sure)
     return {"status": "ok", "methods": [m.value for m in methods], "url": wish.url, "site": _site_name(origin)}
 
 
@@ -2659,6 +2677,13 @@ async def browser_agent_fill_done(body: AgentFillDone):
     known = fills.finish(body.id, body.status, body.detail)
     if known and wish is not None:
         wish.gone.set()  # whatever is still being asked or signed in for it stops, and comes off the phone
+    if known and wish is not None and wish.kind == "session" and not wish.privately and body.status in ("signed_in", "not_accepted"):
+        if body.status == "signed_in":
+            _broker().turned_away.forget(wish.origin)
+        else:
+            _broker().turned_away.note(wish.origin, True)
+    if known and wish is not None and wish.privately and body.status != "signed_in":
+        _broker().turned_away.forget(wish.origin)  # the other way did not work either: both are tried the next time
     if known and wish is not None and (wish.kind == "session" or wish.privately) and body.status == "signed_in":
         for page in filter(None, (wish.url, wish.form_at)):
             _page_worked("{0.scheme}://{0.netloc}".format(urlsplit(page)), page)
