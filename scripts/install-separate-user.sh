@@ -473,8 +473,12 @@ finish() {  # hand what the build account made to root, with nothing special lef
 }
 
 if [ -x "$BINARY" ]; then mv "$PREFIX" "$PREVIOUS"; else rm -rf "$PREFIX"; fi
-mkdir -p "$PREFIX"
-chown root "$PREFIX"; chmod 755 "$PREFIX"
+# Until everything in it is finished only root and the build account get in:
+# rights that new files inherit from the folder above (an access control list
+# on /opt, say) could otherwise let anyone change them meanwhile.
+mkdir -m 700 "$PREFIX"
+[ "$(uname -s)" != "Darwin" ] || /bin/chmod -N "$PREFIX"
+chown "root:$(id -gn "$BUILD_USER")" "$PREFIX"; chmod 710 "$PREFIX"
 PYTHON=""
 REJECTED=""
 if [ -n "$PYTHON_OVERRIDE" ] && ! usable "$PYTHON_OVERRIDE"; then
@@ -551,6 +555,13 @@ if [ -z "$PYTHON" ]; then
   exit 1
 fi
 echo "    using $PYTHON"
+# The same inherited list on Linux: not for what is made in here from now on, by updates too.
+"$PYTHON" -I -c 'import os, sys
+for name in ("system.posix_acl_default", "system.posix_acl_access"):
+    try: os.removexattr(sys.argv[1], name)
+    except (AttributeError, OSError): pass  # a Mac, or no such list
+' "$PREFIX"
+chmod 710 "$PREFIX"
 # Read as whoever owns the checkout (usually the login user, but an
 # administrator may install for someone else from their own copy).
 SOURCE_OWNER="$(ls -ld "$SOURCE" | awk '{print $3}')"
@@ -595,6 +606,7 @@ ln -s "versions/$VERSION_NAME/venv" "$PREFIX/venv"
 mkdir -p "$PREFIX/bin"
 ln -sf "$PREFIX/venv/bin/agent-auth" "$BINARY"
 finish "$PREFIX"
+chown "root:$(id -g root)" "$PREFIX"; chmod 755 "$PREFIX"
 [ -x "$BINARY" ] || { echo "Install failed: $BINARY is missing." >&2; exit 1; }
 # shellcheck disable=SC2046
 FOUND="$(IFS=$'\n'; writable_by_login "$PREFIX" $(loaded_from "$PYTHON"))"
