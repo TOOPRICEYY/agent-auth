@@ -127,6 +127,17 @@ async def _visible(page: Any, selector: str) -> bool:
         return False
 
 
+# The calls a page has made that have been answered. background.js counts the same way in the tab (callsAnswered).
+CALLS_ANSWERED = """() => performance.getEntriesByType("resource").filter((e) => ["fetch", "xmlhttprequest"].includes(e.initiatorType)).length"""
+
+
+async def calls_answered(page: Any) -> int | None:
+    try:
+        return int(await page.evaluate(CALLS_ANSWERED))
+    except Exception:  # between two pages, or closed
+        return None
+
+
 async def looks_signed_in(page: Any) -> bool:
     """Whether a page that has settled says so itself, by the extension's own rule (chrome_extension/standing.js)."""
     try:

@@ -1355,10 +1355,23 @@ const isOf = (site, host) => Boolean(site) && (host === site || host.endsWith(`.
  */
 /** "Signed in" is only said of a page that has looked so for about five seconds: a question may open over it a moment late. */
 const SURE_LOOKS = 20;
-/** Fewer where agent-auth's own browser has already seen this session's page to its end, with every call the page makes in view. */
+/**
+ * Fewer where agent-auth's own browser has already seen this session's page to its end, once the page here has had answers
+ * to as many calls as it had there: one of those can bring the question, and may take longer here.
+ */
 const SURE_LOOKS_AFTER = 4;
 
-async function judge(tabId, origin, site, secondStep, slow = SLOW_MS, sureLooks = SURE_LOOKS) {
+/** Runs in the page. The calls it has made that have been answered; auth/detect.py counts the same way. */
+function callsAnswered() {
+  return performance.getEntriesByType("resource").filter((e) => ["fetch", "xmlhttprequest"].includes(e.initiatorType)).length;
+}
+
+async function hadItsAnswers(tabId, calls) {
+  const [top] = await inPage({ target: { tabId }, func: callsAnswered }).catch(() => []);
+  return Number.isInteger(top?.result) && top.result >= calls;
+}
+
+async function judge(tabId, origin, site, secondStep, slow = SLOW_MS, calls = null) {
   const most = Date.now() + slow;
   let until = Date.now() + RESULT_MS;
   const v = { at: null, asking: false, second: false, wants: "", broken: false, signedIn: false };
@@ -1389,7 +1402,7 @@ async function judge(tabId, origin, site, secondStep, slow = SLOW_MS, sureLooks 
     const asked = stands.some((s) => s.second && (!(s.leaves || s.full) || secondStep)) || documents.some((d) => d.code || (d.texts && !stands.some((s) => s.leaves)));
     second = !v.asking && asked ? second + 1 : 0;
     calm = !v.asking && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-    if (second >= 5 || (sure >= sureLooks && !secondStep) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
+    if (second >= 5 || (!secondStep && (sure >= SURE_LOOKS || (Number.isInteger(calls) && sure >= SURE_LOOKS_AFTER && (await hadItsAnswers(tabId, calls))))) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
     await pause(250);
   }
   v.second = second > 0;
@@ -1403,7 +1416,7 @@ async function judge(tabId, origin, site, secondStep, slow = SLOW_MS, sureLooks 
 async function tookIt(tabId, origin, site, answer) {
   // Not loaded in time: a login form may not have drawn yet, so no password box proves nothing.
   if (!(await settled(tabId))) return { status: "failed", said: "The session was set, but the page did not finish loading in time, so whether the site took it is not known. Look at the page before filling." };
-  const v = await judge(tabId, origin, site, answer.second_step, SLOW_MS, answer.seen_signed_in === true ? SURE_LOOKS_AFTER : SURE_LOOKS);
+  const v = await judge(tabId, origin, site, answer.second_step, SLOW_MS, answer.signed_in_after_calls);
   if (!v.at) return { status: "failed", said: "The session was set, and the site then sent the tab on to another address, so whether it is signed in there is not known. Look at the page before asking again." };
   if (v.silent) return { status: "failed", said: "The session was set, but the page did not finish loading in time, so whether the site took it is not known. Look at the page before asking again." };
   if (v.asking) return { status: "not_accepted", asking: true, said: "The site did not accept the handed-over session: the page still asks to sign in. Some sites tie a session to the browser that made it. Use fill_in_my_browser instead." };

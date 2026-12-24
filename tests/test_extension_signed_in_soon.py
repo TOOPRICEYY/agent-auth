@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("agent_auth_relay.app")
 
 from failure_rig import HOME, FailureRig  # noqa: E402
+from quick import s  # noqa: E402
 from test_extension_e2e import _SKIP, until  # noqa: E402
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -56,3 +57,21 @@ def test_a_question_that_a_slow_call_brings_is_waited_for(rig):
     rig.site.hook, rig.site.home = slow, ASKS_LATE
     answer, _ = _hand_over(rig)
     assert answer["status"] != "signed_in", answer
+
+
+def test_a_question_that_comes_later_here_than_in_our_own_browser_is_waited_for(rig):
+    """Our own browser has its answer at once and no question. In the tab the same call takes longer, and brings one."""
+    rig.fresh()
+    calls = []
+
+    def slow_here(method, path, handler):
+        if path == "/approved":
+            calls.append(path)
+            if len(calls) > 1:
+                time.sleep(s(3))
+        return False
+
+    asks_here = ASKS_LATE.replace(".then(() => {", ".then(() => { if (performance.now() < 500) return;")
+    rig.site.hook, rig.site.home = slow_here, asks_here
+    answer, _ = _hand_over(rig)
+    assert len(calls) == 2 and answer["status"] != "signed_in", answer
