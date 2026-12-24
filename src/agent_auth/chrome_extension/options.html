@@ -48,12 +48,13 @@
     <p id="grant-note" class="warn"></p>
     <ul id="granted"></ul>
     <p id="cookies" hidden>Chrome still hides some of these sites' cookies from agent-auth (those not marked “Secure”), and a sign-in may not hold without them. <button id="all-cookies" type="button">Allow all cookies</button></p>
-    <h1>Sites that turn agent-auth away</h1>
-    <p id="incognito"></p>
+    <h1>Allow in Incognito</h1>
+    <p id="incognito" role="status"></p>
+    <button id="switch" hidden>Take me to the switch</button>
     <p>
       Some sites refuse agent-auth's own browser. For those it can sign in in an Incognito window of this Chrome, which
-      it closes again, so that the password never enters a tab your agent can read. To allow that, open
-      <code>chrome://extensions</code>, choose <b>Details</b> under agent-auth, and turn on <b>Allow in Incognito</b>.
+      it closes again, so that the password never enters a tab your agent can read. Chrome lets only you allow that: the
+      switch <b>Allow in Incognito</b> is on <code>chrome://extensions</code>, under <b>Details</b> of agent-auth.
     </p>
     <p class="warn">
       Leave that switch off for the extension your agent uses, such as Claude. With it on, the agent could read the

@@ -2,6 +2,8 @@
 // the work. Everything here is built with textContent, never innerHTML:
 // account labels come from the vault and site names from the tab.
 
+import { showSwitch } from "./private_window.js";
+
 const main = document.getElementById("main");
 const siteLine = document.getElementById("site");
 let tabId = null;
@@ -97,6 +99,10 @@ async function refresh() {
   const state = await send({ type: "state" });
   show(...(outcome ? [outcome] : []), ...accounts(state ?? { error: "The extension did not answer." }));
 }
+
+// Only the user can turn it on, so all there is to do is to say so and go there.
+send({ type: "setup" }).then((left) => (document.getElementById("setup").hidden = left?.incognito !== true));
+document.getElementById("switch").addEventListener("click", showSwitch);
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 tabId = tab?.id ?? null;

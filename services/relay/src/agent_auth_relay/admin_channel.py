@@ -34,6 +34,7 @@ KEEP_S = 300
 MAX_KEPT_RESULTS = 64  # at most 16 MB per mailbox, held for a phone that may have to ask twice
 MAX_WAIT_S = 30
 REDELIVER_S = 5  # well under a phone's patience, well over a broker's round trip
+BROKER_ASKS_EVERY_S = MAX_WAIT_S + 10  # a broker that is there asks again at least this often
 MAX_DELIVERIES = 6  # a call the broker keeps dropping (it cannot read it) stops being offered
 
 
@@ -88,6 +89,8 @@ class _Box:
 
 def register(app: FastAPI, box_as) -> None:
     boxes: dict[str, _Box] = {}
+    asked_at = float("-inf")
+    app.state.broker_asks = lambda: time.monotonic() - asked_at < BROKER_ASKS_EVERY_S
 
     def state(mailbox) -> _Box:
         b = boxes.setdefault(mailbox.id, _Box())
@@ -144,6 +147,8 @@ def register(app: FastAPI, box_as) -> None:
 
     @app.get("/v1/mailboxes/{mailbox_id}/admin")
     async def take_calls(wait: int = 0, box=Depends(box_as("broker"))):
+        nonlocal asked_at
+        asked_at = time.monotonic()
         b = state(box)
         deadline = time.monotonic() + min(max(wait, 0), MAX_WAIT_S)
         while True:

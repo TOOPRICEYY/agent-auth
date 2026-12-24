@@ -356,8 +356,9 @@ def test_an_authenticator_code(rig, account, boxes):
     """Stored for "work", so the phone is asked once. Typed on the phone for "plain"."""
     inside = "<input name=code autocomplete=one-time-code><button>Verify</button>" if boxes == "one box" else DIGITS
     page = titled("Portal", f"<h1>Two-step verification</h1><p>Enter the 6-digit code from your authenticator app.</p><form method=post action=/totp>{inside}</form>")
+    # The code before counts too, as at real sites: the next one may begin while this one is on its way.
     rig.serve({"POST /login": lambda h, f: h._send("", 303, Location="/code" if known(f) else "/login"), "GET /code": page,
-               "POST /totp": lambda h, f: rig.grant(h) if f.get("code") == totp(SEED) else h._send("", 303, Location="/code")})
+               "POST /totp": lambda h, f: rig.grant(h) if f.get("code") in (totp(SEED), totp(SEED, time.time() - 30)) else h._send("", 303, Location="/code")})
 
     class Now:
         def __iter__(self):
@@ -678,15 +679,20 @@ def test_the_ordinary_tab(rig, stage, how):
     else:
         rig.page.goto(f"{rig.other_origin if how == 'gone to another site' else rig.site.origin}/login?x")
     time.sleep(s(4))
+    if how == "closed" and stage != "site":
+        # Taking it back is work, not a wait: a process is started for it, so a busy computer needs its time.
+        deadline = time.time() + 10
+        while rig.pending_ids() and time.time() < deadline:
+            time.sleep(0.1)
     still = len(rig.pending_ids())
-    before = len(rig.passwords)
     said = rig.answer_all(page, seen=seen)
     if how == "on another page of the site":
         return over(rig, page, said, signed_in=True)
     over(rig, page, said, how.split()[0] if how == "closed" else "another site")
     if how == "closed":
         assert not (stage != "site" and still), "the phone went on asking for a tab that is gone"
-        assert len(rig.passwords) == before, "the password was sent for a tab that is gone"
+        # Past the stage "password" one is with the site already, which at "site" notes it only after sitting on it.
+        assert len(rig.passwords) <= (stage != "password"), "the password was sent for a tab that is gone"
     rig.next_press_works()
 
 

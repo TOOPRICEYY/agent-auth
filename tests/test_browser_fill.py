@@ -375,6 +375,16 @@ async def test_one_fill_at_a_time(devices, audit, phone, vault, extension):
     await fills.fill(browser=extension.ask("3333"), **args)  # free again
 
 
+async def test_a_fill_that_cannot_be_put_into_a_request_does_not_block_the_next(devices, audit, phone, vault, extension):
+    channel = Channel(lambda signed: phone_decide_fill(phone, signed, extension.pin))
+    fills = desk(devices, audit, channel)
+    args = dict(origin=ORIGIN, account="work", methods=[Method.PASSWORD], keys=vault.key_requests(ORIGIN, "work", [Method.PASSWORD]))
+    with pytest.raises(ValueError):
+        await fills.fill(browser=extension.ask(), link="not a word the request knows", **args)
+    await fills.fill(browser=extension.ask(), **args)
+    assert len(channel.delivered) == 1
+
+
 async def test_a_deny_quiets_that_account_for_a_minute(devices, audit, phone, vault, extension):
     now = [1_800_000_000.0]
     channel = Channel(lambda signed: phone_decide_fill(phone, signed, extension.pin, Verdict.DENY, decided_at=int(now[0])))

@@ -63,6 +63,9 @@ different origins.
 `list_sessions`, `revoke`. No tool reads or writes a secret, pairs a device or
 edits policy. Those are CLI commands a person runs.
 
+It is written on `client.py`, which any other Python program on this computer can
+use the same way ([CLIENT.md](CLIENT.md)).
+
 **Broker daemon** (`daemon.py` and the packages beside it). The trusted core.
 Owns the browser, the vault file, policy, the approval state machine and the
 audit log. Local only: bound to `127.0.0.1`, every call needs a bearer token

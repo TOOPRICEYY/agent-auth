@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Pairing, loadPairings } from "@/storage/pairingStore";
 
 import { isCancelled } from "@/crypto/cancelled";
-import { AdminClient, AdminRefused, AdminUnavailable, NeedsUnlock } from "./client";
+import { AdminClient, AdminRefused, AdminUnavailable, NeedsUnlock, type WriteArgs } from "./client";
 
 /** The paired computer a control-centre screen is about, and a client for it. */
 export function useComputer(brokerId: string | undefined): { pairing?: Pairing; client?: AdminClient; missing: boolean } {
@@ -143,7 +143,7 @@ export function useWrite(client: AdminClient | undefined) {
     async <T = Record<string, unknown>>(
       prompt: string,
       op: string,
-      args: Record<string, unknown> = {},
+      args: WriteArgs = {},
       options: { secrets?: Record<string, Uint8Array>; done?: string | ((out: T) => string); explain?: (e: unknown) => string | undefined } = {},
     ): Promise<T | undefined> => {
       if (!client || running.current) return undefined;

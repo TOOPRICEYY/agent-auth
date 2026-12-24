@@ -7,7 +7,9 @@ import { RelayRefused, RelayUnreachable, RelayUnsure } from "@/relay/client";
 import { type Pairing, computerLabel, loadPairings } from "@/storage/pairingStore";
 
 import { isCancelled } from "@/crypto/cancelled";
-import { type RequestKind, findRequest, forgetRequest, relayFor } from "./inbox";
+import { findRequest, forgetRequest, relayFor } from "./inbox";
+import { HOLD_MS, noteOpened, openedByItself } from "./opening";
+import { type RequestKind, routeFor } from "./routes";
 
 /** Why a request can no longer be answered here. */
 export type Gone = "expired" | "answered" | "missing" | "unsure";
@@ -27,16 +29,6 @@ export type RequestState<K extends RequestKind> =
   | { kind: "unreachable"; computers: string[] }
   | { kind: "gone"; why: Gone }
   | { kind: "ready"; pairing: Pairing; request: RequestOf<K> };
-
-const ROUTES = {
-  approval: "/approval/[id]",
-  transfer: "/transfer/[id]",
-  fill: "/fill/[id]",
-  session: "/session/[id]",
-  handoff: "/handoff/[id]",
-} as const;
-
-export const routeFor = (kind: RequestKind) => ROUTES[kind];
 
 /** Back to the list, without stacking a second copy of it on top. */
 export function goHome(): void {
@@ -77,6 +69,8 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Opened without a tap: its buttons wait until it has been seen (opening.ts).
+  const [held, setHeld] = useState(() => openedByItself(id));
   // A ref, not state: two taps in the same frame both see state as it was.
   const sending = useRef(false);
   // Set once an answer went out, so the checks below stop judging the request.
@@ -128,6 +122,13 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
   }, [unreachable]);
 
   const ready = state.kind === "ready" ? state : null;
+  const shown = ready !== null;
+  useEffect(() => noteOpened(id), [id]);
+  useEffect(() => {
+    if (!held || !shown) return;
+    const timer = setTimeout(() => setHeld(false), HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [held, shown]);
   const expiresAt = ready?.request.expires_at;
   const pairing = ready?.pairing;
 
@@ -230,5 +231,5 @@ export function useRequest<K extends RequestKind>(kind: K, id: string, follow = 
     forgetRequest(id);
   }, [id]);
 
-  return { state, setState, secondsLeft, busy, error, setError, send, retry, settle };
+  return { state, setState, secondsLeft, busy, held, error, setError, send, retry, settle };
 }

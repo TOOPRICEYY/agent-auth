@@ -54,7 +54,7 @@ def test_only_an_approver_that_counts_can_take_the_page(devices, phone):
     assert handoff.accept(signed, reply, devices).device_id == phone.device_id
 
     stranger = Phone("dev_stranger")  # not paired with this computer
-    with pytest.raises(HandoffRejected, match="not an approver"):
+    with pytest.raises(HandoffRejected, match="unknown device"):
         handoff.accept(signed, answer(stranger, signed)[0], devices)
 
     forged, _ = answer(phone, signed)

@@ -161,7 +161,8 @@ class ApnsPush:
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
             # HTTP/2 is the only protocol APNs speaks. One connection, kept open, as Apple asks.
-            self._client = httpx.AsyncClient(http2=True, timeout=10.0)
+            # The library's own default is five seconds. A sign-in rings again for its next step within a minute or so.
+            self._client = httpx.AsyncClient(http2=True, timeout=10.0, limits=httpx.Limits(keepalive_expiry=60.0))
         return self._client
 
     async def send(self, target: str, request_id: str, ttl_s: int) -> None:

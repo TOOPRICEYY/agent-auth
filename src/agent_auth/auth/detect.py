@@ -127,6 +127,33 @@ async def _visible(page: Any, selector: str) -> bool:
         return False
 
 
+# The addresses a page has called and had an answer from. background.js counts the same way in the tab (callsAnswered).
+# A page keeps a list of 250 things it has loaded, and what comes after that is not on it.
+CALLS_ANSWERED = """() => {
+  const all = performance.getEntriesByType("resource");
+  if (all.length >= 250 || document.readyState !== "complete") return null;  // still loading: it may make its calls after that
+  return new Set(all.filter((e) => ["fetch", "xmlhttprequest"].includes(e.initiatorType)).map((e) => e.name.split("?")[0])).size;
+}"""
+
+
+async def calls_answered(page: Any) -> int | None:
+    """How many, or None where that number would not show that the same page has heard all it is going to hear."""
+    if settle.watch(page).told_later:
+        return None
+    try:
+        return int(await page.evaluate(CALLS_ANSWERED))
+    except Exception:  # between two pages, closed, still loading, or too many to count
+        return None
+
+
+async def looks_signed_in(page: Any) -> bool:
+    """Whether a page that has settled says so itself, by the extension's own rule (chrome_extension/standing.js)."""
+    try:
+        return bool((await page.evaluate(_standing()))["signedIn"]) and not settle.watch(page).busy()
+    except Exception:  # between two pages, or closed
+        return False
+
+
 async def asks_for_a_code(page: Any) -> bool:
     try:
         await page.evaluate(MARK_DIGITS)
@@ -191,7 +218,9 @@ async def detect(page: Any, entered: bool = False) -> Challenge:
 SETTLE_MS = 6000
 STILL_LOADING_MS = 15000  # the same, for a page that is still waiting for its server
 LOOK_MS = 300
+ENTERED_LOOK_MS = 150  # after something was sent: what the page fetches in answer is watched, so less is left to the clock
 QUIET_LOOKS = 3
+ENTERED_QUIET_LOOKS = 5  # shorter ones, but as long in all: a page can put a question up most of a second after its last call
 A_WORD = 30  # characters: a page of "Loading…" and nothing to press is not drawn yet
 
 _SNAPSHOT = """() => [
@@ -237,9 +266,10 @@ async def detect_settled(page: Any, entered: bool = False) -> Challenge:
         blank = shot is None or (shot[2] == 0 and (shot[1] == 0 or (shot[1] <= A_WORD and shot[3])))
         quiet = 0 if blank or waiting.busy() else quiet + 1 if shot == last else 1
         last = shot
-        if quiet >= QUIET_LOOKS:
+        if quiet >= (ENTERED_QUIET_LOOKS if entered else QUIET_LOOKS):
             return challenge
         if waited >= (max(SETTLE_MS, STILL_LOADING_MS) if waiting.busy() or (blank and waiting.asking()) else SETTLE_MS):
             return Challenge.UNKNOWN
-        await page.wait_for_timeout(LOOK_MS)
-        waited += LOOK_MS
+        look_ms = ENTERED_LOOK_MS if entered else LOOK_MS
+        await page.wait_for_timeout(look_ms)
+        waited += look_ms

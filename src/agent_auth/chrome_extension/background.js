@@ -27,10 +27,10 @@
 //      submitted at once, and what a later step of the same sign-in still
 //      needs waits at most STEP_MS for it.
 
-import { ensureKeys } from "./keys.js";
-import { AnswerError, b64uEncode, carries, cookieToCopy, cookieToSet, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
+import { ensureKeys, reloadedFor, setReloadedFor } from "./keys.js";
+import { AnswerError, INCOGNITO_OFF, b64uEncode, carries, cookieToCopy, cookieToSet, needsReload, newAsk, openAnswer, openSession, totpCode, waitForNextCode } from "./lib.js";
 import { armPasskey, disarmPasskey, frameOrigin, onPage, pressMarked, pressPasskeyButton, putStorage, readStorage, settlePasskey, takePasskeyAsk } from "./page.js";
-import { HOW_TO_ALLOW, PrivateWindow, WINDOW_CLOSED, closeLeftOver, isAllowed } from "./private_window.js";
+import { PrivateWindow, WINDOW_CLOSED, closeLeftOver, isAllowed, setUpSwitch } from "./private_window.js";
 import { standing } from "./standing.js";
 
 const HOST = "com.agentauth.fill";
@@ -39,10 +39,16 @@ const SELF = new URL(chrome.runtime.getURL("/")).origin;
 
 /** A sign-in in the private window that is under way: { tabId: the ordinary tab it is for, stop(why) }. */
 let inPrivate = null;
+/** Requests from agent-auth's own page under way. */
+let pageAsks = 0;
+/** Which files this is running, as the updater wrote it into the manifest; "" for a copy nobody updates. */
+const VERSION = chrome.runtime.getManifest().version_name ?? "";
 /** The fill in flight or just finished: { tabId, origin, account, code, status, detail, at }. One at a time. */
 let job = null;
 /** Approved values that had no field yet: { tabId, origin, password?, codes?, otp?, until }. */
 let held = null;
+/** Something of a sign-in is under way or kept for its next page: not the moment to start afresh. */
+const busy = () => job?.status === "waiting" || inPrivate !== null || pageAsks > 0 || (held !== null && held.until > Date.now());
 
 // -- the broker, by way of the native host ---------------------------------------
 
@@ -80,6 +86,36 @@ function callHost(message, took) {
     });
     port.postMessage({ id: 1, ...message });
   });
+}
+
+/** The port that brought the agent's request, while that is being worked on: its host then has nothing else to do. */
+let idlePort = null;
+/** What was asked over it and not answered yet, by number. */
+const asked = new Map();
+let lastAsked = 0;
+
+/** For calls the broker answers at once. Over the open port where there is one, which saves starting a program for each. */
+function tellHost(message) {
+  const port = idlePort;
+  if (!port) return callHost(message);
+  return new Promise((resolve, reject) => {
+    const id = `t${(lastAsked += 1)}`;
+    asked.set(id, { resolve, reject });
+    try {
+      port.postMessage({ ...message, id });
+    } catch {
+      asked.delete(id); // closed a moment ago, and nothing was sent
+      callHost(message).then(resolve, reject);
+    }
+  });
+}
+
+/**
+ * The tab or window of a request has closed. Never over the open port: when all of Chrome is closing, that would still get
+ * through and tell the agent that a tab was closed. A new program is not started then, and the broker says it was Chrome.
+ */
+function takenBack(wish, detail) {
+  return callHost({ type: "agent_done", request: wish.id, status: "failed", detail }).catch(() => {});
 }
 
 // -- the tab ---------------------------------------------------------------------------
@@ -479,6 +515,9 @@ const TEXT_IDLE_MS = 8_000; // and since the last thing that could be pressed
 const PRESSED_MS = 1_000;
 const HOLD_ASK_MS = 900_000; // the longest a question may wait on the phone
 const RESULT_MS = 12_000; // how long a site gets to take a login before the agent is told it did not,
+const CALM_MS = 600; // how long a page has to have stopped asking for what was sent before that is said
+const CODE_CALM_MS = 300; // the same where it asks for a code instead, which no page does by accident
+const ASKS_AGAIN_MS = 5_000; // how long a page that has loaded since may go on asking for it before that is its answer,
 const SLOW_MS = 45_000; // and how long while its answer has not even begun to arrive
 
 /**
@@ -642,17 +681,17 @@ const WAYS_SAID = "The page now asks how to send the user a code. Ask the user w
 
 /**
  * Whether the site took what was sent: what the page shows once it has settled.
- * [status, words for the agent, the address that now asks for a code if one does].
+ * [status, words for the agent, the address that now asks for a code if one does]. `from`: the document it was sent from.
  */
-async function howItWent(tabId, origin, sentPassword) {
+async function howItWent(tabId, origin, sentPassword, from) {
   const most = Date.now() + SLOW_MS;
   let until = Date.now() + RESULT_MS;
-  let calm = 0;
+  let calm = 0; // since when the page has not asked for it, and
+  let still = 0; // since when a new page has
   let last = [];
-  let from; // the document the login was sent from
   let waiting = false;
   while (Date.now() < until) {
-    await pause(300);
+    await pause(150);
     let tab;
     try {
       tab = await chrome.tabs.get(tabId);
@@ -671,7 +710,7 @@ async function howItWent(tabId, origin, sentPassword) {
     waiting = tab.status !== "complete" && (!last.length || last[0].documentId === from);
     if (waiting) until = Math.min(most, Date.now() + RESULT_MS);
     if (tab.status !== "complete" || !last.length) {
-      calm = 0;
+      calm = still = 0;
       continue;
     }
     const blocked = last.find((d) => d.sent?.how === "blocked")?.sent;
@@ -685,16 +724,20 @@ async function howItWent(tabId, origin, sentPassword) {
     }
     const code = sentPassword && last.some((d) => d.code) && !last.some((d) => d.password);
     const asking = !code && (last.some((d) => d.signIn) || (!sentPassword && last.some((d) => d.code)));
-    calm = asking ? 0 : calm + 1;
-    if (code && calm >= 2) {
+    const now = Date.now();
+    calm = asking ? 0 : calm || now;
+    still = asking && last[0].documentId !== from ? still || now : 0;
+    if (still && now - still >= ASKS_AGAIN_MS) break; // the site has answered, and wants it once more
+    const calmFor = calm ? now - calm : -1;
+    if (code && calmFor >= CODE_CALM_MS) {
       return ["filled", "The page now asks for a code: for an authenticator code, ask again with fill=code; for one sent to the user, fill=phone_code.", origin];
     }
-    if (sentPassword && calm >= 3 && last.some((d) => d.texts)) return ["filled", WAYS_SAID, origin, true];
+    if (sentPassword && calmFor >= CALM_MS && last.some((d) => d.texts)) return ["filled", WAYS_SAID, origin, true];
     // Not the page's own words or title: a page that kept the password could pass it to the agent that way.
-    if (calm >= 3 && last.some((d) => d.broken)) {
+    if (calmFor >= CALM_MS && last.some((d) => d.broken)) {
       return ["not_accepted", "But the site then showed an error page, so it is most likely not signed in. The login itself may be right. Do not send it again by yourself: look at the page, tell the user, and ask whether to try once more."];
     }
-    if (calm >= 3) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page. " + WAITS];
+    if (calmFor >= CALM_MS) return ["filled", "The page no longer asks for it. That alone does not show that it is signed in: look at the page. " + WAITS];
   }
   if (waiting) return ["filled", "The site has not answered yet, so whether it took it is not known. Do not send it again: look at the page in a while."];
   if (last.some((d) => d.signIn || (!sentPassword && d.code))) {
@@ -744,7 +787,7 @@ async function namesTrouble(tabId, origin, fields) {
 const namedOn = async (tabId, origin) => (await look(tabId, origin)).map((d) => d.pointed).find((x) => x?.any && x.parts.length) ?? null;
 
 async function agentFillHere(wish) {
-  const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
+  const done = (status, detail) => tellHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another fill is waiting for the phone in this browser.");
   if (!(await mayTouch(wish.origin))) return done("not_allowed", NOT_ALLOWED);
   const found = await tabFor(wish.origin, wish.url);
@@ -797,7 +840,7 @@ async function agentFillHere(wish) {
     const offer = (await haveItTexted(tabId, site.origin, way))?.offer;
     const found = await readAsk(tabId, site.origin);
     if (found?.ask.choices.length && (await askInItsWords({ ...wish, tabId, way }, found, site.origin, done, "", offer ? { offer } : {}))) return;
-    const step = offer && (await callHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, offer }).catch(() => null));
+    const step = offer && (await tellHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, offer }).catch(() => null));
     if (step?.status !== "ok") {
       return done("text_me", `The page asks how to send the code, and that could not be answered automatically${STUCK_SAID[way.stuck] && !offer ? ` (${STUCK_SAID[way.stuck]})` : ""}. The phone was not asked. Ask the user which way they want, choose that on the page, then ask again with fill=phone_code.`);
     }
@@ -875,6 +918,18 @@ async function wentOn(tabId, found, ms, stop = () => false, answered = false) {
   return false;
 }
 
+/**
+ * Tell the broker that the page went on, until it has taken that in. A quick page is ahead of the question itself,
+ * which takes a moment to reach the broker: said only once, that was lost, and the phone went on asking for nothing.
+ */
+async function sayItWentOn(request, stop) {
+  while (!stop()) {
+    const heard = await tellHost({ type: "agent_moved", request }).catch(() => null);
+    if (heard?.known) return;
+    await pause(400);
+  }
+}
+
 /** Press the choice the owner made, as they saw it. "pressed", "changed" (nothing was sent on: the page is no longer as they saw it), or "stuck". */
 async function pressPick(tabId, origin, found, id) {
   const { label } = found.ask.choices.find((c) => c.id === id) ?? {};
@@ -940,7 +995,7 @@ async function askInItsWords(wish, found, at, done, before, more = {}) {
     return true;
   }
   if (again) wish = { ...wish, turnedDown: (wish.turnedDown ?? 0) + 1 };
-  const step = await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, ask: found.ask, ...more, ...(again ? { again } : {}) }).catch(() => null);
+  const step = await tellHost({ type: "agent_step", request: wish.id, url: `${at}/`, ask: found.ask, ...more, ...(again ? { again } : {}) }).catch(() => null);
   if (step?.final) {
     // Nothing may be typed into this tab (asked from agent-auth's own page): said as it is, and the end of it.
     await done(before ? "not_accepted" : "nothing_filled", `${before}${step.detail}.`);
@@ -961,7 +1016,7 @@ async function nextOnPage(wish, tabId, done, before, sent) {
     const at = now.origin;
     const shows = await watch(tabId, at, DRAW_MS, (d) => (d.length ? d : null)) ?? [];
     if (shows.some((d) => d.code)) {
-      const step = await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, sent }).catch(() => null);
+      const step = await tellHost({ type: "agent_step", request: wish.id, url: `${at}/`, sent }).catch(() => null);
       if (step?.status === "ok") {
         return askAndFill({ ...wish, origin: at, methods: step.methods, way: undefined, found: undefined }, await chrome.tabs.get(tabId), { origin: at, url: `${at}/` }, done, before);
       }
@@ -985,7 +1040,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
   const tabId = tab.id;
   const keys = await ensureKeys();
   const ask = newAsk();
-  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, privately: wish.privately === true, closed: () => (wish.privately ? wish.givenUp() : done("failed", CLOSED)) };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, privately: wish.privately === true, closed: () => (wish.privately ? wish.givenUp() : takenBack(wish, CLOSED)) };
   job = mine;
   badge(tabId, ask.code);
   let values = {};
@@ -994,7 +1049,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     const shown = wish.privately ? await topDocument(tabId) : null; // the page the phone is about to name
     if (wish.found) {
       // The page may go on by itself, as when the owner approves in the site's own app: then there is nothing left to ask.
-      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then((moved) => moved && !over && callHost({ type: "agent_moved", request: wish.id }).catch(() => {}));
+      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then((moved) => moved && sayItWentOn(wish.id, () => over));
     }
     // What the page calls the fields that the agent pointed out: the owner sees that, and only that is filled.
     // Names are for the page they were given for; a code asked for after the login is another one.
@@ -1013,8 +1068,9 @@ async function askAndFill(wish, tab, site, done, before = "") {
       browser: { enc_public_key: b64uEncode(keys.publicPoint), nonce: ask.nonce, code: ask.code },
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
+    }).finally(() => {
+      over = true;
     });
-    over = true;
     if (answer.status === "moved_on" || answer.status === "picked") {
       const { found } = wish;
       const label = found.ask.choices.find((c) => c.id === answer.picked)?.label ?? "";
@@ -1043,7 +1099,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
       const way = wish.way ?? { pressed: [], sent: false, agreed: null, opening: true };
       const got = await haveItTexted(tabId, site.origin, way);
       const at = got?.at ?? site.origin;
-      const step = got && (await callHost({ type: "agent_step", request: wish.id, url: `${at}/`, offer: got.offer }).catch(() => null));
+      const step = got && (await tellHost({ type: "agent_step", request: wish.id, url: `${at}/`, offer: got.offer }).catch(() => null));
       if (step?.status === "ok") {
         const now = await chrome.tabs.get(tabId);
         const next = { ...wish, found: undefined, origin: at, methods: step.methods, way: got.offer ? { ...way, agreed: got.offer } : undefined };
@@ -1120,6 +1176,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     let refused = null;
     const until = Date.now() + STEP_MS;
     let idle = 0;
+    let from; // the page that the last value was sent from
     while ((values.password !== undefined || codeNow(values) !== undefined) && Date.now() < until) {
       if (wish.privately && wish.over()) break;
       // What still waits belongs to this visit to this site: elsewhere, even for a moment, ends it.
@@ -1144,6 +1201,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
         continue;
       }
       const [doc, what] = step;
+      from = shows[0].documentId;
       let result = null;
       try {
         [{ result }] = await inPage({ target: { tabId, documentIds: [doc.documentId] }, func: onPage, args: [at, "fill", what, { submit: true, away, ...(pointed && !filled.length ? { pointed: pointed.parts } : {}) }] });
@@ -1164,6 +1222,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
         else delete values[kind];
       }
       if (result?.filled?.length && !result.submitted && !filled.includes("password")) break; // a code with nothing to press
+      if (values.password === undefined && codeNow(values) === undefined) break;
       await pause(250);
     }
 
@@ -1186,12 +1245,12 @@ async function askAndFill(wish, tab, site, done, before = "") {
         status = "not_accepted";
         said = refused === "away" ? `Filled the username and sent it on. The password was not: ${AWAY_SAID.slice(AWAY_SAID.indexOf("that form"))}` : "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. If it does show a password box, ask again and name that box and its button in `fields`. The password was not used and is no longer held.";
       } else {
-        const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code");
+        const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code", from);
         status = ended;
         if (asks && ended === "not_accepted") {
           // Mistyped, too old, or a second one is wanted: the owner is asked again, in this same request. The broker counts.
           values = {};
-          const step = await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, again: true }).catch(() => null);
+          const step = await tellHost({ type: "agent_step", request: wish.id, url: `${asks}/`, again: true }).catch(() => null);
           if (step?.status === "ok") {
             const now = await chrome.tabs.get(tabId);
             return await askAndFill({ ...wish, origin: asks, methods: step.methods, way: undefined, found: undefined }, now, { origin: asks, url: `${asks}/` }, done, `${before}${said} The page asked for a code again. `);
@@ -1203,7 +1262,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
           const offer = ways ? (await haveItTexted(tabId, asks, way))?.offer : undefined;
           const found = ways ? await readAsk(tabId, asks) : null;
           if (found?.ask.choices.length && (await askInItsWords({ ...wish, tabId, way, entered: true }, found, asks, done, `${said} The page then asked how to send a code. `, offer ? { offer } : {}))) return;
-          const step = ways && !offer ? null : await callHost({ type: "agent_step", request: wish.id, url: `${asks}/`, offer }).catch(() => null);
+          const step = ways && !offer ? null : await tellHost({ type: "agent_step", request: wish.id, url: `${asks}/`, offer }).catch(() => null);
           if (step?.status === "ok") {
             const now = await chrome.tabs.get(tabId);
             return await askAndFill({ ...wish, origin: asks, methods: step.methods, entered: true, way: way && { ...way, agreed: offer } }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
@@ -1263,7 +1322,8 @@ async function dropShadows(cookies, origin) {
 /** Wait for the tab to finish loading whatever it is loading. True if it did in time. */
 async function settled(tabId) {
   const until = Date.now() + LOAD_MS;
-  await new Promise((r) => setTimeout(r, 300)); // let the navigation begin
+  const began = Date.now() + 300; // a navigation gets this long to begin
+  let loading = false;
   while (Date.now() < until) {
     let tab;
     try {
@@ -1271,8 +1331,9 @@ async function settled(tabId) {
     } catch {
       return false;
     }
-    if (tab.status === "complete") return true;
-    await new Promise((r) => setTimeout(r, 200));
+    loading ||= tab.status === "loading";
+    if (tab.status === "complete" && (loading || Date.now() >= began)) return true;
+    await pause(25);
   }
   return false;
 }
@@ -1314,28 +1375,46 @@ const isOf = (site, host) => Boolean(site) && (host === site || host.endsWith(`.
  */
 /** "Signed in" is only said of a page that has looked so for about five seconds: a question may open over it a moment late. */
 const SURE_LOOKS = 20;
+/**
+ * Fewer where agent-auth's own browser has already seen this session's page to its end, once the page here has had answers
+ * to as many calls as it had there: one of those can bring the question, and may take longer here.
+ */
+const SURE_LOOKS_AFTER = 4;
 
-async function judge(tabId, origin, site, secondStep, slow = SLOW_MS) {
+/** Runs in the page. The addresses it has called and had an answer from; auth/detect.py counts the same way. */
+function callsAnswered() {
+  return new Set(performance.getEntriesByType("resource").filter((e) => ["fetch", "xmlhttprequest"].includes(e.initiatorType)).map((e) => e.name.split("?")[0])).size;
+}
+
+async function hadItsAnswers(tabId, calls) {
+  const [top] = await inPage({ target: { tabId }, func: callsAnswered }).catch(() => []);
+  return Number.isInteger(top?.result) && top.result >= calls;
+}
+
+async function judge(tabId, origin, site, secondStep, slow = SLOW_MS, calls = null) {
   const most = Date.now() + slow;
   let until = Date.now() + RESULT_MS;
   const v = { at: null, asking: false, second: false, wants: "", broken: false, signedIn: false };
   let calm = 0;
   let second = 0;
   let sure = 0;
+  let soon = 0; // looks begun after the page had had its answers: what it does with the last one takes it a moment
   let away = 0;
   while (Date.now() < until) {
     const at = await onSite(tabId, origin, site);
-    if (at !== v.at) calm = second = sure = 0;
+    if (at !== v.at) calm = second = sure = soon = 0;
     v.at = at;
     away = at ? 0 : away + 1;
     if (away >= 12) break;
     const loading = (await chrome.tabs.get(tabId).catch(() => null))?.status === "loading";
     if (loading) until = Math.min(most, Date.now() + RESULT_MS);
+    const had = !secondStep && Number.isInteger(calls) && !loading && (await hadItsAnswers(tabId, calls));
     const documents = at ? await look(tabId, at) : [];
     v.broken = documents.some((d) => d.broken);
     const stands = await standingOf(tabId, documents);
     v.signedIn = stands.some((s) => s.signedIn) && !stands.some((s) => s.second || s.shut); // one frame's "Log out" does not outvote another's doubt
     sure = v.signedIn ? sure + 1 : 0;
+    soon = v.signedIn && had ? soon + 1 : 0;
     v.asking = documents.some((d) => d.signIn);
     v.silent = loading && (v.asking || !documents.length); // what is left of the page before says nothing
     v.wants = stands.find((s) => s.wants)?.wants ?? (documents.some((d) => d.code) ? "a code" : "");
@@ -1343,7 +1422,7 @@ async function judge(tabId, origin, site, secondStep, slow = SLOW_MS) {
     const asked = stands.some((s) => s.second && (!(s.leaves || s.full) || secondStep)) || documents.some((d) => d.code || (d.texts && !stands.some((s) => s.leaves)));
     second = !v.asking && asked ? second + 1 : 0;
     calm = !v.asking && !second && documents.some((d) => d.text > 0) ? calm + 1 : 0;
-    if (second >= 5 || (sure >= SURE_LOOKS && !secondStep) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
+    if (second >= 5 || (!secondStep && (sure >= SURE_LOOKS || soon >= SURE_LOOKS_AFTER)) || calm >= (v.broken ? 5 : 20)) break; // the rest may still be on its way
     await pause(250);
   }
   v.second = second > 0;
@@ -1357,7 +1436,7 @@ async function judge(tabId, origin, site, secondStep, slow = SLOW_MS) {
 async function tookIt(tabId, origin, site, answer) {
   // Not loaded in time: a login form may not have drawn yet, so no password box proves nothing.
   if (!(await settled(tabId))) return { status: "failed", said: "The session was set, but the page did not finish loading in time, so whether the site took it is not known. Look at the page before filling." };
-  const v = await judge(tabId, origin, site, answer.second_step);
+  const v = await judge(tabId, origin, site, answer.second_step, SLOW_MS, answer.signed_in_after_calls);
   if (!v.at) return { status: "failed", said: "The session was set, and the site then sent the tab on to another address, so whether it is signed in there is not known. Look at the page before asking again." };
   if (v.silent) return { status: "failed", said: "The session was set, but the page did not finish loading in time, so whether the site took it is not known. Look at the page before asking again." };
   if (v.asking) return { status: "not_accepted", asking: true, said: "The site did not accept the handed-over session: the page still asks to sign in. Some sites tie a session to the browser that made it. Use fill_in_my_browser instead." };
@@ -1420,7 +1499,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   const hasForm = Boolean(wish.fields) || Boolean(await watch(tab.id, site.origin, DRAW_MS, async (documents) => documents.some((d) => d.signIn) || noticeOn(tab.id, site.origin, documents)));
   if (!hasForm) return false;
   const allowed = await isAllowed();
-  const step = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed: false }).catch(() => null);
+  const step = await tellHost({ type: "agent_window", request: wish.id, url: now.url, allowed: false }).catch(() => null);
   if (step?.status !== "ok") return false;
   const ended = async (status, said, good = false) => {
     if (job?.agent) Object.assign(job, { status: good ? "done" : "failed", detail: `The agent asked to sign this browser in. ${said}` });
@@ -1429,14 +1508,14 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   };
   const unasked = /phone was not asked/.test(why) ? "" : " The phone was not asked for that.";
   if (!allowed) {
-    return ended(status, `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${HOW_TO_ALLOW}${unasked}`);
+    return ended(status, `${why} agent-auth could sign in there in a private (Incognito) window of its own, which the agent cannot see, but Chrome has not been told to allow that. ${INCOGNITO_OFF}${unasked}`);
   }
   // A site shares its cookies between its addresses, and Chrome shows an extension only those of addresses it was given.
   const { protocol } = new URL(site.origin);
   if (step.site && !(await chrome.permissions.contains({ origins: [`${protocol}//*.${step.site}/*`] }))) {
     return ended(status, `${why} agent-auth could sign in there in a private window of its own, but is allowed on only a part of that site. The user adds *.${step.site} on the agent-auth extension's options page, under Let the agent ask.${unasked}`);
   }
-  const begun = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed: true }).catch(() => null);
+  const begun = await tellHost({ type: "agent_window", request: wish.id, url: now.url, allowed: true }).catch(() => null);
   if (begun?.status !== "ok") return ended(status, `${why} ${begun?.detail ?? "agent-auth did not answer"}.`);
   const isOurs = (host) => host === new URL(site.origin).hostname || isOf(begun.site, host);
   let own;
@@ -1457,7 +1536,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   };
   const failed = (said) => say("failed", own.lost ? `${own.lost}. Nothing was brought to the tab.` : `In the private window ${said}. Nothing is signed in.`);
   // At once, so that nothing stays on the phone for a window that is on its way out.
-  own.onLost = () => done("failed", `${own.lost}. Nothing was brought to the tab.`);
+  own.onLost = () => takenBack(wish, `${own.lost}. Nothing was brought to the tab.`);
   inPrivate = { tabId: tab.id, stop: (why) => own.giveUp(why) };
   try {
     const secrets = [];
@@ -1534,7 +1613,7 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
       return await failed("the sign-in worked, but this site keeps the password itself in what would be brought to the tab, where the agent could read it, so it was thrown away. Tell the user");
     }
     // Taken back meanwhile (by the agent, or with the page it was asked from)? Then the tab stays as it is.
-    const open = await callHost({ type: "agent_open", request: wish.id }).catch(() => null);
+    const open = await tellHost({ type: "agent_open", request: wish.id }).catch(() => null);
     if (own.lost || open?.open !== true) return await failed("the sign-in worked, but the request was taken back meanwhile, so it was thrown away");
     await shutIt();
     if (!(await stillOn(tab.id, site.origin))) return await say("failed", "It worked in the private window, but the tab moved to another site meanwhile, so the session was thrown away. Nothing is signed in.");
@@ -1608,7 +1687,7 @@ async function formAtNeighbour(wish) {
 }
 
 async function agentSession(wish) {
-  const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
+  const done = (status, detail) => tellHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another request is waiting for the phone in this browser.");
   const u = new URL(wish.origin);
   const granted = await chrome.permissions.contains({ permissions: ["cookies"], origins: [`${u.protocol}//${u.hostname}/*`] });
@@ -1635,7 +1714,7 @@ async function agentSession(wish) {
   }
   const keys = await ensureKeys();
   const ask = newAsk();
-  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true, closed: () => done("failed", CLOSED) };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true, closed: () => takenBack(wish, CLOSED) };
   job = mine;
   badge(tabId, ask.code);
   let applied = false;
@@ -1647,6 +1726,7 @@ async function agentSession(wish) {
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
       private_window: true,
+      window_open: await isAllowed(),
       ...(named ? { fields: { parts: named.parts, differs: named.differs } } : {}),
     });
     if (answer.status === "turned_away") {
@@ -1751,7 +1831,7 @@ async function reloadHooked(tabId, origin) {
 }
 
 async function agentPasskey(wish) {
-  const done = (status, detail) => callHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
+  const done = (status, detail) => tellHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another request is waiting for the phone in this browser.");
   if (!(await mayTouch(wish.origin))) {
     return done("not_allowed", NOT_ALLOWED);
@@ -1773,7 +1853,7 @@ async function agentPasskey(wish) {
       return false; // the document that asked is gone
     }
   };
-  const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true, closed: () => done("failed", CLOSED) };
+  const mine = { tabId, origin: site.origin, account: wish.account, code: "", status: "waiting", detail: "", at: Date.now(), agent: true, closed: () => takenBack(wish, CLOSED) };
   job = mine;
   try {
     documentIds = await framesOf(tabId, site.origin);
@@ -1942,12 +2022,14 @@ chrome.runtime.onConnect.addListener((port) => {
       else if (message?.type === "cancel") stop?.();
       else if (message?.type === "ask" && !asking) {
         asking = true;
+        pageAsks += 1;
         try {
           const { status, detail, pages } = await ask(message);
           if (pages) tell({ type: "choose", pages });
           else tell({ type: "ended", status: String(status), detail: String(detail ?? "") });
         } finally {
           asking = false;
+          pageAsks -= 1;
         }
       }
     } catch (e) {
@@ -1955,6 +2037,31 @@ chrome.runtime.onConnect.addListener((port) => {
     }
   });
 });
+
+/**
+ * agent-auth was updated and its extension's files with it: start on the new ones.
+ *
+ * Chrome reads an unpacked extension's files when it is loaded and not again.
+ * The files' version (written into the manifest by the updater) differs from
+ * the running one's only after an update. Not in the middle of a sign-in, and
+ * once per version: a Chrome that loaded the extension from some other folder
+ * would come back just as it was, and must not go round for ever.
+ */
+async function reloadAfterUpdate(onDisk) {
+  if (!needsReload(VERSION, onDisk) || busy()) return false;
+  try {
+    if ((await reloadedFor()) === onDisk) return false;
+    await setReloadedFor(onDisk);
+    if (busy()) {
+      await setReloadedFor(""); // a sign-in began just now: this version is still to come
+      return false;
+    }
+  } catch {
+    return false; // could not be remembered: without that it might go round
+  }
+  chrome.runtime.reload();
+  return true;
+}
 
 /**
  * Keep one port open and ask it, over and over, whether the agent wants
@@ -1974,30 +2081,41 @@ async function listen() {
     // Its name, so that a request meant for another linked Chrome does not come here.
     const name = await ensureKeys().then((keys) => keys.name, () => "");
     if (agentPort !== port) return;
+    idlePort = null; // from here on it waits for the next request
     try {
-      port.postMessage({ type: "agent_next", name });
+      port.postMessage({ type: "agent_next", name, version: VERSION });
     } catch {
       if (agentPort === port) agentPort = null;
     }
   };
   port.onMessage.addListener(async (answer) => {
+    const waiting = asked.get(answer?.id);
+    if (waiting) {
+      asked.delete(answer.id);
+      return void waiting.resolve(answer);
+    }
     if (agentPort !== port) return;
     if (answer?.status !== "ok") return void setTimeout(askNext, RETRY_MS); // broker not running; do not spin
     if (answer.wish) {
       try {
         await tidied;
         const wish = answer.wish;
-        if (!validWish(wish)) await callHost({ type: "agent_done", request: String(wish.id), status: "failed", detail: "This version of the extension does not know that kind of request. The user must reload it on chrome://extensions." });
+        idlePort = port;
+        if (!validWish(wish)) await tellHost({ type: "agent_done", request: String(wish.id), status: "failed", detail: "This version of the extension does not know that kind of request. The user must reload it on chrome://extensions." });
         else await ({ session: agentSession, passkey: agentPasskey }[wish.kind] ?? agentFill)(wish);
       } catch {
         // one bad request must not end the listening
       }
-    }
+    } else if (await reloadAfterUpdate(answer.extension)) return;
     askNext();
   });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
-    if (agentPort === port) agentPort = null;
+    if (agentPort === port) {
+      agentPort = idlePort = null;
+      for (const { reject } of asked.values()) reject(new Error("The agent-auth broker did not answer."));
+      asked.clear();
+    }
   });
   askNext();
 }
@@ -2011,8 +2129,18 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // Before anything else is done for the agent: a private window that this script did not live to close.
 const tidied = closeLeftOver().catch(() => {});
 chrome.runtime.onStartup.addListener(listen);
-chrome.runtime.onInstalled.addListener(listen);
+chrome.runtime.onInstalled.addListener(() => {
+  listen();
+  // Not before the host answers: only it knows whether this is a guarded Chrome. Then the menu still offers it.
+  callHost({ type: "hello" }).then((host) => host.status === "ok" && setUpSwitch(host.guarded === true)).catch(() => {});
+});
 listen();
+
+/** What is left of setting up, for the menu. A guarded Chrome has no use for the private window. */
+async function setUpLeft() {
+  const allowed = await isAllowed();
+  return { incognito: !allowed && (await callHost({ type: "hello" })).guarded !== true };
+}
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   // Only this extension's own pages. ask.js, on agent-auth's page, has a port of its own (above) and nothing here.
@@ -2029,6 +2157,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
             ? progress(tabId).then((p) => p.out)
             : message?.type === "seen"
               ? Promise.resolve(forget())
+              : message?.type === "setup"
+                ? setUpLeft()
               : Promise.resolve({ error: "unknown message" });
   work.then(respond, (e) => respond({ error: String(e?.message ?? e) }));
   return true; // the answer comes later

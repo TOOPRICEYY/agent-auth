@@ -31,8 +31,9 @@ SLOW_S = 15.0  # longer, while the page still waits for its server
 MOVED_S = 15.0  # how long a page gets to go on after a choice or an answer,
 DONE_S = 45.0  # and after the owner said that it is done elsewhere
 HOLD_S = 3600.0
-LOOK_S = 0.4
-EMPTIED_LOOKS = 20  # about 8 s
+LOOK_S = 0.2
+WAITING_LOOK_S = 0.4  # while the owner is asked, which can take many minutes
+EMPTIED_S = 8.0
 _TURNED_DOWN = re.compile(
     r"\b(wrong|incorrect|invalid|try again|mistake|falsch|ung[üu]ltig|erneut|incorrecte?|invalide|erron[ée]e?|r[ée]essaye[rz]|incorrect[oa]|inv[áa]lid[oa]"
     r"|int[ée]ntalo|errat[oa]|non valid[oa]|riprova|onjuist|ongeldig|opnieuw|felaktig|fel svar|forkert|nieprawid[łl]ow\w*|b[łl][ęe]dn\w*|nespr[áa]vn\w*)\b"
@@ -156,8 +157,9 @@ def new_words(old: Found, new: Found) -> bool:
     return any(w not in now for w in was) and any(w not in was for w in now) and not any(_TURNED_DOWN.search(w) and w not in was for w in now)
 
 
-async def went_on(page: Any, found: Found, within_s: float, answered: bool = False) -> bool:
+async def went_on(page: Any, found: Found, within_s: float, answered: bool = False, look_s: float | None = None) -> bool:
     """Wait for the page to show something other than `found`, and to have settled on it."""
+    look_s = look_s or LOOK_S
     until, gone, back = time.monotonic() + within_s, 0, 0
     waiting = settle.watch(page)
     while (now_s := time.monotonic()) < until or (now_s < until + SLOW_S and waiting.busy()):
@@ -170,9 +172,9 @@ async def went_on(page: Any, found: Found, within_s: float, answered: bool = Fal
         # may be a slow page at work, so that takes longer: a right answer given twice can lock an account.
         told = answered and same and any(_TURNED_DOWN.search(w) and w not in found.read["seen"]["words"] for w in now.read["seen"]["words"])
         back = back + 1 if told or (answered and same and not now.read.get("holds")) else 0
-        if back >= (3 if told else EMPTIED_LOOKS):
+        if back >= (3 if told else EMPTIED_S / look_s):
             return False
-        await asyncio.sleep(LOOK_S)
+        await asyncio.sleep(look_s)
     return False
 
 
@@ -318,7 +320,7 @@ class Steps:
     async def _ask(self, page: Any, found: Found, again: bool) -> Said | None:
         """The phone's answer, or None if the page went on by itself, as when the owner approves in the site's own app."""
         asked = asyncio.create_task(self._put(found, again))
-        moved = asyncio.create_task(went_on(page, found, HOLD_S))
+        moved = asyncio.create_task(went_on(page, found, HOLD_S, look_s=WAITING_LOOK_S))
         try:
             await asyncio.wait({asked, moved}, return_when=asyncio.FIRST_COMPLETED)
             if asked.done():

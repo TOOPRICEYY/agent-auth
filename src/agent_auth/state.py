@@ -30,6 +30,7 @@ from agent_auth.approvals.handover import Handovers
 from agent_auth.approvals.accounts import DefaultAccounts
 from agent_auth.approvals.links import Links
 from agent_auth.approvals.service import ApprovalService
+from agent_auth.approvals.turned_away import TurnedAway
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.orchestrator import Orchestrator
 from agent_auth.policy.engine import PolicyEngine
@@ -57,6 +58,7 @@ class Broker:
     budget: PromptBudget | None = None
     links: Links | None = None
     defaults: DefaultAccounts | None = None
+    turned_away: TurnedAway | None = None  # sites that do not take a sign-in made in our own browser (approvals/turned_away.py)
     page_budget: PromptBudget | None = None  # what the sign-in page may ask, within that (approvals/ask_page.py)
 
 
@@ -158,7 +160,8 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         quiet_because="the last request for this site from this page was denied",
     )
     answer_within_s = lambda: policy.answer_within_s  # noqa: E731 (asked each time: the owner can change it)
-    approvals = ApprovalService(
+    # What every desk that asks the approvers goes by (approvals/asking.py): one set of rules for all of them.
+    rules = dict(
         broker_id=broker_id,
         key=key,
         devices=devices,
@@ -169,35 +172,14 @@ def load_broker(home: Path | None = None, *, vault: Vault | None = None) -> Brok
         budget=budget,
         answer_within_s=answer_within_s,
     )
+    approvals = ApprovalService(**rules)
     links = Links(home / "links.json", audit)
     orchestrator = Orchestrator(vault=vault, policy=policy, approvals=approvals, audit=audit, links=links)
     agent_fills = AgentFills(home / "agent-fill-blocked.json", audit, answer_within_s=answer_within_s)
-    fills = BrowserFills(
-        broker_id=broker_id,
-        key=key,
-        devices=devices,
-        channels=channels,
-        audit=audit,
-        may_approve=policy.may_approve,
-        on_never=agent_fills.block,
-        locked=lockout.locked,
-        budget=budget,
-        answer_within_s=answer_within_s,
-    )
-    handovers = Handovers(
-        broker_id=broker_id,
-        key=key,
-        devices=devices,
-        channels=channels,
-        audit=audit,
-        may_approve=policy.may_approve,
-        on_never=agent_fills.block,
-        locked=lockout.locked,
-        budget=budget,
-        answer_within_s=answer_within_s,
-    )
+    fills = BrowserFills(**rules, on_never=agent_fills.block)
+    handovers = Handovers(**rules, on_never=agent_fills.block)
     return Broker(broker_id, key, devices, audit, policy, vault, approvals, orchestrator, fills, agent_fills, handovers, home, lockout, budget, links,
-                  DefaultAccounts(home / "default-accounts.json", vault.accounts, audit), page_budget)
+                  DefaultAccounts(home / "default-accounts.json", vault.accounts, audit), TurnedAway(home / "turned-away.json"), page_budget)
 
 
 __all__ = ["Broker", "HOME", "load_broker", "load_identity", "load_transport_key", "load_relay_config", "save_relay_config"]

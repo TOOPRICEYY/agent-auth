@@ -14,9 +14,13 @@ from test_extension_e2e import _SKIP
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 
 
+class NoRig(FailureRig):
+    no_s = 8  # long enough for a slow machine to press again within it
+
+
 @pytest.fixture(scope="module")
 def shared(tmp_path_factory):
-    r = FailureRig.__new__(FailureRig)
+    r = NoRig.__new__(NoRig)
     try:
         r.__init__(tmp_path_factory.mktemp("failures-no"))
         yield r

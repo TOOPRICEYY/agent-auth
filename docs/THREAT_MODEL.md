@@ -328,6 +328,13 @@ later approve. Pin a reviewed commit with `uvx --from
 git+https://github.com/TOOPRICEYY/agent-auth@<commit-sha>`, and install uv
 yourself.
 
+With updates approved on your phone ([UPDATES.md](UPDATES.md)), pushing to
+the repository is no longer enough. An installed copy changes only to a
+version that is on the configured branch and that your phone signed for, by
+its hash. Two things remain. If you approve a malicious version, it is
+installed. And the first install, or any later one at the computer with
+`sudo`, trusts the checkout it is run from.
+
 ### Filling into your own Chrome
 
 The companion extension ([CHROME_EXTENSION.md](CHROME_EXTENSION.md)) puts a

@@ -45,6 +45,10 @@ function run(mode, fn) {
   );
 }
 
+/** The version this extension last reloaded itself for. Kept with the keys, since it has to outlive the reload. */
+export const reloadedFor = () => run("readonly", (store) => store.get("reloaded-for"));
+export const setReloadedFor = (version) => run("readwrite", (store) => store.put(version, "reloaded-for"));
+
 async function hydrate(row) {
   const macKey = await crypto.subtle.importKey("raw", row.pin, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   return { privateKey: row.privateKey, publicPoint: row.publicPoint, macKey, pin: row.pin, name: row.name };
@@ -109,3 +113,8 @@ const WINDOW = "private-window";
 export const noteWindow = (id) => run("readwrite", (store) => store.put(id, WINDOW));
 export const notedWindow = () => run("readonly", (store) => store.get(WINDOW));
 export const forgetWindow = () => run("readwrite", (store) => store.delete(WINDOW));
+
+// Whether the user was taken to Chrome's switch for that window, which is done once.
+const SWITCH = "switch-shown";
+export const noteSwitchShown = () => run("readwrite", (store) => store.put(true, SWITCH));
+export const wasSwitchShown = () => run("readonly", (store) => store.get(SWITCH));

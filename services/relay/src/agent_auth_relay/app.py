@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from agent_auth_relay import admin_channel, push
@@ -229,7 +229,8 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         # say whether a request will wake a phone or wait for the app to be opened.
         # `push_failed` is what the settings ask for and could not be switched
         # on: without it a relay with a lost key looks like one that is well.
-        return {"ok": True, "push": sorted(providers), "push_failed": sorted(push_failed)}
+        # `broker`: one is taking its phones' calls from here. The updater waits for that before it keeps a new version.
+        return {"ok": True, "push": sorted(providers), "push_failed": sorted(push_failed), "broker": app.state.broker_asks()}
 
     @app.post("/v1/mailboxes", status_code=201)
     async def create_mailbox(authorization: str | None = Header(default=None)):
@@ -300,6 +301,7 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         if len(box.pending()) >= MAX_PENDING:
             raise HTTPException(429, "too many pending requests")
         box.requests[body.id] = PendingRequest(body.id, body.expires_at, body.envelope)
+        box.changed()
         # Every approver that registered is woken, not only the one that registered last.
         rings = [
             asyncio.create_task(ring(box, providers[name], target, body.id, body.expires_at))
@@ -317,12 +319,26 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         return {"ok": True, "pushed": any(t.result() for t in done)}
 
     @app.get("/v1/mailboxes/{mailbox_id}/requests")
-    async def list_requests(box: Mailbox = Depends(box_as("device"))):
-        return {"requests": [{"id": r.id, "expires_at": r.expires_at, "envelope": r.envelope} for r in box.pending()]}
+    async def list_requests(wait: int = 0, seen: str = Query(default="", max_length=1024), box: Mailbox = Depends(box_as("device"))):
+        """The requests that wait for an answer. With `wait`, held until they are others than those in `seen`."""
+        known = {i for i in seen.split(",") if i}
+        deadline = time.monotonic() + min(max(wait, 0), MAX_WAIT_S)
+        while True:
+            changed, pending = box.listed, box.pending()
+            left = deadline - time.monotonic()
+            if left <= 0 or {r.id for r in pending} != known:
+                return {"requests": [{"id": r.id, "expires_at": r.expires_at, "envelope": r.envelope} for r in pending]}
+            # One that runs out leaves the list without anybody touching it.
+            runs_out = min((r.expires_at - time.time() for r in pending), default=left)
+            try:
+                await asyncio.wait_for(changed.wait(), timeout=max(0.05, min(left, runs_out)))
+            except asyncio.TimeoutError:
+                pass
 
     @app.delete("/v1/mailboxes/{mailbox_id}/requests/{request_id}", status_code=204)
     async def delete_request(request_id: str, box: Mailbox = Depends(box_as("broker"))):
-        box.requests.pop(request_id, None)
+        if box.requests.pop(request_id, None) is not None:
+            box.changed()
         return Response(status_code=204)
 
     @app.post("/v1/mailboxes/{mailbox_id}/requests/{request_id}/decision", status_code=202)
@@ -338,6 +354,7 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
         req.decisions.append(body.envelope)
         req.decided.set()
         req.decided = asyncio.Event()
+        box.changed()
         return {"ok": True}
 
     @app.get("/v1/mailboxes/{mailbox_id}/requests/{request_id}/decision")
@@ -350,7 +367,10 @@ def create_app(store: Store | None = None, providers: dict[str, push.PushProvide
             raise HTTPException(404, "no such request")
         index = 0 if after is None else max(0, after)
         if after is not None:
-            req.passed = max(req.passed, min(index, len(req.decisions)))
+            passed = max(req.passed, min(index, len(req.decisions)))
+            if passed != req.passed:
+                req.passed = passed
+                box.changed()  # shown to the apps again
         if index >= len(req.decisions) and wait > 0:
             try:
                 await asyncio.wait_for(req.decided.wait(), timeout=min(wait, MAX_WAIT_S))
