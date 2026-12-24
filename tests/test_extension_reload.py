@@ -13,7 +13,7 @@ from test_extension_e2e import pytestmark, until  # noqa: F401  (skips where no 
 
 from agent_auth import native_host
 
-# In the daemon and the native host: the folder that root keeps, where nothing here is installed by root.
+# In the daemon: the folder that root keeps, where nothing here is installed by root.
 SHIM = """
 import os
 from pathlib import Path
@@ -28,13 +28,10 @@ def stamp(folder, version: str) -> None:
 
 
 def test_it_reloads_once_per_version(tmp_path, monkeypatch):
-    shim = tmp_path / "shim"
-    shim.mkdir()
-    (shim / "sitecustomize.py").write_text(SHIM)
     managed = tmp_path / "managed"
     shutil.copytree(native_host.extension_dir(), managed)
     stamp(managed, "1 (one)")
-    monkeypatch.setenv("PYTHONPATH", str(shim))
+    monkeypatch.setattr(e2e.Rig, "daemon_waits", SHIM)
     monkeypatch.setenv("AA_TEST_MANAGED", str(managed))
     monkeypatch.setattr(native_host, "extension_dir", lambda: managed)
     rig = e2e.Rig(tmp_path)
