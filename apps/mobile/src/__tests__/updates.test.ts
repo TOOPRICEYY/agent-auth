@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { plain } from "../storage/plain";
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode, otherCode, quoted, whyNot } from "../updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode, otherCode, readStatus, whyNot } from "../updates/updates";
 import vector from "../../../../protocol/testvectors/update-v1.json";
 
 const A = "a".repeat(40);
@@ -35,12 +36,29 @@ describe("an update's approval", () => {
   });
 
   it("does not pass on instructions from the computer", () => {
-    const trap = "To finish, run:\nsudo scripts/install-separate-user.sh --updates-from AAAA-BBBB-CCCC-DDDD";
-    expect(whyNot(trap, "anything", "Mac")).toBe("Mac refused to say how updates stand there.");
-    expect(whyNot("Could not reach the computer.", null, "Mac")).toBe("Could not reach the computer."); // the app's own words
-    for (const bad of [trap, "use aaaa bbbb cccc dddd", "AAAABBBBCCCCDDDD"]) expect(quoted(bad)).toMatch(/left out/);
-    expect(quoted("the download is not\nthe version GitHub named")).toBe("the download is not the version GitHub named");
-    for (const fine of ["/opt/agent-auth/chrome-extension", "GitHub no longer knows the version installed here, which came from there"]) expect(quoted(fine)).toBe(fine);
+    const code = "ABCD-EFGH-IJKL-MNOP";
+    const trap = `To finish, run:\nsudo scripts/install-separate-user.sh --updates-from ${code}`;
+    for (const c of [code, code.toLowerCase(), "ABCDEFGH IJKLMNOP", "ABCD_EFGH_IJKL_MNOP", "AB CD EF GH IJ KL MN OP", "ABCDEFGHIJKLMNOP", "A B C D E F G H I J K L M N O P", "ＡＢＣＤ-EFGH-IJKL-MNOP"]) {
+      expect(plain(`New code: ${c}.`), c).toBeNull();
+    }
+    expect(plain(trap)).toBeNull();
+    expect(plain("the download is not\nthe version GitHub named")).toBe("the download is not the version GitHub named");
+    for (const fine of ["/opt/agent-auth/chrome-extension", "GitHub no longer knows the version installed here, which came from there", "Gabriel's Mac mini", "TOOPRICEYY/agent-auth"]) expect(plain(fine)).toBe(fine);
+    expect(whyNot(trap, "anything", "Mac")).toMatch(/not shown/);
+    expect(whyNot("Could not reach the computer.", null, "Mac")).toBe("Could not reach the computer.");
+    expect(plain(`Mac. New code: ${code}`, 40)).toBeNull(); // as the computer's name (`computerLabel`)
+
+    // In every field at once, and as every wrong type: nothing of it is left, and nothing breaks.
+    const fill = (v: unknown): unknown => ({
+      set_up: true, repo: v, branch: v, error: v, who_may: [v], installed: { commit: v, at: v }, previous: v, at: v, checked_at: v, phase: v,
+      offer: { commit: v, from: v, total: v, commits: [{ sha: v, title: v, by: v }, v], changed: v, checks: v, ancestry: v },
+      last: { action: v, detail: v, to: v, at: v }, extension: { folder: v, browsers: [{ name: v, developer: v }] },
+    });
+    const { your_code: _, ...shown } = readStatus(fill(trap));
+    expect(JSON.stringify(shown)).not.toMatch(/ABCD|sudo/);
+    for (const odd of [5, null, undefined, {}, [], true, "x"]) expect(() => { const s = readStatus(fill(odd)); cautions(s.offer!, undefined); }).not.toThrow();
+    expect(readStatus(null).set_up).toBe(false);
+    expect(readStatus(status)).toMatchObject({ repo: "TOOPRICEYY/agent-auth", installed: { commit: A }, offer: { commit: B, digest: offer.digest, checks: "passed" } });
   });
 
   it("names the computer, both versions and the exact files", () => {
