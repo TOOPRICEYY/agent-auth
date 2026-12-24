@@ -109,9 +109,11 @@ toolbar button. Approving is all you do. Then:
    sign out, or an account menu, on a page with things to do on it and nothing
    unfinished about it. The agent sees the page and judges better than any list
    of words, so where there is doubt it is asked to.
-   How a site took it is remembered for a week (an hour, if it was only out of
-   reach): one that refused goes straight to what comes next, so that you are
-   not asked to approve something that will not work.
+   If you allowed the private window (next section), a site that refused is
+   remembered and goes straight there the next time, so that you are not asked
+   to approve something that will not work: for a week, or for an hour if it was
+   out of reach or busy. It is forgotten as soon as a sign-in in that window
+   does not work. Without the private window nothing is skipped.
 5. If the page still asks to sign in, the site did not take the session.
    Some sites tie a session to the browser that made it. If you allowed the
    private window (next section), it goes on there. Otherwise the agent is told

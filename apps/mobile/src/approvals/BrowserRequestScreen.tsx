@@ -10,7 +10,7 @@ import { NextRequest, SignInGoesOn } from "@/approvals/NextRequest";
 import { nextStepOf } from "@/approvals/nextStep";
 import { AskCard, FieldsCard, PageWords } from "@/approvals/AskCard";
 import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
-import { openedByItself } from "@/approvals/opening";
+import { openedAsNext, openedByItself } from "@/approvals/opening";
 import { useRequest } from "@/approvals/useRequest";
 import { type BrowserCard, askedByAgent, browserMatches, buildFillDecision, buildPick, buildTextInstead, fillWhat, linkChoices, parseBrowserCard } from "@/fill/fill";
 import { type Typed, allTyped, answersOf, asksPrivate, clip, ownCodeFits, pageLine, pageText, waitsElsewhere } from "@/fill/ask";
@@ -266,8 +266,9 @@ export function BrowserRequestScreen({ mode, id }: { mode: "fill" | "session"; i
   const doubtful = !!fill?.fields?.differs || fill?.link === "ask" || leaves;
   // Not over a warning, nor on a page nobody has been told about yet.
   const focus = (fill?.follows === true || openedByItself(id)) && !doubtful && (!!pinned || ownBrowser);
-  // Same bar for sending a code the moment iPhone fills it in; Face ID follows and names the site.
-  const quick = focus && !!fill && sendsItself(fill.methods) && !(ask && asksPrivate(ask)) && !mismatch && !keyless && !linking && !busy && !needsCode;
+  // Send a code the moment iPhone fills it in; Face ID follows and names the site. Only on from an approval given a
+  // moment ago: the first request of a sign-in is for reading.
+  const quick = focus && !!fill && (fill.follows === true || openedAsNext(id)) && !fill.code_origins?.length && sendsItself(fill.methods) && !(ask && asksPrivate(ask)) && !mismatch && !keyless && !linking && !busy && !needsCode;
   const onFilled = quick ? () => void answer("approve") : undefined;
   const asker = mode === "session" && (request as SessionRequest).asked_on === "page" ? "The reason given (unverified):" : "The agent says (unverified):";
 

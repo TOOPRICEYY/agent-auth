@@ -364,4 +364,4 @@ def test_a_site_that_turned_it_away_goes_straight_to_the_window_the_next_time(ri
         assert ": signed in." in rig.told(page)
         rig.nothing_left()
         rig.page.context.clear_cookies()
-        assert looks() - before <= 1, f"tried again after {waited:.1f} s"
+        assert looks() - before == 1, f"tried again after {waited:.1f} s"

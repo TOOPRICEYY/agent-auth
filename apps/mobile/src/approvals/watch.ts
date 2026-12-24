@@ -36,10 +36,15 @@ export function watchComputer(pairing: Pairing, changed: () => Promise<unknown>,
       if (alive && Date.now() - asked < 1000) await pause(differs ? 1000 : everyMs);
     }
   })();
+  // A question held since before the app was left may never be answered.
+  const app = AppState.addEventListener("change", (s) => {
+    if (s === "active") void look();
+  });
   const push = Notifications.addNotificationReceivedListener(() => void look());
   return () => {
     alive = false;
     wake();
+    app.remove();
     push.remove();
   };
 }

@@ -10,12 +10,15 @@ import { type RequestKind, routeFor } from "./routes";
  */
 const seen = new Set<string>();
 const byItself = new Set<string>();
+const asNext = new Set<string>();
 
 /** A finger on its way down to the screen before must not land on the next one's Approve. */
 export const HOLD_MS = 700;
 
 export const wasOpened = (id: string): boolean => seen.has(id);
 export const openedByItself = (id: string): boolean => byItself.has(id);
+/** It follows an approval given a moment ago, and was not just the only thing waiting. */
+export const openedAsNext = (id: string): boolean => asNext.has(id);
 export function noteOpened(id: string): void {
   seen.add(id);
 }
@@ -23,6 +26,7 @@ export function noteOpened(id: string): void {
 export function openByItself(kind: RequestKind, id: string, how: "push" | "replace"): void {
   seen.add(id);
   byItself.add(id);
+  if (how === "replace") asNext.add(id); // over the screen that waits for it; the list stays underneath
   router[how]({ pathname: routeFor(kind), params: { id } });
 }
 

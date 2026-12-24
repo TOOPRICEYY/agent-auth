@@ -25,7 +25,7 @@ Notifications.setNotificationHandler({
     // The list brings up whatever comes, from every computer: a sound is enough there. A screen that waits for one
     // sign-in does not, and what it leaves out would go unseen.
     const banner = show && !isWatching();
-    return { shouldShowBanner: banner, shouldShowList: banner, shouldPlaySound: show, shouldSetBadge: false };
+    return { shouldShowBanner: banner, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
   },
 });
 

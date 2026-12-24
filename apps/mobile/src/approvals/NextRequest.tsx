@@ -2,7 +2,7 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 
-import type { Pairing } from "@/storage/pairingStore";
+import { type Pairing, loadPairings } from "@/storage/pairingStore";
 import { ActionButton, Centered, SentView, rs, useAnnounce } from "@/ui/request";
 import { useTheme } from "@/ui/theme";
 
@@ -13,6 +13,8 @@ import { goHome } from "./useRequest";
 import { watchComputer } from "./watch";
 
 const LOOK_MS = 1_000;
+// Beside the question the relay holds open, and at every computer: another one may be asking.
+const LOOK_ROUND_MS = 5_000;
 // Long enough to read a title.
 const READ_MS = 1_500;
 
@@ -48,8 +50,8 @@ export function NextRequest(props: Props) {
       begun.current = Date.now();
       let alive = true;
       let leaving: ReturnType<typeof setTimeout> | undefined;
-      const look = async () => {
-        const inbox = await fetchInbox([pairing]);
+      const look = async (computers = [pairing]) => {
+        const inbox = await fetchInbox(computers);
         if (!alive) return;
         const found: Found[] = [
           ...inbox.requests.map((e) => ({ kind: "approval" as const, ...e })),
@@ -64,11 +66,18 @@ export function NextRequest(props: Props) {
         }
       };
       void look().catch(() => undefined);
-      const unwatch = watchComputer(pairing, look, LOOK_MS);
+      const unwatch = watchComputer(pairing, () => look(), LOOK_MS);
+      const round = setInterval(() => {
+        void look().catch(() => undefined);
+        void loadPairings()
+          .then((all) => look(all.filter((p) => p.brokerId !== pairing.brokerId)))
+          .catch(() => undefined);
+      }, LOOK_ROUND_MS);
       const end = setTimeout(() => (closes ? goHome() : setOver(true)), waitMs);
       return () => {
         alive = false;
         unwatch();
+        clearInterval(round);
         clearTimeout(end);
         clearTimeout(leaving);
       };

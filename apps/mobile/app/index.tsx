@@ -137,15 +137,16 @@ export default function InboxScreen() {
       const app = AppState.addEventListener("change", (s) => {
         if (s === "active") void refresh();
       });
-      const unmark = watchHere();
       setFront(true);
       return () => {
         app.remove();
-        unmark();
         setFront(false);
       };
     }, [refresh]),
   );
+
+  // Where a computer cannot be reached, a notification may be all there is to see of its request.
+  useFocusEffect(useCallback(() => (inbox && !cutOff ? watchHere() : undefined), [!inbox, cutOff])); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A new request is here the moment its computer sends it. The slower look below stays, for what no relay says.
   useFocusEffect(

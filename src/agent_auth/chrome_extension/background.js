@@ -1548,6 +1548,7 @@ async function agentSession(wish) {
       agent_request: wish.id,
       tab_title: String(tab.title ?? "").slice(0, 120),
       private_window: true,
+      window_open: await isAllowed(),
       ...(named ? { fields: { parts: named.parts, differs: named.differs } } : {}),
     });
     if (answer.status === "turned_away") {

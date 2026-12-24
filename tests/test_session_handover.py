@@ -274,36 +274,71 @@ def test_a_site_that_did_not_take_a_sign_in_is_remembered_for_a_while(tmp_path):
     assert ORIGIN not in sites
 
 
-@pytest.mark.parametrize("private", [False, True])
-async def test_a_site_known_not_to_take_it_goes_on_at_once_without_the_phone(rig, extension, monkeypatch, private):
+async def once(rig, extension, **more):
+    asking = asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", "reason": "R"}))
+    wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
+    body = {"url": f"{ORIGIN}/account", "browser": extension.ask().model_dump(), "agent_request": wish["id"], **more}
+    return asking, wish, (await rig.http.post("/browser/session", json=body)).json()
+
+
+async def end(rig, asking, wish, status):
+    await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": "x"})
+    await asking
+
+
+WINDOW = {"private_window": True, "window_open": True}
+
+
+async def test_a_site_known_not_to_take_it_goes_on_at_once_without_the_phone(rig, extension, monkeypatch):
     from agent_auth import daemon
 
+    tried = []
+
     async def no_browser(name, *, headless):
-        raise AssertionError("it was tried again")
+        tried.append(name)
+        raise RuntimeError("no browser here")
 
     monkeypatch.setattr(daemon, "_ctx_for", no_browser)
-
-    async def once():
-        asking = asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{ORIGIN}/account", "reason": "R"}))
-        wish = (await rig.http.get("/browser/agent-fill/next", params={"wait": 2})).json()["wish"]
-        body = {"url": f"{ORIGIN}/account", "browser": extension.ask().model_dump(), "agent_request": wish["id"], "private_window": private}
-        return asking, wish, (await rig.http.post("/browser/session", json=body)).json()
-
-    async def end(asking, wish, status):
-        await rig.http.post("/browser/agent-fill/done", json={"id": wish["id"], "status": status, "detail": "x"})
-        await asking
-
     rig.broker.turned_away.note(ORIGIN, sure=True)
-    asking, wish, said = await once()
-    assert said["status"] == ("turned_away" if private else "failed") and "fill_in_my_browser" in said["detail"]
-    assert rig.channel.delivered == []
-    await end(asking, wish, "failed")
-    assert ORIGIN in rig.broker.turned_away
-    # Where the owner keeps passwords out of this Chrome there is no other way, so this one is tried.
-    rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\nagent_fill = false\n')
-    asking, wish, said = await once()
-    assert "phone was not asked" in said["detail"] and "Lately" not in said["detail"]
-    await end(asking, wish, "failed")
+    asking, wish, said = await once(rig, extension, **WINDOW)
+    assert said["status"] == "turned_away" and "Lately" in said["detail"]
+    assert rig.channel.delivered == tried == []
+    await end(rig, asking, wish, "failed")
+    # Without the window to go on in, or where the owner keeps passwords out of this Chrome, our browser is tried again.
+    for more, policy in (({}, ""), ({"private_window": True}, ""), (WINDOW, "agent_fill = false\n")):
+        rig.load(f'[site."{ORIGIN}"]\nfill_in_browser = true\n{policy}')
+        before = len(tried)
+        asking, wish, said = await once(rig, extension, **more)
+        assert len(tried) == before + 1 and "Lately" not in said["detail"], more
+        await end(rig, asking, wish, "failed")
+
+
+@pytest.mark.parametrize("path, http, window_allowed, left_s", [
+    ("/account", 403, True, turned_away.SURE_S),
+    ("/account", 429, True, turned_away.UNSURE_S),
+    ("/account", 503, True, turned_away.UNSURE_S),
+    ("/account", 403, False, None),
+    ("/login", 403, True, None),  # the form is on another page than the one the agent named
+])
+async def test_a_refusal_is_noted_only_when_the_window_goes_on_with_the_same_page(rig, extension, monkeypatch, path, http, window_allowed, left_s):
+    import time
+    from types import SimpleNamespace
+
+    from agent_auth import daemon
+
+    async def look(*a, **k):
+        return SimpleNamespace(trouble="It would not have it.", status=http)
+
+    monkeypatch.setattr(daemon, "_look_at_sign_in", look)
+    monkeypatch.setattr(daemon, "_ctx_for", lambda *a, **k: asyncio.sleep(0))
+    asking, wish, said = await once(rig, extension, private_window=True, window_open=window_allowed)
+    assert said["status"] == "turned_away"
+    r = (await rig.http.post("/browser/agent-fill/window", json={"id": wish["id"], "url": f"{ORIGIN}{path}", "allowed": window_allowed})).json()
+    assert r["status"] == "ok", r
+    noted = rig.broker.turned_away._read().get(ORIGIN)
+    assert (noted is None) if left_s is None else abs(noted - time.time() - left_s) < 5
+    await end(rig, asking, wish, "failed")
+    assert ORIGIN not in rig.broker.turned_away  # the window did not help either
 
 
 @pytest.mark.parametrize("status, known", [("not_accepted", True), ("failed", False), ("unconfirmed", False)])

@@ -5,7 +5,7 @@ import { AccessibilityInfo, ActivityIndicator, Linking, Pressable, StyleSheet, T
 import { useOutbox } from "@/approvals/deliverAnswer";
 import { dismissAnswer, outcomeText } from "@/approvals/outbox";
 import { type Gone, goHome } from "@/approvals/useRequest";
-import { codeFrom, codeOfAnother, filledAtOnce } from "@/otp/capture";
+import { codeFrom, codeOfAnother, filledAtOnce, isPlainCode } from "@/otp/capture";
 import { type Pairing, computerLabel } from "@/storage/pairingStore";
 
 import { ago } from "./controls";
@@ -220,7 +220,7 @@ export function useCodeEntry(origins: string[], value: string, onChange: (v: str
     setForeign(other);
     const code = other ? "" : codeFrom(text);
     onChange(code.slice(0, max));
-    if (code.length <= max && filledAtOnce(value, code)) setFilled(true);
+    if (code.length <= max && isPlainCode(text) && filledAtOnce(value, code)) setFilled(true);
   };
   return { enter, foreign };
 }

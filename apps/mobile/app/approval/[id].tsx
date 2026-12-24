@@ -5,7 +5,7 @@ import { Text, View } from "react-native";
 
 import { buildDecision, grantChoices, lacksKeys, type Choice } from "@/approvals/decide";
 import { SignInGoesOn } from "@/approvals/NextRequest";
-import { openedByItself } from "@/approvals/opening";
+import { openedAsNext, openedByItself } from "@/approvals/opening";
 import { deliverAnswer } from "@/approvals/deliverAnswer";
 import { AfterSwitch, OtherAccount, useOtherAccount } from "@/approvals/OtherAccount";
 import { hasPhoneCode } from "@/approvals/phoneCode";
@@ -163,7 +163,7 @@ function ApprovalScreen({ id }: { id: string }) {
   const blocked = typeof ceremony === "string";
   // The computer refuses a yes that does not bring the keys the login needs, and the request would be spent.
   const keyless = lacksKeys(request, state.pairing.deviceId);
-  const quick = openedByItself(id) && sendsItself(request.methods) && !request.webauthn && !keyless && !busy && !needsCode;
+  const quick = openedAsNext(id) && sendsItself(request.methods) && !request.webauthn && !keyless && !busy && !needsCode;
   const onFilled = quick ? () => void answer({ verdict: "approve", scope: "once", otp }) : undefined;
 
   const footer = (
