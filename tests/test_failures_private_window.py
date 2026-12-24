@@ -21,6 +21,7 @@ from agent_auth.auth.totp import totp
 from failure_rig import titled, until
 from fakesite import LOGIN, PASSWORD, SEED, USERNAME
 from portal import HOME
+from quick import s
 from test_extension_e2e import _SKIP
 from test_private_window import THEIRS, PrivateRig, turned_away
 from test_site_kinds import DIGITS
@@ -28,6 +29,7 @@ from test_site_kinds import DIGITS
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
 WAITING = ("Asking for", "Waiting for")
 IN = "Your health"
+HOLDS_S = max(2.5, s(6))  # how long the site sits on the password at the stage "site": time to break something meanwhile
 
 
 # What is wrong today, by the test that shows it. Strict: once one is put right, its test says so.
@@ -491,7 +493,7 @@ def slow(seconds, *paths, gate=None):
     """These answer late. `gate`: only from the first time the phone was asked, or whatever else it says."""
     def first(method, path, h):
         if f"{method} {path.split('?')[0]}" in paths and (gate is None or gate()):
-            time.sleep(seconds)
+            time.sleep(s(seconds))
         return False
 
     return first
@@ -531,7 +533,7 @@ def test_a_page_that_never_comes(rig, where):
 
     def first(method, path, h):
         if f"{method} {path}" == where:
-            held.wait(120)
+            held.wait(s(120))
         return False
 
     rig.serve({}, first)
@@ -582,7 +584,7 @@ def test_a_page_that_stops_answering(rig, where):
 
     def first(method, path, h):
         if path == "/stuck":
-            held.wait(90)
+            held.wait(s(90))
         return False
 
     rig.serve({"GET /login": LOGIN + stuck} if where == "the sign-in page" else {"GET /home": lambda h: h._send(HOME + stuck if rig.is_in(h) else LOGIN)}, first)
@@ -611,7 +613,7 @@ def up_to(rig, stage, second_step=True):
     def first(method, path, h):
         if stage == "site" and f"{method} {path}" == "POST /login" and not got.is_set():
             got.set()
-            time.sleep(6)
+            time.sleep(HOLDS_S)
         return False
 
     rig.serve({}, first)
@@ -649,6 +651,7 @@ def test_the_daemon_goes(rig, stage, how):
 
 @stages
 def test_the_relay_goes(rig, stage):
+    rig.answer_within(15)  # a question that is out already is given up when its time is
     page, seen = up_to(rig, stage)
     rig.relay_down = True
     try:
@@ -674,7 +677,7 @@ def test_the_ordinary_tab(rig, stage, how):
         rig.page.close()
     else:
         rig.page.goto(f"{rig.other_origin if how == 'gone to another site' else rig.site.origin}/login?x")
-    time.sleep(4)
+    time.sleep(s(4))
     still = len(rig.pending_ids())
     before = len(rig.passwords)
     said = rig.answer_all(page, seen=seen)
@@ -709,7 +712,7 @@ def test_the_request_is_withdrawn(rig, stage, how):
     began = time.time()
     until(lambda: not rig.private(), 60, "the window to be closed")
     rig.write(f"window gone {time.time() - began:.1f} s after: {said}")
-    time.sleep(3)
+    time.sleep(s(3))
     over(rig, page, said, signed_in=False)
     rig.next_press_works()
 
@@ -725,7 +728,7 @@ def test_the_request_is_withdrawn_when_only_the_site_is_left_to_answer(rig, how)
         page.get_by_role("button", name="Take the request back").click()
         said = rig.told(page, 10)
     until(lambda: not rig.private(), 60, "the window to be closed")
-    time.sleep(6)
+    time.sleep(HOLDS_S + 1)
     rig.ending(said)
     assert IN not in rig.page.inner_text("body"), f"the tab was signed in after the request was over; said: {said}"
 
@@ -774,7 +777,7 @@ def test_pressed_again_while_the_site_still_holds_the_last_one(rig):
     page = rig.press()
     rig.fills(rig.in_the_window())
     until(lambda: rig.private() and not rig.pending_ids(), 10, "the password to be sent")
-    time.sleep(2)
+    time.sleep(s(2))
     page.get_by_role("button", name="Take the request back").click()
     rig.told(page, 10)
     page.get_by_role("button", name="Look again").click()
@@ -814,20 +817,21 @@ def test_pressed_again_the_moment_it_ended(rig):
 
 # -- the owner ---------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("question", ["the password", "the code"])
+@pytest.mark.parametrize("question", ["the password", "the choice to be texted", "the code"])
 def test_an_answer_late_but_in_time(rig, question):
     rig.answer_within(40)
 
     def before(signed):
-        if (["otp"] == [m.value for m in signed.request.methods]) == (question == "the code"):
-            time.sleep(33)
+        only_a_code = [m.value for m in signed.request.methods] == ["otp"]
+        if question == ("the password" if not only_a_code else "the choice to be texted" if signed.request.text_offer else "the code"):
+            time.sleep(33)  # not shortened: Chrome itself stops an idle extension after 30
 
     rig.ending(rig.answer(before=before, within=170), signed_in=True)
 
 
 @pytest.mark.parametrize("question", ["the password", "the code"])
 def test_an_answer_that_comes_too_late(rig, question):
-    rig.answer_within(8)
+    rig.answer_within(4)
     page, seen = up_to(rig, "password" if question == "the password" else "code")
     old = [SignedFillRequest.model_validate(w) for w in rig.waiting()]
     said = rig.told(page, 40)
@@ -836,7 +840,7 @@ def test_an_answer_that_comes_too_late(rig, question):
             rig.fills(signed, verdict=Verdict.APPROVE)
         except AssertionError:
             pass  # the relay does not take it any more
-    time.sleep(3)
+    time.sleep(1)
     over(rig, page, said, "nobody answered", passwords=0 if question == "the password" else 1)
     time.sleep(4)
     rig.answer_within(60)

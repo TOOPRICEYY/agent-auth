@@ -20,6 +20,7 @@ from agent_auth.approvals.models import SignedFillRequest
 from failure_rig import Trouble, until
 from fakesite import LOGIN
 from portal import HOME
+from quick import s
 from test_extension_e2e import _SKIP
 from test_failures_private_window import Rig, known
 from test_private_window import PrivateRig
@@ -59,14 +60,22 @@ class HostsRig(Rig):
     # As the options page grants them: one address at a time, or, typed as "*.shop.test", all of the site.
     ONE_BY_ONE = ["https://signin.shop.test/*", "https://www.shop.test/*"]
     ALL_OF_IT = ["https://*.shop.test/*"]
+    EVERY = ["https://*/*"]  # the other button of the options page
+    WIDER = [ONE_BY_ONE, ALL_OF_IT, EVERY]
     granted = ONE_BY_ONE
 
     def allow_sites(self, patterns):
         if patterns != self.granted:
-            self.granted = patterns
-            self.reopen()
+            before, self.granted = self.granted, patterns
+            if self.WIDER.index(patterns) > self.WIDER.index(before):
+                self.reopen()
+            else:  # Chrome keeps what it once granted: all of it from new, with another profile
+                self.close()
+                tmp = self.tmp.with_name(self.tmp.name + "-again")
+                tmp.mkdir()
+                HostsRig.__init__(self, tmp)
+                self.allow(True)
             self.fresh()
-        # Chrome keeps what it once granted, so tests with "every site" come last in this file.
         assert self.ext_page.evaluate("chrome.permissions.contains({ origins: ['https://shop.test/*'] })") is (patterns != self.ONE_BY_ONE)
 
     def open_chrome(self):
@@ -94,7 +103,7 @@ def hosts(shared_hosts):
 
 
 def test_a_part_of_the_site_is_not_enough_and_it_says_what_is(hosts):
-    """Its shared cookies would be out of sight: neither brought over nor removed. First in this file: Chrome keeps what it once granted."""
+    """Its shared cookies would be out of sight: neither brought over nor removed."""
     hosts.allow_sites(hosts.ONE_BY_ONE)
     said = hosts.answer()
     hosts.ending(said, "*.shop.test", signed_in=False)
@@ -156,18 +165,15 @@ def whole_site(hosts):
     hosts.serve({"POST /login": login})
 
 
-EVERY = ["https://*/*"]  # the other button of the options page
-
-
 def test_a_cookie_for_the_whole_site(hosts, grant="all of the site"):
-    hosts.allow_sites(hosts.ALL_OF_IT if grant == "all of the site" else EVERY)
+    hosts.allow_sites(hosts.ALL_OF_IT if grant == "all of the site" else hosts.EVERY)
     whole_site(hosts)
     hosts.ending(hosts.answer(), signed_in=True)
 
 
 def test_nothing_of_it_is_left_in_another_incognito_window(hosts, grant="all of the site"):
     """Another one opens once the site has taken the password. What it is left with is asked of the site, not of Chrome."""
-    hosts.allow_sites(hosts.ALL_OF_IT if grant == "all of the site" else EVERY)
+    hosts.allow_sites(hosts.ALL_OF_IT if grant == "all of the site" else hosts.EVERY)
     whole_site(hosts)
     taken = threading.Event()
     inner = hosts.site.hook
@@ -175,7 +181,7 @@ def test_nothing_of_it_is_left_in_another_incognito_window(hosts, grant="all of 
     def slow_home(method, path, h):
         if path == "/home" and hosts.is_in(h) and not taken.is_set():
             taken.set()
-            time.sleep(4)
+            time.sleep(max(2, s(4)))
         return inner(method, path, h)
 
     hosts.site.hook = slow_home
@@ -191,7 +197,7 @@ def test_nothing_of_it_is_left_in_another_incognito_window(hosts, grant="all of 
     try:
         said = hosts.told(page)
         hosts.write(said)
-        time.sleep(3)  # it goes on removing for some seconds
+        time.sleep(s(8))  # it goes on removing for some seconds
         came = []
         hosts.site.hook = lambda method, path, h: (path == "/look" and (came.append(hosts.is_in(h)) or h._send("seen") or True)) or inner(method, path, h)
         hosts.ext_page.evaluate("([w, url]) => chrome.tabs.create({ windowId: w, url })", [theirs, f"{hosts.site.origin}/look"])

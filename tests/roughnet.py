@@ -14,14 +14,9 @@ from pathlib import Path
 
 import uvicorn
 
+from ports import free_port
 from agent_auth_relay import app as relay_app
 from agent_auth_relay.store import Store
-
-
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 class LiveRelay:
