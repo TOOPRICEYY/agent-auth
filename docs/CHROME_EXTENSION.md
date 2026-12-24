@@ -153,6 +153,14 @@ This is step 3 of setting up. If it was left out:
    window. agent-auth cannot check this for you: Chrome does not tell one
    extension how another is set.
 
+3. On agent-auth's options page, under **Let the agent ask**, press **Allow all
+   cookies** if it is shown. Chrome keeps cookies that are not marked `Secure`
+   from an extension that was granted `https://` alone, and some sites need them
+   for a session to hold. This grants the `http://` address of the same sites;
+   pages are still looked at and filled on `https://` only. If every site is
+   allowed, that takes in this computer's own `http://localhost` and
+   `http://127.0.0.1`, where pages are filled as well.
+
 What happens then, when a site turns the hand-over away and your own tab does
 show its sign-in form:
 
@@ -360,6 +368,13 @@ first time, your phone shows both and asks you to link them, for codes only or
 for the password too. After that the login is used there with the usual
 approval, and one approval can cover the password on one address and the code
 on the other.
+
+`sign_in_my_browser` and agent-auth's own page do this too, through
+[the private window](#sites-that-turn-agent-auths-own-browser-away): the form is
+opened there, your phone asks to link the two addresses, and the sign-in goes on.
+That is also so when the agent names the address the login is saved for and the
+site has its form on another one that is open in a tab. agent-auth's own browser
+is not used for it: a hand-over request cannot show two addresses.
 
 Only addresses under the same registered name can be linked, such as two under
 `ebay.com`, going by the [Public Suffix List](https://publicsuffix.org), and

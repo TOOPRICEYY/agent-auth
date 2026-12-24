@@ -152,6 +152,8 @@ def handle(message: dict, http: httpx.Client) -> dict:
             r = http.post("/browser/agent-fill/moved", json={"id": str(message.get("request", ""))})
         elif kind == "agent_window":
             r = http.post("/browser/agent-fill/window", json={"id": str(message.get("request", "")), "url": str(message.get("url", ""))[:2048], "allowed": message.get("allowed") is True, "instead": message.get("instead") is True})
+        elif kind == "agent_form_at":
+            r = http.post("/browser/agent-fill/form-at", json={"id": str(message.get("request", "")), "url": str(message.get("url", ""))[:2048]})
         elif kind == "agent_open":
             r = http.post("/browser/agent-fill/open", json={"id": str(message.get("request", ""))})
         elif kind == "agent_done":

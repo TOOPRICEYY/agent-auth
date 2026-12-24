@@ -1467,7 +1467,9 @@ async def _browser_fill(body: FillIn):
         return {"status": "refused", "detail": "this vault cannot be read from the browser"}
     # A login stored for another address of this site: only as the broker itself noted it with the agent's request.
     asked = broker.agent_fills.waiting(body.agent_request) if body.agent_request is not None else None
-    login_origin = asked.login_origin if asked is not None else ""
+    # Not with a notice before the form: nothing of the login goes there, so there is nothing to link for yet.
+    notice = asked is not None and asked.after_notice is not None
+    login_origin = asked.login_origin if asked is not None and not notice else ""
     if login_origin and _refused_for(login_origin):
         return {"status": "off", "detail": f"the agent may not use what is stored for {login_origin}"}
     labels = {a.label: a for a in vault.accounts(login_origin or origin)}
@@ -1485,7 +1487,7 @@ async def _browser_fill(body: FillIn):
     ours = not sent_out and not odd and all(_phone_answers(rules, account) for rules in both)
     codes = vault.phone_codes(login_origin or origin, body.account) if ours and Method.OTP in methods else []
     stored = [m for m in methods if m in (Method.PASSWORD, Method.TOTP)]
-    if not stored and not login_origin and not _code_may_be_asked(origin):
+    if not stored and not login_origin and not notice and not _code_may_be_asked(origin):
         return {"status": "refused", "detail": f"nothing is stored for {origin}"}
     if stored and (
         account is None
@@ -1776,9 +1778,37 @@ async def browser_agent_session(body: AgentSessionIn, request: Request):
     return await _while_agent_waits(request, _for_the_account_chosen(_browser_agent_session, body))
 
 
+def _login_methods(site, account) -> list[str]:
+    """What a fill of this login asks the phone for: the password, and the code with it if one is stored."""
+    from agent_auth.approvals.models import Method
+
+    return [Method.PASSWORD.value] + [Method.TOTP.value] * (account.has_totp and site.allows(Method.TOTP))
+
+
+async def _session_for_neighbour(origin: str, site, login: _Login, body: AgentSessionIn, fields) -> dict:
+    """A hand-over with a login that is stored for another address of the site than the one with the form.
+
+    Only through the extension's private window: what the phone is asked there names both addresses, and asks the
+    owner to link them if they are not. Our own browser signs in at the address a login is stored for and nowhere else.
+    """
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+
+    broker = _broker()
+    account = next(a for a in broker.vault.accounts(login.origin) if a.label == login.account)
+    try:
+        out = await broker.agent_fills.ask(
+            origin=origin, url=body.url[:2048], account=login.account, methods=_login_methods(site, account), reason=body.reason,
+            kind="session", room_s=SESSION_ROOM_S, browser=body.browser, asked_on=body.asked_on, fields=fields, login_origin=login.origin,
+        )
+        return {**out, "account": login.account, "by_default": login.by_default}
+    except AgentFillRefused as e:
+        return {"status": e.status, "detail": str(e)}
+
+
 async def _browser_agent_session(body: AgentSessionIn):
     from agent_auth.approvals.agent_fill import AgentFillRefused
     from agent_auth.approvals.fill import agents_fields
+    from agent_auth.approvals.models import Method
 
     try:
         fields = agents_fields(body.fields, False) if body.fields else None
@@ -1799,8 +1829,18 @@ async def _browser_agent_session(body: AgentSessionIn):
         return {"status": "unavailable", "detail": "not available while agent-auth is attached to a browser of your own"}
     candidates = [a for a in broker.vault.accounts(origin) if _session_methods(site, a)]
     if body.account is not None:
-        candidates = [a for a in candidates if a.label == body.account]
+        # With its address: as the phone names it once the request had moved to a neighbouring address.
+        candidates = [a for a in candidates if body.account in (a.label, f"{a.label} ({a.origin})")]
     account, several = _one_of(candidates, None), len(candidates) > 1
+    if not broker.vault.accounts(origin) and not body.guard and site.agent_fill and site.allows(Method.PASSWORD):
+        login = _login_for(origin, "has_password", body.account, password=True)
+        if isinstance(login, _Login):
+            if not broker.policy.for_origin(login.origin).agent_session:
+                return {"status": "off", "detail": f'The login is stored for {login.origin}, and the owner set agent_session = false under '
+                        f'[site."{login.origin}"] in the agent-auth policy file. Do not retry; tell the user.'}
+            return await _session_for_neighbour(origin, site, login, body, fields)
+        if "several logins" in login:
+            return {"status": "refused", "detail": login}
     if account is None:
         return {
             "status": "refused",
@@ -1868,6 +1908,10 @@ async def _browser_session(body: SessionIn):
         broker.agent_fills.finish(wish.id, status, detail)
         return {"status": status, "detail": detail}
 
+    if wish.login_origin:
+        return _turned_away(body, wish, f"The login is stored for {wish.login_origin}, and the sign-in form is on {origin}. agent-auth's own "
+                            "browser signs in only at the address a login is stored for. The phone was not asked. fill_in_my_browser "
+                            "can use it on that page: the user's phone then asks whether to link the two addresses.", ended)
     account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
     methods = _session_methods(site, account) if account else []
     if not methods:
@@ -2395,6 +2439,12 @@ def _page_ways(origin: str) -> list[dict]:
             how.append("step")  # nothing of the login: a choice the page offers, or a yes given elsewhere
         if how:
             out.append({"label": account.label, "how": how})
+    if not out and broker.links is not None and site.agent_session and site.agent_fill and ISOLATED and site.allows(Method.PASSWORD) and not broker.vault.accounts(origin):
+        from agent_auth.policy.same_site import same_site
+
+        # Stored for another address of this site. Named with that, as _login_for takes it.
+        out = [{"label": f"{a.label} ({a.origin})", "how": ["session"]} for a in broker.vault.accounts()
+               if a.has_password and same_site(a.origin, origin) and not _refused_for(a.origin) and broker.policy.for_origin(a.origin).agent_session][:8]
     return sorted(out, key=lambda a: a["label"] != default)
 
 
@@ -2446,7 +2496,8 @@ async def browser_page_ask(body: PageAskIn, request: Request):
         return {"status": "unavailable", "detail": f"From this page, {why}. Do not retry; tell the user."}
     out = await _while_agent_waits(request, _for_the_account_chosen(_browser_page_ask, body))
     if out["status"] == "denied":
-        budget.unanswered(origin)
+        for address in {origin, *_broker().agent_fills.denied_at}:
+            budget.unanswered(address)
     return {"status": out["status"], "detail": ask_page.for_the_page(out.get("detail", ""))}
 
 
@@ -2608,17 +2659,21 @@ async def browser_agent_fill_window(body: AgentFillWindow):
         wish.form_at = wish.form_at or wish.url
         wish.url = body.url[:2048]  # the phone names the page that was opened, and where that led
         return {"status": "ok"}
-    account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
-    if not site.fill_in_browser or not site.agent_fill or not site.allows(Method.PASSWORD) or account is None or not account.has_password:
+    stored_for = wish.login_origin or origin
+    home = broker.policy.for_origin(stored_for)
+    account = next((a for a in broker.vault.accounts(stored_for) if a.label == wish.account), None)
+    closed = _refused_for(origin) or _refused_for(stored_for) or not home.agent_session or not (site.allows(Method.PASSWORD) and home.allows(Method.PASSWORD))
+    if closed or account is None or not account.has_password:
         return {"status": "off", "detail": f"the owner's rules keep the password for {origin} out of this Chrome"}
     if not body.allowed:
         return {"status": "ok", "site": _site_name(origin)}  # nothing begins yet: the extension looks whether it can
     if not wish.follows and (budget := _page_budget(wish)) and (why := budget.spend(origin)):
         return {"status": "refused", "detail": why}  # the page's own limit, not spent yet if the phone has not rung
-    methods = [Method.PASSWORD] + [Method.TOTP] * (account.has_totp and site.allows(Method.TOTP))
+    methods = [Method.PASSWORD] + [Method.TOTP] * (account.has_totp and site.allows(Method.TOTP) and home.allows(Method.TOTP))
     page = _sign_in_page(origin, body.url)[:2048]
-    # The agent names the address our browser looked at. Another one than the tab's says nothing about signing in.
-    same_page = urlsplit(_sign_in_page(origin, wish.url)).path == urlsplit(page).path
+    # The agent names the address our browser looked at. Another one than the tab's says nothing about signing in. With a
+    # login stored elsewhere our browser was never there at all.
+    same_page = not wish.login_origin and urlsplit(_sign_in_page(origin, wish.url)).path == urlsplit(page).path
     wish.url = page
     try:
         broker.agent_fills.in_private(body.id, [m.value for m in methods])
@@ -2628,6 +2683,37 @@ async def browser_agent_fill_window(body: AgentFillWindow):
     if same_page:
         broker.turned_away.note(origin, wish.for_sure)
     return {"status": "ok", "methods": [m.value for m in methods], "url": wish.url, "site": _site_name(origin)}
+
+
+class AgentFillFormAt(BaseModel):
+    id: str
+    url: str  # the page in Chrome that has the form
+
+
+@app.post("/browser/agent-fill/form-at")
+async def browser_agent_fill_form_at(body: AgentFillFormAt):
+    """The tab with the site's sign-in form is on another of its addresses than the agent named. May it go on there?
+
+    Nothing is linked by this. The phone is asked for that, with both addresses on it, before anything is filled.
+    """
+    from agent_auth.approvals.agent_fill import AgentFillRefused
+    from agent_auth.approvals.models import Method
+    from agent_auth.policy.same_site import same_site
+
+    _refuse_blocked(body.url)
+    origin, site = _fill_site(body.url)
+    broker = _broker()
+    wish = broker.agent_fills.waiting(body.id)
+    if wish is None or wish.guard or broker.links is None or not same_site(wish.origin, origin):
+        return {"status": "refused", "detail": "that is not another address of the site the agent asked for"}
+    account = next((a for a in broker.vault.accounts(wish.origin) if a.label == wish.account), None)
+    if account is None or not account.has_password or _refused_for(wish.origin) or _refused_for(origin) or not site.agent_session or not site.allows(Method.PASSWORD):
+        return {"status": "off", "detail": f"the owner's rules keep the password for {wish.origin} from {origin}"}
+    try:
+        broker.agent_fills.form_is_at(body.id, origin, body.url[:2048], _login_methods(site, account))
+    except AgentFillRefused as e:
+        return {"status": e.status, "detail": str(e)}
+    return {"status": "ok"}
 
 
 class AgentFillOpen(BaseModel):

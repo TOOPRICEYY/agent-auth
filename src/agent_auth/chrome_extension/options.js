@@ -57,6 +57,11 @@ document.getElementById("switch").addEventListener("click", showSwitch);
 
 const EVERYWHERE = ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"];
 const granted = document.getElementById("granted");
+// Chrome counts a cookie without the "Secure" mark as one of the http:// address, also when an https page set it, and
+// keeps it from an extension that was granted https:// alone. Pages are looked at and filled on https (and localhost) only.
+const LOCAL = /^http:\/\/(localhost|127\.0\.0\.1)\//;
+const twin = (pattern) => pattern.replace(/^https:/, "http:");
+const withTwins = (patterns) => [...new Set(patterns.flatMap((pattern) => [pattern, twin(pattern)]))];
 const note = document.getElementById("grant-note");
 
 async function showGranted() {
@@ -64,15 +69,19 @@ async function showGranted() {
   // site the agent may ask for, and it cannot be taken away here.
   const own = chrome.runtime.getManifest().content_scripts.flatMap((script) => script.matches);
   const origins = ((await chrome.permissions.getAll()).origins ?? []).filter((pattern) => !own.includes(pattern));
+  // "http://*/*" covers this computer's own pages too: a row of theirs with a Stop that stops nothing would mislead.
+  const local = origins.includes("http://*/*");
+  const sites = origins.filter((pattern) => (LOCAL.test(pattern) ? !local : !pattern.startsWith("http:") || !origins.includes(pattern.replace(/^http:/, "https:"))));
+  document.getElementById("cookies").hidden = withTwins(sites).every((pattern) => origins.includes(pattern) || origins.includes("http://*/*"));
   granted.replaceChildren(
-    ...origins.map((pattern) => {
+    ...sites.map((pattern) => {
       const item = document.createElement("li");
       const remove = Object.assign(document.createElement("button"), { textContent: "Stop", className: "quiet" });
       remove.addEventListener("click", async () => {
-        await chrome.permissions.remove({ origins: [pattern] });
+        await chrome.permissions.remove({ origins: withTwins([pattern]).filter((p) => origins.includes(p)) });
         showGranted();
       });
-      item.append(pattern === "https://*/*" ? "Every https site " : `${pattern.replace(/\/\*$/, "")} `, remove);
+      item.append(pattern === "https://*/*" ? `Every https site${local ? ", and http://localhost and http://127.0.0.1" : ""} ` : `${pattern.replace(/\/\*$/, "")} `, remove);
       return item;
     }),
   );
@@ -84,7 +93,7 @@ async function grant(origins) {
   try {
     // Must be called straight from the click: Chrome shows its own prompt.
     // "cookies" is how a signed-in session is put into this browser without a password coming here.
-    if (!(await chrome.permissions.request({ origins, permissions: ["cookies"] }))) note.textContent = "Chrome did not grant that.";
+    if (!(await chrome.permissions.request({ origins: withTwins(origins), permissions: ["cookies"] }))) note.textContent = "Chrome did not grant that.";
   } catch (e) {
     note.textContent = String(e?.message ?? e);
   }
@@ -109,6 +118,10 @@ document.getElementById("grant").addEventListener("submit", (event) => {
     return;
   }
   grant([`${url.protocol}//${whole ? "*." : ""}${url.hostname}/*`]);
+});
+document.getElementById("all-cookies").addEventListener("click", async () => {
+  const { origins = [] } = await chrome.permissions.getAll();
+  grant(origins.filter((pattern) => pattern.startsWith("https:")));
 });
 document.getElementById("everywhere").addEventListener("click", () => grant(EVERYWHERE));
 showGranted();

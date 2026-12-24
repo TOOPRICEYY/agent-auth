@@ -31,6 +31,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from agent_auth.approvals.accounts import AccountSwitched
 from agent_auth.approvals.canonical import b64u_decode, b64u_encode
@@ -107,7 +108,10 @@ class Wish:
         out = {"id": self.id, "origin": self.origin, "url": self.url, "account": self.account, "methods": self.methods}
         if self.kind == "fill":
             return {**out, **({"step": True} if self.step else {}), **({"fields": self.fields} if self.fields else {})}
-        return {**out, "kind": self.kind, **({"button": self.button} if self.button else {}), **({"fields": self.fields} if self.fields else {})}
+        from agent_auth.policy.same_site import registrable
+
+        site = registrable(urlsplit(self.origin).hostname or "") if self.kind == "session" and not self.login_origin and not self.guard else None
+        return {**out, "kind": self.kind, **({"button": self.button} if self.button else {}), **({"fields": self.fields} if self.fields else {}), **({"site": site} if site else {})}
 
 
 MOST_OFFERS = 3
@@ -146,6 +150,7 @@ class AgentFills:
         self._wish: Wish | None = None
         self._arrived = asyncio.Event()
         self._cooldown: dict[str, float] = {}
+        self.denied_at: tuple[str, ...] = ()  # the addresses that the owner's last no was about
         # When the extension was last heard from. Counted from the start, so
         # that a broker just restarted gives it time to come back.
         self._heard_at = clock()
@@ -301,7 +306,7 @@ class AgentFills:
             raise AgentFillRefused(
                 f"the owner has said the agent may not ask for fills on {origin}. Do not ask again; tell them."
             )
-        if now < self._cooldown.get(origin, 0):
+        if now < max(self._cooldown.get(origin, 0), self._cooldown.get(login_origin, 0)):
             raise AgentFillRefused("a fill here was denied a moment ago. Do not retry; tell the user.")
         if self._wish is not None and not self._wish.outcome.done():
             raise AgentFillRefused("another fill is already waiting; one at a time")
@@ -351,7 +356,9 @@ class AgentFills:
 
     def _end(self, wish: Wish, status: str, detail: str) -> dict:
         if status == "denied":
-            self._cooldown[wish.origin] = self._clock() + DENY_COOLDOWN_S
+            # Also where the login is stored: the same question must not come back through the other address.
+            self.denied_at = tuple(filter(None, (wish.origin, wish.login_origin)))
+            self._cooldown |= dict.fromkeys(self.denied_at, self._clock() + DENY_COOLDOWN_S)
         self._audit.append("agent_fill.ended", wish=wish.id, origin=wish.origin, status=status)
         if wish.taken_by:
             detail = f"{detail} (In “{wish.taken_by}”.)"  # which Chrome this is about: the agent may be driving another
@@ -490,6 +497,28 @@ class AgentFills:
         wish.claimed = wish.follows = False
         wish.expires_at = self._clock() + self._answer_within_s() + WISH_ROOM_S
         self._audit.append("agent_fill.privately", wish=wish.id, origin=wish.origin, methods=methods)
+        return wish
+
+    def form_is_at(self, wish_id: str, origin: str, url: str, methods: list[str]) -> Wish:
+        """The site has its sign-in form on another of its addresses than the login is stored for: go on there.
+
+        Before the phone was asked for anything there. It will name both addresses, and ask to link them.
+        """
+        wish = self._wish
+        if (
+            wish is None
+            or wish.id != wish_id
+            or wish.kind != "session"
+            or wish.login_origin
+            or wish.origin == origin
+            or (wish.claimed and not wish.may_go_private)  # our own browser is at it, and the phone may be ringing
+            or wish.outcome.done()
+            or self._clock() >= wish.expires_at
+            or self.blocked(origin)
+        ):
+            raise AgentFillRefused("no such request from the agent is waiting")
+        self._audit.append("agent_fill.form_elsewhere", wish=wish.id, origin=wish.origin, address=origin)
+        wish.login_origin, wish.origin, wish.url, wish.methods = wish.origin, origin, url, methods
         return wish
 
     def notice(self, wish_id: str, ask: dict | None) -> Wish:

@@ -245,13 +245,152 @@ async def test_where_the_owner_said_no_the_phone_never_rings(rig):
     assert await rig.collect() is None  # and nothing was left for the extension either
 
 
-async def test_a_login_stored_under_a_neighbouring_address_is_named_and_not_used_for_a_hand_over(rig, vault):
+NEAR = "https://www.amazon.example"
+
+
+@pytest.fixture
+def near(rig, vault):
     vault.set_password("https://amazon.example", "work", PasswordLogin("gabriel", Secret("pw")))
-    rig.load('[site."https://www.amazon.example"]\nfill_in_browser = true\n')
-    answer = (await rig.http.post("/browser/agent-session", json={"url": "https://www.amazon.example/ap/signin", "reason": REASON})).json()
-    assert answer["status"] == "refused"
-    assert "stored for https://amazon.example" in answer["detail"] and "link the two addresses" in answer["detail"]
-    assert rig.channel.delivered == [] and await rig.collect() is None
+    rig.load(f'[site."{NEAR}"]\nfill_in_browser = true\n')
+    rig.session = lambda **body: asyncio.create_task(rig.http.post("/browser/agent-session", json={"url": f"{NEAR}/ap/signin", "reason": REASON, **body}))
+    return rig
+
+
+async def test_a_login_stored_under_a_neighbouring_address_never_goes_through_agent_auths_own_browser(near, extension):
+    """Only the extension's private window asks to link the two. An extension without one is told what else can."""
+    asking = near.session()
+    wish = await near.collect()
+    assert (wish["origin"], wish["account"], wish["methods"]) == (NEAR, "work", ["password"]) and "site" not in wish
+    answer = (await near.http.post("/browser/session", json={"url": wish["url"], "browser": extension.ask().model_dump(), "agent_request": wish["id"]})).json()
+    told = (await asking).json()
+    assert answer["status"] == told["status"] == "failed"
+    assert "stored for https://amazon.example" in told["detail"] and "link the two addresses" in told["detail"]
+    assert near.channel.delivered == [] and near.broker.links.all() == []
+
+
+async def test_in_a_guarded_chrome_a_neighbours_login_is_named_only(near):
+    told = (await near.session(guard="g")).json()
+    assert told["status"] == "refused" and "stored for https://amazon.example" in told["detail"]
+    assert await near.collect() is None
+
+
+async def test_a_request_moves_only_to_another_address_of_its_own_site_that_the_owner_left_open(near):
+    asking = near.session(url="https://amazon.example/", account="work")
+    near.load()  # the stored address by the defaults
+    wish = await near.collect()
+    assert wish["site"] == "amazon.example"
+
+    async def move(url, wish_id=wish["id"]):
+        return (await near.http.post("/browser/agent-fill/form-at", json={"id": wish_id, "url": url})).json()["status"]
+
+    assert await move("https://amazon.example.evil.test/login") == "refused"
+    assert await move(f"{NEAR}/login", "another") == "refused"
+    near.load(f'[site."{NEAR}"]\nagent_fill = false\n')
+    assert await move(f"{NEAR}/login") == "off"
+    near.load('[site."https://amazon.example"]\nagent_fill = false\n')
+    assert await move(f"{NEAR}/login") == "off"
+    near.load()
+    assert await move(f"{NEAR}/login") == "ok"
+    assert await move("https://pay.amazon.example/login") != "ok"  # once
+    assert near.broker.links.all() == [] and near.channel.delivered == []
+    asking.cancel()
+
+
+HOME = "https://amazon.example"
+
+
+@pytest.fixture
+def moved(near, extension):
+    """A request for the stored address, up to where the phone is asked in the private window opened at the other one."""
+
+    async def post(path, **body):
+        return (await near.http.post(f"/browser/{path}", json=body)).json()
+
+    async def move(wish):
+        assert (await post("agent-fill/form-at", id=wish["id"], url=f"{NEAR}/login"))["status"] == "ok"
+        return await window(wish)
+
+    async def window(wish):
+        took = await post("session", url=f"{NEAR}/login", browser=extension.ask().model_dump(), agent_request=wish["id"], private_window=True)
+        assert took["status"] == "turned_away", took
+        return await post("agent-fill/window", id=wish["id"], url=f"{NEAR}/login", allowed=True)
+
+    near.load()
+    near.post, near.move, near.window = post, move, window
+    near.fill = lambda wish: near.fill_for({**wish, "methods": ["password"]}, url=f"{NEAR}/login")
+    return near
+
+
+async def test_no_hand_over_with_a_login_whose_own_address_is_closed_to_them(moved):
+    moved.load(f'[site."{HOME}"]\nagent_session = false\n')
+    for url in (f"{HOME}/", f"{NEAR}/login"):
+        told = (await moved.session(url=url)).json()
+        assert told["status"] == "off" and "agent_session = false" in told["detail"] and HOME in told["detail"]
+    moved.broker.defaults = None
+    from agent_auth import daemon
+
+    assert daemon._page_ways(NEAR) == []
+
+
+async def test_a_no_after_the_move_is_for_both_addresses(moved):
+    asking = moved.session(url=f"{HOME}/")
+    wish = await moved.collect()
+    assert (await moved.move(wish))["status"] == "ok"
+    assert NEAR not in moved.broker.turned_away and HOME not in moved.broker.turned_away  # agent-auth's own browser was at neither
+    moved.phone_says.update(verdict=Verdict.DENY)
+    assert (await moved.fill(wish))["status"] == "denied" and (await asking).json()["status"] == "denied"
+    for url in (f"{HOME}/", f"{NEAR}/login", "https://pay.amazon.example/"):
+        again = (await moved.session(url=url)).json()
+        assert again["status"] == "refused" and "denied a moment ago" in again["detail"]
+    assert len(moved.channel.delivered) == 1
+
+
+async def test_the_page_is_quiet_about_both_addresses_after_a_no(moved, tmp_path, monkeypatch):
+    from agent_auth.policy.budget import PromptBudget
+
+    monkeypatch.setattr(moved.wishes, "_for", lambda asked: "")
+    moved.broker.defaults = None
+    moved.broker.page_budget = budget = PromptBudget(tmp_path / "page.json", quiet_s=lambda: 600)
+    asking = asyncio.create_task(moved.post("page/ask", url=f"{HOME}/", account="work", browser="C", how="session"))
+    wish = await moved.collect()
+    assert (await moved.move(wish))["status"] == "ok"
+    moved.phone_says.update(verdict=Verdict.DENY)
+    await moved.fill(wish)
+    assert (await asking)["status"] == "denied" and budget.refusal(HOME) and budget.refusal(NEAR)
+
+
+async def test_a_request_does_not_move_while_it_is_under_way_at_its_own_address(moved):
+    asking = moved.session(url=f"{HOME}/")
+    wish = await moved.collect()
+    moved.wishes.claim_session(wish["id"], HOME)  # as /browser/session does before it rings the phone
+    assert (await moved.post("agent-fill/form-at", id=wish["id"], url=f"{NEAR}/login"))["status"] == "refused"
+    asking.cancel()
+
+
+async def test_another_account_chosen_on_the_phone_after_the_move(moved, vault):
+    from agent_auth.approvals import accounts
+
+    vault.set_password(HOME, "home", PasswordLogin("other", Secret("pw2")))
+    none = SimpleNamespace(unanswered=lambda _: None)
+    moved.broker.approvals = moved.broker.handovers = none
+    moved.broker.budget = moved.broker.defaults = None
+    asking = moved.session(url=f"{HOME}/", account="work")
+    wish = await moved.collect()
+    assert (await moved.move(wish))["status"] == "ok"
+    moved.channel.release.clear()
+    filling = asyncio.create_task(moved.fill(wish))
+    while not moved.channel.delivered:
+        await asyncio.sleep(0.02)
+    asked = moved.channel.delivered[-1].request
+    under_way = moved.wishes.under_way()
+    under_way.after_notice = ["password"]
+    assert accounts.alternatives(moved.broker, asked.id)[1] == []  # the site's notice is no question about an account
+    under_way.after_notice = None
+    assert accounts.switch(moved.broker, asked.id, "home")
+    again = await moved.collect()
+    assert (again["origin"], again["account"]) == (HOME, "home") and not asking.done()
+    filling.cancel()
+    asking.cancel()
 
 
 async def test_the_wrong_tab_in_front_ends_it_without_the_phone(rig):

@@ -595,7 +595,7 @@ def test_the_extension_id_follows_from_the_key_in_its_manifest():
     # As little reach as possible: nothing a page can talk to, one content script, on agent-auth's own page only, and no
     # site access until the person grants it on the options page (which is what lets the agent ask at all).
     assert sorted(manifest["permissions"]) == ["activeTab", "alarms", "nativeMessaging", "scripting"]
-    assert sorted(manifest["optional_host_permissions"]) == ["http://127.0.0.1/*", "http://localhost/*", "https://*/*"]
+    assert sorted(manifest["optional_host_permissions"]) == ["http://*/*", "http://127.0.0.1/*", "http://localhost/*", "https://*/*"]
     from agent_auth.approvals import ask_page
 
     [script] = manifest["content_scripts"]
