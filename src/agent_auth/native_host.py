@@ -121,6 +121,7 @@ def handle(message: dict, http: httpx.Client) -> dict:
                 "agent_request": str(message.get("agent_request", "")),
                 "tab_title": str(message.get("tab_title") or "")[:120],
                 "private_window": message.get("private_window") is True,
+                "window_open": message.get("window_open") is True,
                 "fields": message.get("fields"),
             }
             r = http.post("/browser/session", json=body, timeout=LONGEST_S)
