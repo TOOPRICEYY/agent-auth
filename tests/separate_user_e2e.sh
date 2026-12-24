@@ -112,19 +112,20 @@ chown -R "$AGENT" "$SRC" "$OWNED"
 rm -f /tmp/aa-writable
 sudo -u agentauth sh -c 'cd /; while :; do find /tmp/agent-auth-build.* /opt/agent-auth /opt/agent-auth.previous ! -type l -writable -print 2>/dev/null >> /tmp/aa-writable; sleep 0.2; done' &
 sleep 1; [ -e /tmp/aa-writable ] || fail "the program in the broker's account did not start, so this check proves nothing"
-# In the loosest surroundings: what is made in /opt inherits full rights for everyone.
-opt_acl() { python3 - "$1" <<'PY'
+# In the loosest surroundings: what is made in /opt inherits full rights for everyone, and for the agent by name.
+opt_acl() { python3 - "$@" <<'PY'
 import os, struct, sys
 if sys.argv[1] == "open":
-    os.setxattr("/opt", "system.posix_acl_default", struct.pack("<I" + "HHI" * 3, 2, *(v for tag in (1, 4, 32) for v in (tag, 7, 0xFFFFFFFF))))
+    os.setxattr("/opt", "system.posix_acl_default", struct.pack("<I" + "HHI" * 5, 2, *(v for tag, who in ((1, -1), (2, int(sys.argv[2])), (4, -1), (16, -1), (32, -1)) for v in (tag, 7, who & 0xFFFFFFFF))))
 else:
     os.removexattr("/opt", "system.posix_acl_default")
 PY
 }
-opt_acl open || fail "no access control lists here, so this check proves nothing"
+opt_acl open "$(id -u "$AGENT")" || fail "no access control lists here, so this check proves nothing"
 (umask 0; PATH="$OWNED/bin:$PATH" "$SRC/scripts/install-separate-user.sh" --user "$AGENT" --no-relay) >/tmp/aa-install.log 2>&1 \
   || fail "install from an agent-owned source tree failed: $(tail -3 /tmp/aa-install.log)"
 opt_acl drop
+[ -z "$(find /opt/agent-auth -type d -exec ls -ld {} + | grep "^[^ ]*+")" ] || fail "the access control list of the folder above is still on what was installed"
 pkill -U agentauth -f aa-writable || fail "the program in the broker's account did not last"
 [ ! -s /tmp/aa-writable ] || fail "the broker's account could change what the installer builds or runs: $(sort -u /tmp/aa-writable | head -3)"
 rm -f /tmp/aa-writable

@@ -476,8 +476,27 @@ if [ -x "$BINARY" ]; then mv "$PREFIX" "$PREVIOUS"; else rm -rf "$PREFIX"; fi
 # Until everything in it is finished only root and the build account get in:
 # rights that new files inherit from the folder above (an access control list
 # on /opt, say) could otherwise let anyone change them meanwhile.
+# The list goes first, so that nothing made in here gets it, by updates neither.
+mkdir -p "$(dirname "$PREFIX")"
 mkdir -m 700 "$PREFIX"
-[ "$(uname -s)" != "Darwin" ] || /bin/chmod -N "$PREFIX"
+if [ "$(uname -s)" = "Darwin" ]; then
+  /bin/chmod -N "$PREFIX"
+elif command -v setfacl >/dev/null; then
+  setfacl -b -k "$PREFIX" 2>/dev/null || true  # fails where the disk has no such lists
+elif out_of_reach /usr/bin/python3; then
+  /usr/bin/python3 -I -c 'import os, sys
+for name in ("system.posix_acl_default", "system.posix_acl_access"):
+    try: os.removexattr(sys.argv[1], name)
+    except OSError: pass  # no such list
+' "$PREFIX" || true
+fi
+case "$(ls -ld "$PREFIX" | awk '{print $1}')" in
+  *+) if [ "$(uname -s)" != "Darwin" ]; then
+        echo "$PREFIX inherits an access control list from the folder above it, and nothing here can take it off." >&2
+        echo "Install the acl package (setfacl) and run this again." >&2
+        rmdir "$PREFIX"; exit 1
+      fi ;;
+esac
 chown "root:$(id -gn "$BUILD_USER")" "$PREFIX"; chmod 710 "$PREFIX"
 PYTHON=""
 REJECTED=""
@@ -555,13 +574,6 @@ if [ -z "$PYTHON" ]; then
   exit 1
 fi
 echo "    using $PYTHON"
-# The same inherited list on Linux: not for what is made in here from now on, by updates too.
-"$PYTHON" -I -c 'import os, sys
-for name in ("system.posix_acl_default", "system.posix_acl_access"):
-    try: os.removexattr(sys.argv[1], name)
-    except (AttributeError, OSError): pass  # a Mac, or no such list
-' "$PREFIX"
-chmod 710 "$PREFIX"
 # Read as whoever owns the checkout (usually the login user, but an
 # administrator may install for someone else from their own copy).
 SOURCE_OWNER="$(ls -ld "$SOURCE" | awk '{print $3}')"
