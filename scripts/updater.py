@@ -993,15 +993,15 @@ def build(prefix: str, name: str, python: str, build_user: str, scratch: str) ->
         parts = Updater._parts(archive)  # noqa: SLF001
         Machine({"prefix": prefix, "state": scratch, "python": python, "build_user": build_user, "env": env}).make(archive, name)
     except Refused as e:
-        print(f"The build failed: {e}", file=sys.stderr)
+        print(f"The build failed: {printable(str(e), 500)}", file=sys.stderr)
         return 1
     print(json.dumps(parts))
     return 0
 
 
-def printable(name: str) -> str:
-    """A phone's name, from the broker's account, for the terminal: nothing in it can move the cursor or start a line."""
-    return "".join(c if c.isprintable() else "?" for c in name)[:80]
+def printable(text: str, limit: int = 80) -> str:
+    """What another account said (a phone's name, a build's error), for root's terminal: nothing in it moves the cursor or starts a line."""
+    return "".join(c if c.isprintable() else "?" for c in text)[:limit]
 
 
 def enroll(argv: list[str]) -> int:

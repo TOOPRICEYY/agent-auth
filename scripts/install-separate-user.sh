@@ -180,6 +180,14 @@ if [ "$UNINSTALL" = "1" ]; then
   else
     echo "The $SERVICE_USER account was kept, since it owns them. To remove both: sudo userdel -r $SERVICE_USER"
   fi
+  if id "$BUILD_USER" >/dev/null 2>&1; then
+    echo "The $BUILD_USER account, which built the code, was kept too. It owns nothing. To remove it:"
+    if [ "$(uname -s)" = "Darwin" ]; then
+      echo "  sudo dscl . -delete /Users/$BUILD_USER && sudo dscl . -delete /Groups/$BUILD_USER"
+    else
+      echo "  sudo userdel $BUILD_USER"
+    fi
+  fi
   exit 0
 fi
 
@@ -249,6 +257,30 @@ new_token() {  # $1 = account, $2 = file: keep the token that is there, or make 
 own_dir "$SERVICE_USER" "$SERVICE_HOME"
 as_owner "$SERVICE_USER" /bin/sh -c 'mkdir -p "$1" && chmod 700 "$1"' sh "$SERVICE_HOME/.agent-auth"
 
+# Nothing of the build account runs, and nothing it left starts something later.
+stop_builder() {
+  local n job uid
+  uid="$(id -u "$BUILD_USER")"
+  for n in $(seq 1 50); do
+    pkill -KILL -U "$BUILD_USER" 2>/dev/null || true
+    if ! pgrep -U "$BUILD_USER" >/dev/null 2>&1; then
+      crontab -u "$BUILD_USER" -r </dev/null >/dev/null 2>&1 || true
+      for job in /private/var/at/jobs /var/spool/cron/atjobs /var/spool/at /var/spool/atjobs; do
+        [ ! -d "$job" ] || find "$job" -maxdepth 1 -type f -user "$uid" -exec rm -f {} + 2>/dev/null || true
+      done
+      if [ "$(uname -s)" = "Darwin" ]; then
+        launchctl bootout "user/$uid" 2>/dev/null || true
+      elif [ -d /run/systemd/system ]; then
+        loginctl disable-linger "$BUILD_USER" 2>/dev/null || true
+        loginctl terminate-user "$BUILD_USER" 2>/dev/null || true
+      fi
+      pgrep -U "$BUILD_USER" >/dev/null 2>&1 || return 0
+    fi
+    sleep 0.1
+  done
+  echo "A program of $BUILD_USER would not stop." >&2; exit 1
+}
+
 # An upgrade can fail half way (no network, no disk space). What was here is
 # set aside, not deleted, and comes back unless the new code is complete:
 # without it no agent can sign in and no phone can approve until it is mended.
@@ -262,9 +294,14 @@ fi
 tidy_up() {
   local result=$?
   trap - EXIT
-  [ -z "$BUILD" ] || rm -rf "$BUILD"
+  # Nothing in here may stop it: what follows brings the previous version back.
+  # A build that was cut off may still be writing (hence stopping it first).
+  if [ -n "$BUILD" ]; then
+    ( stop_builder ) 2>/dev/null || true
+    rm -rf "$BUILD" || true
+  fi
   if [ "$NEW_CODE" = "0" ] && [ -d "$PREVIOUS" ]; then
-    rm -rf "$PREFIX"
+    rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
     mv "$PREVIOUS" "$PREFIX"
     echo "" >&2
     echo "The new version was not installed. The one that was here before is back in place." >&2
@@ -338,19 +375,8 @@ chmod 711 "$BUILD"
 # running could then change what is being built, and what root runs after it.
 # What an earlier build may have left in this one is ended first.
 make_account "$BUILD_USER" /var/empty "agent-auth builds"
-stop_builder() {
-  local n
-  for n in $(seq 1 50); do
-    pkill -KILL -U "$BUILD_USER" 2>/dev/null || true
-    crontab -u "$BUILD_USER" -r 2>/dev/null || true
-    [ "$(uname -s)" != "Darwin" ] || launchctl bootout "user/$(id -u "$BUILD_USER")" 2>/dev/null || true
-    pgrep -U "$BUILD_USER" >/dev/null 2>&1 || return 0
-    sleep 0.1
-  done
-  echo "A program of $BUILD_USER would not stop." >&2; exit 1
-}
 stop_builder
-mkdir "$BUILD/home" "$BUILD/staged"
+mkdir "$BUILD/home" "$BUILD/staged" "$BUILD/own"
 chown "$BUILD_USER" "$BUILD/home"; chmod 700 "$BUILD/home" "$BUILD/staged"
 PASS=""  # how to reach the package index, and nothing else, from the caller's environment
 for var in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE PIP_CERT; do
@@ -523,6 +549,15 @@ VERSION_NAME="${VERSION_COMMIT:0:12}"
 # be root.
 mkdir -p "$PREFIX/updater"
 as_owner "$SOURCE_OWNER" /bin/cat "$SOURCE/scripts/updater.py" > "$PREFIX/updater/updater.py"
+# So does what this script asks about the relay further down: two files that
+# need nothing but Python. The environment built below is never run as root.
+# Root owns it, but what is in it came from the build, start-up files included.
+mkdir "$BUILD/own/agent_auth"
+: > "$BUILD/own/agent_auth/__init__.py"
+for part in separate relay_service; do
+  as_owner "$SOURCE_OWNER" /bin/cat "$SOURCE/src/agent_auth/$part.py" > "$BUILD/own/agent_auth/$part.py"
+done
+chmod -R a+rX "$BUILD/own"
 # Each version in a folder of its own, and $PREFIX/venv a link to the one that
 # runs. The updater builds this one exactly as it builds an update approved on
 # the phone: as the build account, dependencies first and from the lock file
@@ -541,7 +576,6 @@ mkdir -p "$PREFIX/bin"
 ln -sf "$PREFIX/venv/bin/agent-auth" "$BINARY"
 finish "$PREFIX"
 [ -x "$BINARY" ] || { echo "Install failed: $BINARY is missing." >&2; exit 1; }
-# From here the environment is root-owned, so asking it a question as root is safe.
 # shellcheck disable=SC2046
 FOUND="$(IFS=$'\n'; writable_by_login "$PREFIX" $(loaded_from "$PYTHON"))"
 if [ -n "$FOUND" ]; then
@@ -600,7 +634,11 @@ visudo -cf "$TMP" >/dev/null || { rm -f "$TMP"; echo "The sudoers rule did not v
 install -m 0440 -o root "$TMP" "$SUDOERS"
 rm -f "$TMP"
 
+# The new version's own Python: for its accounts, never for root (see step 2).
 VENV_PYTHON="$PREFIX/venv/bin/python"
+# The relay's questions, answered by the checkout's own file and the verified Python.
+ASK_RELAY="import sys; sys.path.insert(0, sys.argv.pop(1)); from agent_auth.relay_service import _main; sys.exit(_main(sys.argv[1:]))"
+relay_tool() { /usr/bin/env -i "$PYTHON" -I -c "$ASK_RELAY" "$BUILD/own" "$@"; }
 RELAY_NOTE=""
 PUSH_NOTE=""
 if [ "$RELAY" = "1" ]; then
@@ -680,7 +718,7 @@ Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you d
     *) RELAY_APNS_KEY_ID="" ;;
   esac
   relay_unit() {  # $1 = launchd | systemd: print the service definition
-    /usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service unit --kind "$1" \
+    relay_tool unit --kind "$1" \
       --program "$PREFIX/venv/bin/agent-auth-relay" --user "$RELAY_USER" --home "$RELAY_HOME" \
       --port "$RELAY_PORT" --push "$RELAY_PUSH" --apns-key-id "$RELAY_APNS_KEY_ID" \
       --apns-team "$RELAY_APNS_TEAM" --apns-topic "${RELAY_APNS_TOPIC:-com.gabrielprice.agentauth}"
@@ -703,7 +741,7 @@ Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you d
       RELAY_NOTE="This machine does not run systemd, so the relay was not started. Its definition is in $RELAY_UNIT."
     fi
   fi
-  if [ "$STARTED" = "1" ] && ! /usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service wait --port "$RELAY_PORT"; then
+  if [ "$STARTED" = "1" ] && ! relay_tool wait --port "$RELAY_PORT"; then
     RELAY_NOTE="The relay was installed but does not answer on 127.0.0.1:$RELAY_PORT. Look in $RELAY_HOME/relay.log (macOS) or: journalctl -u agent-auth-relay"
   fi
   # HTTPS in front, inside the tailnet only. Tailscale's own program does
@@ -711,7 +749,7 @@ Run this again with --relay-apns-key and the AuthKey_$RELAY_APNS_KEY_ID.p8 you d
   # it; otherwise as the login user, who on a Mac is the one Tailscale
   # listens to anyway.
   if [ -z "$RELAY_URL" ]; then
-    TAILSCALE="$(/usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service tailscale-path)"
+    TAILSCALE="$(relay_tool tailscale-path)"
     if [ -z "$TAILSCALE" ]; then
       RELAY_NOTE="${RELAY_NOTE:+$RELAY_NOTE
 }Tailscale is not installed, so the relay has no HTTPS address and a phone cannot reach it yet.
@@ -719,9 +757,9 @@ Install Tailscale here and on the phone, then run this installer again (or pass 
     else
       FRONT_ERR="$(mktemp)"
       if out_of_reach "$TAILSCALE"; then
-        RELAY_URL="$(/usr/bin/env -i "$VENV_PYTHON" -I -m agent_auth.relay_service front --port "$RELAY_PORT" --https-port "$RELAY_HTTPS_PORT" 2>"$FRONT_ERR")" || RELAY_URL=""
+        RELAY_URL="$(relay_tool front --port "$RELAY_PORT" --https-port "$RELAY_HTTPS_PORT" 2>"$FRONT_ERR")" || RELAY_URL=""
       else
-        RELAY_URL="$(cd / && sudo -n -H -u "$LOGIN_USER" /usr/bin/env -i HOME="$LOGIN_HOME" "$VENV_PYTHON" -I -m agent_auth.relay_service front --port "$RELAY_PORT" --https-port "$RELAY_HTTPS_PORT" 2>"$FRONT_ERR")" || RELAY_URL=""
+        RELAY_URL="$(cd / && sudo -n -H -u "$LOGIN_USER" /usr/bin/env -i HOME="$LOGIN_HOME" "$PYTHON" -I -c "$ASK_RELAY" "$BUILD/own" front --port "$RELAY_PORT" --https-port "$RELAY_HTTPS_PORT" 2>"$FRONT_ERR")" || RELAY_URL=""
       fi
       case "$RELAY_URL" in
         https://*) case "$RELAY_URL" in *[!A-Za-z0-9_.:/-]*) RELAY_URL="" ;; esac ;;
@@ -820,7 +858,7 @@ PLIST
   # The first start can download a browser; give it a while before calling it stuck.
   UP=0
   for _ in $(seq 1 120); do
-    if /usr/bin/env -i "$VENV_PYTHON" -I -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 1)" "$PORT" 2>/dev/null; then UP=1; break; fi
+    if /usr/bin/env -i "$PYTHON" -I -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 1)" "$PORT" 2>/dev/null; then UP=1; break; fi
     sleep 1
   done
   if [ "$UP" = "1" ]; then

@@ -315,7 +315,8 @@ def tls_context():
     The python.org build for macOS ships with no certificate store of its own
     until someone runs "Install Certificates.command", so an HTTPS check would
     fail with CERTIFICATE_VERIFY_FAILED against a perfectly good certificate.
-    certifi comes with httpx, which agent-auth already depends on.
+    certifi comes with httpx, which agent-auth already depends on. The installer
+    runs this file as root without either, so there it is the system's list.
     """
     import ssl
 
@@ -325,7 +326,10 @@ def tls_context():
 
         context.load_verify_locations(cafile=certifi.where())
     except (ImportError, OSError):
-        pass
+        try:
+            context.load_verify_locations(cafile="/etc/ssl/cert.pem")  # macOS has it, whatever Python is used
+        except OSError:
+            pass
     return context
 
 

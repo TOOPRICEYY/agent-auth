@@ -101,6 +101,10 @@ it could change what is being built, and with it what root runs next:
   build account, on a copy of the source it made for itself. The result comes
   back as data and root writes the files out anew, the same way as for an
   update approved on the phone (it is the same code, in `scripts/updater.py`).
+- Being owned by root does not make that result trusted, so root never runs
+  anything in it, its Python included. What the installer needs of the relay's
+  code (its service definition, its HTTPS address) comes straight from the
+  checkout, like the installer itself, and runs with the verified Python.
 
 The script itself is the exception, and cannot be otherwise. Run it from a
 copy of this repository you trust: installing from a checkout an agent has
