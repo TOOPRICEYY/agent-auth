@@ -16,6 +16,7 @@ from pathlib import Path
 # Tests that may skip themselves on GitHub's machines, and why. Any other skip there is a mistake in the setup.
 MAY_SKIP = {
     "tests/test_service_environment.py::test_the_service_account_ignores_HOME_from_its_caller": "needs root, which these jobs are not",
+    "tests/test_updates.py::test_a_tree_from_the_build_account_keeps_no_hidden_permission": "needs macOS; mac-updates.yml runs it",
 }
 
 

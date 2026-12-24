@@ -1,0 +1,20 @@
+{
+  "public_key": "BHE1-k_ZOgnc6Yu_aBtL_PUOfA1jVOYq-wv_KjQpYXhl7UwfAt25Aj7lalV-UV1qncZsEfIglg3llDNN9Yh3ZyQ",
+  "code": "3DDL-BRYE-J6V3-X7TM",
+  "approval": {
+    "v": 1,
+    "kind": "update_approval",
+    "id": "dXBkYXRlLXZlY3Rvci0xMjM0",
+    "broker_id": "brk_vector",
+    "device_id": "dev_vector",
+    "action": "install",
+    "repo": "TOOPRICEYY/agent-auth",
+    "from_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "to_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "updater_changes": true,
+    "issued_at": 1766500000,
+    "expires_at": 1766500300
+  },
+  "sig": "RhF4LHOl30VUPRNqtbEueHsGHOip4DnB2kcLuZPxj_MSig5CW9biRKiUq7zntw-IifmZJ2Wng8auDoBUWL1UAQ"
+}

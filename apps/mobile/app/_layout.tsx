@@ -78,6 +78,7 @@ export default function RootLayout() {
         <Stack.Screen name="computer/[brokerId]/sessions" options={{ title: "Agent sessions" }} />
         <Stack.Screen name="computer/[brokerId]/devices" options={{ title: "Devices" }} />
         <Stack.Screen name="computer/[brokerId]/security" options={{ title: "Security" }} />
+        <Stack.Screen name="computer/[brokerId]/updates" options={{ title: "Updates" }} />
       </Stack>
     </>
   );

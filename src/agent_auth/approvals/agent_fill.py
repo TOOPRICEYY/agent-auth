@@ -158,6 +158,8 @@ class AgentFills:
         # Every Chrome heard from lately, listening or not: its mark to its name and when. Kept in a file, since
         # which Chrome is meant must not depend on which one happens to be open after a restart.
         self._known_path = blocked_path.with_name("agent-browsers.json")
+        # Which version of the extension each Chrome runs, as it last said: its mark to name, version, Developer mode and when.
+        self._versions: dict[str, tuple[str, str, str, float]] = {}
 
     # -- sites the owner closed from the phone
 
@@ -185,6 +187,18 @@ class AgentFills:
 
     def blocked_sites(self) -> list[str]:
         return self._blocked()
+
+    # -- which version of the extension runs where. For showing only: it is the extension's own word.
+
+    def heard_version(self, name: str, version: str, developer: str = "") -> None:
+        name, version = ("".join(c for c in s if c.isprintable())[:60] for s in (name, version))
+        if name:
+            self._versions[mark(name)] = (name, version, developer if developer in ("on", "off") else "", self._clock())
+            self._versions = dict(sorted(self._versions.items(), key=lambda kv: -kv[1][3])[:MAX_BROWSERS])
+
+    def extension_versions(self) -> list[tuple[str, str, str]]:
+        since = self._clock() - SILENT_S
+        return sorted((name, version, developer) for name, version, developer, at in self._versions.values() if at >= since)
 
     # -- which Chrome
 

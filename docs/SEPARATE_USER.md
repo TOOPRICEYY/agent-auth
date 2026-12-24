@@ -29,7 +29,8 @@ the boundary this mode uses.
 | Thing | Where | Who can touch it |
 |---|---|---|
 | Vault, approvers, keys, policy, audit log, browser profiles | the service account's home (`/var/db/agent-auth` on macOS, `/var/lib/agent-auth` on Linux), mode 700 | the service account only |
-| The program | `/opt/agent-auth` | root only |
+| The program | `/opt/agent-auth`: each version in `versions/`, and `venv`, a link to the one that runs | root only |
+| The Chrome extension's files | `/opt/agent-auth/chrome-extension` | root only |
 | Config saying "the broker is that account, that program" | `/etc/agent-auth/client.json` | root writes, everyone reads. The client refuses it if anyone else could have written it |
 | The agent's token | `/etc/agent-auth/client.token` | you (and so the agent). Opens the agent's tools only |
 | The administrator token | in the service account's home | the service account only |
@@ -74,6 +75,13 @@ an admin, that is you, so the installer rejects it until it is root-only. Add
 `--lock-python` and the installer does that after asking (`chown -R
 root:wheel` and `chmod -R go-w` on `/Library/Frameworks/Python.framework`);
 afterwards, installing packages into that Python needs `sudo`.
+
+### Updating it
+
+Run the installer again from a fresh clone, or set up
+[updates approved on your phone](UPDATES.md) once with `--updates-from CODE`
+and never sit at the computer for it again. That adds one part that runs as
+root, the updater, and one more account, for building.
 
 ### What runs as root during the install
 
