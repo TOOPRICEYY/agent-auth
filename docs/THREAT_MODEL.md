@@ -423,7 +423,9 @@ the extension changes:
   one is back on. And what the site stored under a further address of its own may stay
   until the last Incognito window is closed; the agent is told to say so.
   What reaches the ordinary tab is a session, readable to the agent as after any
-  sign-in: this protects the password and the code, not the session. The phone is
+  sign-in: this protects the password and the code, not the session. A notice that
+  the site puts before its form is pressed only as the owner chose on the phone,
+  and before any login is asked for. The phone is
   asked for it separately, and told where the password goes. `agent_fill = false`
   rules it out.
 - **Passkeys in your Chrome (`fill="passkey"`): a signature, never the key.**

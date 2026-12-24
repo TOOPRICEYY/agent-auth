@@ -437,6 +437,7 @@ async def _goto(page, url: str) -> int | None:
 
 class PageUnavailable(HTTPException):
     def __init__(self, url: str, why: str):
+        self.dropped = why in _HUNG_UP
         parts = urlsplit(url)  # without the query, which can carry a token
         super().__init__(502, f"Could not open {parts.scheme}://{parts.netloc}{parts.path}: {why}. It can be tried again.")
 
@@ -447,6 +448,8 @@ _DROPPED = {
     "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED", "ERR_TIMED_OUT", "ERR_CONNECTION_TIMED_OUT",
     "ERR_HTTP2_PROTOCOL_ERROR", "ERR_QUIC_PROTOCOL_ERROR",
 }
+# The connection stood and the site's end broke it off. Some sites do that, and not a 403, to a browser they do not want.
+_HUNG_UP = {"ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_EMPTY_RESPONSE", "ERR_HTTP2_PROTOCOL_ERROR", "ERR_QUIC_PROTOCOL_ERROR"}
 
 
 async def _still_web(page) -> None:
@@ -1976,7 +1979,9 @@ async def _look_at_sign_in(broker, origin: str, account, url: str, starting, nam
         return _Look(trouble=f"agent-auth cannot sign in at that address in its own browser: {obstacle}{saw}. {advice}"
                      "fill_in_my_browser on the page that shows the form.")
     except HTTPException as e:  # also: no browser to sign in with
-        return _Look(trouble=f"agent-auth could not open that page in its own browser: {str(e.detail).rstrip('.')}.")
+        why = "" if not getattr(e, "dropped", False) else (
+            " The site broke the connection off twice. Some sites do that to agent-auth's own browser, which it does not try to get around.")
+        return _Look(trouble=f"agent-auth could not open that page in its own browser: {str(e.detail).rstrip('.')}.{why}")
     except Exception as e:  # the browser, the network, the site
         return _Look(trouble=f"agent-auth could not open that page in its own browser ({type(e).__name__}).")
 
@@ -2482,6 +2487,7 @@ class AgentFillStep(BaseModel):
     ask: dict | None = None  # what the page wants at this step, in its own words
     sent: bool = False  # the way the owner just chose has the site send a code
     offer: dict | None = None  # the site can text a code: its button for that, and what it says beside it
+    notice: bool = False  # private window, before the login: `ask` is what stands before the form; without `ask`, it is gone
 
 
 @app.post("/browser/agent-fill/step")
@@ -2518,6 +2524,13 @@ async def browser_agent_fill_step(body: AgentFillStep):
         return {"status": "refused", "detail": "nothing on that page can be put to the owner"}
     if wish.in_open_tab and (ask is None or ask["inputs"]):
         return {"status": "refused", "detail": NOT_IN_AN_OPEN_TAB, "final": True}
+    if body.notice:
+        if origin != wish.origin or not site.allows(Method.OTP):
+            return {"status": "off", "detail": f"the owner's rules keep {origin} from asking for anything but the login"}
+        try:
+            return {"status": "ok", "methods": broker.agent_fills.notice(body.id, ask).methods}
+        except AgentFillRefused as e:
+            return {"status": e.status, "detail": str(e)}
     if wish.moves > MOST_MOVES:
         return {"status": "refused", "detail": "What the site shows kept changing before the user could answer, and the phone was not asked once more", "final": True}
     home = broker.policy.for_origin(stored_for)
@@ -2546,6 +2559,7 @@ class AgentFillWindow(BaseModel):
     id: str
     url: str  # the page of the site that is open in Chrome and has the form
     allowed: bool = False  # Chrome lets the extension do it: go ahead, and not only "may I?"
+    instead: bool = False  # begun already, but that address shows a new visitor no form: this one, which leads there
 
 
 @app.post("/browser/agent-fill/window")
@@ -2563,6 +2577,12 @@ async def browser_agent_fill_window(body: AgentFillWindow):
     wish = broker.agent_fills.waiting(body.id)
     if wish is None or wish.origin != origin or wish.guard or not wish.may_go_private:
         return {"status": "refused", "detail": "no such request from the agent is waiting"}
+    if body.instead:
+        if not wish.privately or wish.claimed or site.login_url:
+            return {"status": "refused", "detail": "that page cannot be opened instead"}
+        wish.form_at = wish.form_at or wish.url
+        wish.url = body.url[:2048]  # the phone names the page that was opened, and where that led
+        return {"status": "ok"}
     account = next((a for a in broker.vault.accounts(origin) if a.label == wish.account), None)
     if not site.fill_in_browser or not site.agent_fill or not site.allows(Method.PASSWORD) or account is None or not account.has_password:
         return {"status": "off", "detail": f"the owner's rules keep the password for {origin} out of this Chrome"}
@@ -2627,7 +2647,8 @@ async def browser_agent_fill_done(body: AgentFillDone):
     if known and wish is not None:
         wish.gone.set()  # whatever is still being asked or signed in for it stops, and comes off the phone
     if known and wish is not None and (wish.kind == "session" or wish.privately) and body.status == "signed_in":
-        _page_worked("{0.scheme}://{0.netloc}".format(urlsplit(wish.url)), wish.url)
+        for page in filter(None, (wish.url, wish.form_at)):
+            _page_worked("{0.scheme}://{0.netloc}".format(urlsplit(page)), page)
     return {"status": "ok", "known": known}
 
 

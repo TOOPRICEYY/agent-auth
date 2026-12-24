@@ -1180,6 +1180,7 @@ export function onPage(origin, step, what = {}, how = {}) {
       canSend: Boolean(password && (chosen.place.form || chosen.place.button)),
       name: Boolean(name?.sure) && !signUp,
       signIn: !signUp && (Boolean(password) || Boolean(name?.sure)),
+      behind: !password && everything.some((el) => el.matches("input[type=password]") && !el.disabled && !shown(el)),
       code: Boolean(code && asksForCode(code)),
       sure: Boolean(code && (code.length > 1 || codeLike(code[0]))),
       texts: !code && !password && offersText(),
