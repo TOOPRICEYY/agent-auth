@@ -678,15 +678,17 @@ def test_the_ordinary_tab(rig, stage, how):
         rig.page.close()
     else:
         rig.page.goto(f"{rig.other_origin if how == 'gone to another site' else rig.site.origin}/login?x")
-    time.sleep(s(4))
-    still = len(rig.pending_ids())
+    if how == "closed" and stage != "site":
+        # Four real seconds: taking it back is work for Chrome, its helper and the daemon, which takes one by itself.
+        until(lambda: not rig.pending_ids(), 4, "the phone to stop asking for a tab that is gone")
+    else:
+        time.sleep(s(4))
     before = len(rig.passwords)
     said = rig.answer_all(page, seen=seen)
     if how == "on another page of the site":
         return over(rig, page, said, signed_in=True)
     over(rig, page, said, how.split()[0] if how == "closed" else "another site")
     if how == "closed":
-        assert not (stage != "site" and still), "the phone went on asking for a tab that is gone"
         assert len(rig.passwords) == before, "the password was sent for a tab that is gone"
     rig.next_press_works()
 
