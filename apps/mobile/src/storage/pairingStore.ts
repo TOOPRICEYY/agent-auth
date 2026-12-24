@@ -1,3 +1,4 @@
+import { plain } from "./plain";
 import * as SecureStore from "expo-secure-store";
 
 /** One computer this phone approves for. A phone can be paired with several. */
@@ -69,7 +70,7 @@ export async function loadPairings(): Promise<Pairing[]> {
 
 /** What to call a computer on screen: its name, never the bare id when a name is known. */
 export const computerLabel = (pairing: Pairing): string =>
-  pairing.computerName?.trim() || `computer ${pairing.brokerId.replace(/^brk_/, "").slice(0, 6)}`;
+  plain(pairing.computerName, 40) || `computer ${pairing.brokerId.replace(/^brk_/, "").slice(0, 6)}`;
 
 /** Add a computer, or replace the entry for one paired before. */
 export async function savePairing(pairing: Pairing): Promise<void> {

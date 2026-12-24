@@ -1,6 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { b64uDecode, b64uEncode } from "../protocol/base64url";
+import { plain } from "../storage/plain";
 
 /**
  * Updating agent-auth on a computer, from this phone (docs/UPDATES.md).
@@ -42,6 +43,7 @@ export interface Offer {
 export interface UpdateStatus {
   set_up: boolean;
   possible: boolean;
+  /** The computer's idea of this phone's code. Only to compare: what is typed at the computer is `keyCode` of the key held here. */
   your_code: string;
   you_may?: boolean;
   who_may?: string[];
@@ -83,6 +85,87 @@ export interface UpdateApproval {
   updater_changes: boolean;
   issued_at: number;
   expires_at: number;
+}
+
+/**
+ * The computer names another code for this phone than the phone's own key has.
+ *
+ * The code says which phone may install software there with full rights, so it
+ * must not come from the computer: one that was taken over would give the
+ * code of a phone it added itself.
+ */
+export const otherCode = (own: string, status: UpdateStatus | undefined): boolean => !!status?.your_code && status.your_code !== own;
+
+/** Refusals the app has words of its own for (`explain`). */
+const OWN_WORDS = new Set(["unknown_op", "unknown_device", "not_confirmed", "owner_only", "too_large", "expired"]);
+
+/** Why something was not done or cannot be shown. `code`: the computer's refusal, or null where the words are the app's anyway. */
+export function whyNot(error: string | null, code: string | null, name: string): string | null {
+  if (!error || code === null || OWN_WORDS.has(code)) return error;
+  return `${name} refused. It says: ${quoted(error)}`;
+}
+
+/** The computer's words, or that they are left out (see `plain`). */
+export const quoted = (text: unknown): string => plain(text) ?? "(not shown: it could be mistaken for a code or a command)";
+
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
+const hex = (v: unknown, pattern: RegExp): string => (typeof v === "string" && pattern.test(v) ? v : "");
+const oneOf = <T extends string>(v: unknown, all: readonly T[], otherwise: T): T => (all.includes(v as T) ? (v as T) : otherwise);
+
+/**
+ * The computer's answer, as far as it is what it should be. Everything the
+ * screen shows of it comes through here: each field has its type, and no text
+ * in it can pass for a setup code.
+ */
+export function readStatus(raw: unknown): UpdateStatus {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, any>;
+  const version = (v: any): Version | null => (v && typeof v === "object" ? { commit: hex(v.commit, COMMIT), at: num(v.at) } : null);
+  const o = r.offer;
+  return {
+    set_up: r.set_up === true,
+    possible: r.possible === true,
+    your_code: typeof r.your_code === "string" ? r.your_code : "", // compared, never shown
+    you_may: r.you_may === true,
+    who_may: (Array.isArray(r.who_may) ? r.who_may : []).map(quoted),
+    repo: typeof r.repo === "string" && plain(r.repo) === r.repo ? r.repo : "",
+    branch: typeof r.branch === "string" && plain(r.branch) === r.branch ? r.branch : "",
+    waiting: r.waiting === true,
+    phase: oneOf(r.phase, ["idle", "checking", "installing"] as const, "idle"),
+    at: num(r.at),
+    error: r.error ? quoted(r.error) : "",
+    checked_at: num(r.checked_at),
+    installed: version(r.installed) ?? undefined,
+    previous: version(r.previous),
+    offer: o && typeof o === "object" ? {
+      commit: hex(o.commit, COMMIT),
+      from: hex(o.from, COMMIT),
+      ancestry: oneOf(o.ancestry, ["newer", "unknown"] as const, "unknown"),
+      commits: list(o.commits).map((c) => ({ sha: hex(c.sha, COMMIT), title: quoted(c.title), by: quoted(c.by), at: "" })),
+      total: num(o.total),
+      files: num(o.files),
+      digest: hex(o.digest, /^[0-9a-f]{64}$/),
+      size: num(o.size),
+      changed: (["dependencies", "installer", "updater"] as const).filter((kind) => Array.isArray(o.changed) && o.changed.includes(kind)),
+      updater_changes: o.updater_changes === true,
+      min_phone_build: num(o.min_phone_build),
+      checks: oneOf(o.checks, ["passed", "failed", "running", "none", "unknown"] as const, "unknown"),
+    } : null,
+    last: r.last && typeof r.last === "object" ? {
+      action: oneOf(r.last.action, ["install", "rollback", "refused"] as const, "refused"),
+      ok: r.last.ok === true,
+      from: hex(r.last.from, COMMIT),
+      to: hex(r.last.to, COMMIT),
+      at: num(r.last.at),
+      detail: r.last.detail ? quoted(r.last.detail) : "",
+    } : null,
+    extension: {
+      folder: quoted(r.extension?.folder),
+      browsers: list(r.extension?.browsers).map((b) => ({
+        name: quoted(b.name), version: "", current: b.current === true, managed: b.managed === true, developer: oneOf(b.developer, ["on", "off", ""] as const, ""),
+      })),
+    },
+  };
 }
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -214,8 +297,8 @@ export async function askGitHub(status: UpdateStatus, get: Fetch = (url) => fetc
       total: body.total_commits ?? commits.length,
       commits: commits.map((c) => ({
         sha: c.sha,
-        title: (c.commit?.message ?? "").split("\n")[0].slice(0, 140),
-        by: c.commit?.author?.name ?? "",
+        title: quoted((c.commit?.message ?? "").split("\n")[0].slice(0, 140)),
+        by: quoted(c.commit?.author?.name ?? ""),
         at: c.commit?.committer?.date ?? "",
       })),
     };
