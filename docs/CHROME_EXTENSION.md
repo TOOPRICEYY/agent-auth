@@ -130,8 +130,9 @@ permission for those sites), and is turned off per site with
 
 ### Sites that turn agent-auth's own browser away
 
-Some sites (eBay is one) answer agent-auth's own browser with an error, though
-they let your Chrome in. agent-auth does not disguise its browser. Instead the
+Some sites answer agent-auth's own browser with an error (eBay), or break the
+connection off (Edfinancial, `ERR_HTTP2_PROTOCOL_ERROR`), though they let your
+Chrome in. agent-auth does not disguise its browser. Instead the
 extension can open an **Incognito window** of its own, sign in there, bring the
 session to your tab and close the window. Chrome shows an extension the
 Incognito windows only if you allow that for that very extension, so with the
@@ -153,6 +154,13 @@ show its sign-in form:
 - Your phone asks, by itself, for the password, and the request says "in a private
   window". An earlier yes to the hand-over does not cover this one, because now
   the password enters your Chrome. Codes are asked for on the phone as well.
+- If the site first wants a yes to something before it shows its form (terms, a
+  warning), your phone shows that in the site's words with its buttons, and the
+  one you choose is pressed. Only then are you asked for the login. This works
+  too while the notice still covers the form in your own tab.
+- If the address shows a new visitor no form, the page of the same address that
+  led your tab there is opened instead, once. The phone names it. Not where you
+  set `login_url`.
 - However it ends (signed in, Deny, no answer, an error), the window's cookies
   are removed and it is closed. If it worked, the session is in your tab first.
 - It is not used while another Incognito window is open, and it is given up as
