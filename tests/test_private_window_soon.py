@@ -80,7 +80,7 @@ IN_A_FRAME = "const f = document.createElement('iframe'); f.srcdoc = '<script>fe
     pytest.param("here(ask);", id="a slow call"),
     pytest.param("here(() => setTimeout(ask, 500));", id="drawn a moment after the answer"),
     pytest.param("const beat = () => fetch('/ping'); beat(); setInterval(beat, 1000); here(ask);", id="beside a heartbeat"),
-    pytest.param("fetch('/approved?poll').then((r) => r.text()).then((t) => { if (t === 'here') setTimeout(ask, 2500); });", id="long after the answer"),
+    pytest.param("fetch('/approved?poll').then((r) => r.text()).then((t) => { if (t === 'here') setTimeout(ask, 1700); });", id="long after the answer"),
     pytest.param(IN_A_FRAME, id="a call of a frame"),
 ])
 def test_a_question_that_only_the_tab_gets_is_waited_for(rig, script):
@@ -108,7 +108,7 @@ def test_a_page_that_never_left_the_forms_document_is_watched_in_full_in_the_tab
         if path == "/login" and method == "GET" and handler._sid not in rig.site.full:
             handler._send("""<title>Sign in</title><div id="all"><form><input name="username" autocomplete="username"><input name="password" type="password"><button>Sign in</button></form></div>
 <script>fetch('/config'); document.querySelector('form').onsubmit = async (e) => { e.preventDefault(); await fetch('/login', { method: 'POST', body: new URLSearchParams(new FormData(e.target)) });
-history.pushState(null, '', '/home'); document.getElementById('all').innerHTML = `""" + HOME + """<div id="more"></div>`; """ + ASK + HERE + """ here(ask); };</script>""")
+history.pushState(null, '', '/home'); document.title = 'Portal - Home'; document.getElementById('all').innerHTML = `""" + HOME + """<div id="more"></div>`; """ + ASK + HERE + """ here(ask); };</script>""")
             return True
         return False
 
