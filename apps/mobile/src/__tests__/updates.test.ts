@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode } from "../updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode, otherCode } from "../updates/updates";
 import vector from "../../../../protocol/testvectors/update-v1.json";
 
 const A = "a".repeat(40);
@@ -25,6 +25,13 @@ describe("an update's approval", () => {
     expect(keyCode(vector.public_key)).toBe(vector.code);
     expect(verifyObject(vector.public_key, vector.approval, vector.sig)).toBe(true);
     expect(Object.keys(buildApproval({ ...input, action: "install" })).sort()).toEqual(Object.keys(vector.approval).sort());
+  });
+
+  it("does not take this phone's code from the computer", () => {
+    const own = keyCode(vector.public_key);
+    expect(otherCode(own, { ...status, your_code: own })).toBe(false);
+    expect(otherCode(own, { ...status, your_code: "AAAA-BBBB-CCCC-DDDD" })).toBe(true);
+    expect(otherCode(own, undefined)).toBe(false); // a version from before updates says none
   });
 
   it("names the computer, both versions and the exact files", () => {

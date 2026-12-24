@@ -6,8 +6,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, RefreshControl, ScrollView, Text } from "react-native";
 
 import { explain, useComputer, useRead, useWrite } from "@/admin/hooks";
+import { loadIdentity } from "@/storage/identity";
 import { computerLabel } from "@/storage/pairingStore";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, short, testsSaid } from "@/updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, keyCode, otherCode, short, testsSaid } from "@/updates/updates";
 import { Banner, Button, Heading, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -24,6 +25,11 @@ export default function Updates() {
   const [waitingFor, setWaitingFor] = useState<"check" | "install" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [checked, setChecked] = useState<{ of: string; said: Checked }>();
+  // Worked out here from this phone's own key, never taken from the computer (see `otherCode`).
+  const [code, setCode] = useState<string>();
+  useEffect(() => {
+    void loadIdentity().then(async (me) => me && setCode(keyCode(await me.key.publicKey()))).catch(() => undefined);
+  }, []);
   const here = useRef(true);
   useEffect(() => {
     here.current = true;
@@ -32,6 +38,9 @@ export default function Updates() {
 
   const s = status.data;
   const offer = s?.offer ?? null;
+  // A version from before this screen: the same command brings it up to date and switches this on.
+  const older = status.code === "unknown_op";
+  const lies = !older && !!code && otherCode(code, s);
   const name = pairing ? computerLabel(pairing) : "this computer";
   const build = Number(Application.nativeBuildVersion) || null;
   const underWay = !!s && installing(s, Date.now() / 1000);
@@ -127,11 +136,16 @@ export default function Updates() {
       contentContainerStyle={styles.screen}
       refreshControl={<RefreshControl refreshing={status.loading && s !== undefined && waitingFor === null} onRefresh={status.reload} />}
     >
-      <Banner text={waitingFor ? null : (status.error ?? write.error ?? problem)} />
-      {!s ? (
+      <Banner text={waitingFor ? null : ((older ? null : status.error) ?? write.error ?? problem)} />
+      {lies ? (
+        <Banner text={`${name} names another code for this phone than the phone's own key has. Something there may not be telling the truth. Do not use a code from the computer, and find out why before you set this up.`} />
+      ) : null}
+      {older ? (
+        <SetUp name={name} code={code} older />
+      ) : !s ? (
         <Text style={{ color: theme.muted }}>{status.loading ? "Asking the computer…" : ""}</Text>
       ) : !s.set_up ? (
-        <SetUp status={s} name={name} />
+        lies ? null : <SetUp name={name} code={code} possible={s.possible} />
       ) : (
         <>
           <LastTime status={s} />
@@ -139,8 +153,8 @@ export default function Updates() {
           <Row title={`Version ${short(s.installed?.commit)}`} detail={s.installed?.at ? `Since ${ago(s.installed.at)}` : undefined} />
           <Row title="Updates come from" detail={`${s.repo}, ${s.branch} branch`} />
           <Row title="Who may start one" detail={s.you_may ? "This phone only" : (s.who_may ?? []).join(", ")} />
-          {s.you_may ? null : (
-            <Text style={{ color: theme.muted }}>This phone can look, but not update. To change that, run the installer at the computer with this phone's code: {s.your_code}</Text>
+          {s.you_may || !code ? null : (
+            <Text style={{ color: theme.muted }}>This phone can look, but not update. To change that, run the installer at the computer with this phone's code: {code}</Text>
           )}
 
           <Heading>Newer version</Heading>
@@ -213,25 +227,29 @@ function Offered(props: { offer: Offer; said: Checked | undefined; build: number
   );
 }
 
-function SetUp({ status, name }: { status: UpdateStatus; name: string }) {
+function SetUp({ name, code, possible = true, older = false }: { name: string; code: string | undefined; possible?: boolean; older?: boolean }) {
   const theme = useTheme();
   const [copied, setCopied] = useState(false);
-  const command = `sudo scripts/install-separate-user.sh --updates-from ${status.your_code}`;
-  if (!status.possible) {
+  const command = `sudo scripts/install-separate-user.sh --updates-from ${code}`;
+  if (!possible) {
     return (
       <Text style={{ color: theme.muted }}>
         Updating from this phone needs agent-auth to run as its own user on {name}, so that nothing else there can change it. It runs as your user now.
       </Text>
     );
   }
+  if (!code) return null;
   return (
     <>
+      {older ? (
+        <Text style={{ color: theme.text, fontSize: 16 }}>agent-auth on {name} is from before updates by phone. The command below brings it up to date as well.</Text>
+      ) : null}
       <Text style={{ color: theme.text, fontSize: 16 }}>
         Set this up once at {name}. From then on agent-auth there is updated only when this phone approves, and nobody has to sit at it.
       </Text>
       <Heading>This phone's code</Heading>
       <Text selectable accessibilityLabel="This phone's code" style={{ color: theme.text, fontSize: 24, fontWeight: "600", letterSpacing: 1 }}>
-        {status.your_code}
+        {code}
       </Text>
       <Text style={{ color: theme.muted }}>In a fresh copy of the agent-auth repository at the computer, run this. Check that the code in it is the one above.</Text>
       <Text selectable style={{ color: theme.text, fontFamily: "Menlo" }}>

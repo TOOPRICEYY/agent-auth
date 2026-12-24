@@ -42,6 +42,7 @@ export interface Offer {
 export interface UpdateStatus {
   set_up: boolean;
   possible: boolean;
+  /** The computer's idea of this phone's code. Only to compare: what is typed at the computer is `keyCode` of the key held here. */
   your_code: string;
   you_may?: boolean;
   who_may?: string[];
@@ -84,6 +85,15 @@ export interface UpdateApproval {
   issued_at: number;
   expires_at: number;
 }
+
+/**
+ * The computer names another code for this phone than the phone's own key has.
+ *
+ * The code says which phone may install software there with full rights, so it
+ * must not come from the computer: one that was taken over would give the
+ * code of a phone it added itself.
+ */
+export const otherCode = (own: string, status: UpdateStatus | undefined): boolean => !!status?.your_code && status.your_code !== own;
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 

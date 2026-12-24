@@ -116,7 +116,9 @@ sudo scripts/install-separate-user.sh --updates-from ABCD-EFGH-IJKL-MNOP
 
 Compare the code with the one on the phone before you press Enter. It is what
 ties the computer to that phone without having to believe anything else on
-the computer. Use a fresh clone: this one time, the script you run as root is
+the computer. The phone works it out from the key it holds, also when the
+computer runs a version from before this feature, and warns if the computer
+names a different one. Use a fresh clone: this one time, the script you run as root is
 the thing you trust.
 
 The setting stays when the installer is run again. `--no-updates` turns it
