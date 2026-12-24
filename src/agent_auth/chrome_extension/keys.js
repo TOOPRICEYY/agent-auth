@@ -45,6 +45,10 @@ function run(mode, fn) {
   );
 }
 
+/** The version this extension last reloaded itself for. Kept with the keys, since it has to outlive the reload. */
+export const reloadedFor = () => run("readonly", (store) => store.get("reloaded-for"));
+export const setReloadedFor = (version) => run("readwrite", (store) => store.put(version, "reloaded-for"));
+
 async function hydrate(row) {
   const macKey = await crypto.subtle.importKey("raw", row.pin, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
   return { privateKey: row.privateKey, publicPoint: row.publicPoint, macKey, pin: row.pin, name: row.name };

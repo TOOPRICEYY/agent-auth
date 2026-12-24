@@ -19,6 +19,7 @@ const SECTIONS = [
   { path: "sessions", title: "Agent sessions", detail: "Where the agent is signed in, and timed approvals" },
   { path: "history", title: "History", detail: "Every sign-in asked for, approved or denied" },
   { path: "security", title: "Security", detail: "Lock everything, check the audit log" },
+  { path: "updates", title: "Updates", detail: "Which version runs there, and installing a newer one" },
 ] as const;
 
 export default function ComputerHome() {

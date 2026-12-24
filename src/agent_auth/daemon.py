@@ -2469,15 +2469,23 @@ async def _browser_page_ask(body: PageAskIn) -> dict:
 
 
 @app.get("/browser/agent-fill/next")
-async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener: str = "", name: str = "", guard: str = ""):
-    """The extension's long poll: the agent's request to act on, if one arrives. Labels only."""
+async def browser_agent_fill_next(request: Request, wait: float = 25.0, listener: str = "", name: str = "", guard: str = "", version: str | None = None, developer: str = ""):
+    """The extension's long poll: the agent's request to act on, if one arrives. Labels only.
+
+    `extension` in the answer is the version of its files on this computer, so
+    that it can reload itself after an update.
+    """
+    from agent_auth import updates
+
     fills = _broker().agent_fills
+    if version is not None:
+        fills.heard_version(name, version, developer)
     wish = await _while_chrome_waits(
         request, None, fills.next(max(0.0, min(wait, 25.0)), listener[:64], name, guard), late=lambda w: w and fills.put_back(w)
     )
     if isinstance(wish, dict):
         wish = None  # that Chrome has closed; whatever this answers, nobody reads it
-    return {"status": "ok", "wish": wish.public() if wish else None}
+    return {"status": "ok", "wish": wish.public() if wish else None, "extension": updates.extension_version()}
 
 
 class AgentFillStep(BaseModel):
