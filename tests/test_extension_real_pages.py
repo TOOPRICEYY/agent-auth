@@ -255,13 +255,14 @@ def test_a_password_is_not_sent_without_its_username(rig):
     assert rig.site.attempts() == []
 
 
-def test_a_login_saved_for_a_neighbouring_address_is_pointed_out_and_not_used(rig):
+def test_a_login_saved_for_a_neighbouring_address_needs_the_page_allowed_in_chrome_first(rig):
+    """What happens where it is allowed: test_private_window_neighbour.py. In a guarded Chrome: test_agent_fill.py."""
     from agent_auth.vault.base import PasswordLogin, Secret
 
     rig.vault.set_password("https://www.shop.example", "work", PasswordLogin(USERNAME, Secret(PASSWORD)))
     r = rig.daemon.post("/browser/agent-session", json={"url": "https://signin.shop.example/", "reason": "R"}, timeout=10).json()
-    assert r["status"] == "refused" and "https://www.shop.example" in r["detail"], r
-    assert rig.pending() == []
+    assert r["status"] == "not_allowed" and "options page" in r["detail"], r
+    assert rig.pending() == [] and not (rig.home / "links.json").exists()
 
 
 def test_with_the_site_not_allowed_in_chrome_the_agent_is_told_at_once(rig):
