@@ -18,6 +18,7 @@ push service is made unreachable: its settings are checked, no push is sent.
 from __future__ import annotations
 
 import base64
+import faulthandler
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -60,8 +62,35 @@ DEVICE_TOKEN = "ab" * 32
 SAME = ("vault.json", "devices.json", "broker.json", "broker_key.pem", "relay.json", "policy.toml", "links.json")
 
 
+def show_logs() -> None:
+    for log in (w.S_HOME / "daemon.log", Path("/var/log/agent-auth-relay.log"), RELAY_HOME / "relay.log", *w.OUT.glob("*.log")):
+        if log.exists():
+            print(f"--- {log}\n{log.read_text(errors='replace')[-3000:]}", file=sys.stderr)
+
+
+def stuck() -> None:
+    """A step that hangs says where, instead of using up the machine's hour without a word."""
+    faulthandler.dump_traceback()
+    show_logs()
+    sys.stderr.flush()
+    os._exit(1)
+
+
+watch: threading.Timer | None = None
+
+
+def expect_a_step_within(seconds: int) -> None:
+    global watch
+    if watch:
+        watch.cancel()
+    watch = threading.Timer(seconds, stuck)
+    watch.daemon = True
+    watch.start()
+
+
 def said(what: str) -> None:
     print(f"ok  {what}", flush=True)
+    expect_a_step_within(600)
 
 
 def tree(name: str, commit: str | None = None) -> Path:
@@ -212,6 +241,7 @@ def sign_ins(m: Machine, site: Site, key_site: Site, phone: w.VirtualPhone, wher
 
 def main() -> None:
     assert os.geteuid() == 0
+    expect_a_step_within(600)
     shutil.rmtree(w.WORK, ignore_errors=True)
     w.OUT.mkdir(parents=True)
     w.WORK.chmod(0o755)
@@ -316,7 +346,5 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException:
-        for log in (w.S_HOME / "daemon.log", Path("/var/log/agent-auth-relay.log"), RELAY_HOME / "relay.log", *w.OUT.glob("*.log")):
-            if log.exists():
-                print(f"--- {log}\n{log.read_text(errors='replace')[-3000:]}", file=sys.stderr)
+        show_logs()
         raise

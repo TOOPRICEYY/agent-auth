@@ -52,6 +52,8 @@ class Chrome:
             f"--load-extension={EXT_COPY}", f"--remote-debugging-port={port}", "--no-sandbox", "--no-first-run",
             "--no-default-browser-check", "about:blank",
         ]
+        if w.MAC:  # else Chromium waits for good for somebody to unlock this account's keychain, which it keeps its cookies' key in
+            args.insert(1, "--use-mock-keychain")
         self.proc = subprocess.Popen(
             w.shell_as(w.AGENT, "cd ~ && exec " + " ".join(f"'{a}'" for a in args)),
             stdout=open(w.OUT / "chrome.log", "ab"), stderr=subprocess.STDOUT,
