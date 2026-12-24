@@ -438,6 +438,7 @@ async function stillOn(tabId, origin) {
 }
 
 const NOT_ALLOWED = "This Chrome has not been told to let the agent ask on that site. The user allows it on the agent-auth extension's options page, under Let the agent ask. The phone was not asked. Do not retry; tell the user.";
+const NO_FORM_EITHER = " The tab in Chrome shows no sign-in form either, so it could not go on from there. Open the site's own sign-in page in that tab and ask once more with that page's address. If the page wants terms accepted first, ask the user.";
 const NO_TAB = "No tab in Chrome is open on that site, so the phone was not asked. Open the site in a tab first.";
 const RETRY_MS = 5_000;
 let agentPort = null;
@@ -1020,7 +1021,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
         const did = await pressPick(tabId, site.origin, found, answer.picked);
         if (did === "changed") {
           // Something else shows now, perhaps because of the choice itself: terms, a price, one more box. The owner has not seen that.
-          const now = await readAsk(tabId, site.origin);
+          const now = wish.notice ? null : await readAsk(tabId, site.origin);
           if (now && (await askInItsWords({ ...wish, tabId }, now, site.origin, done, before, { again: true }))) return;
         }
         if (did !== "pressed") {
@@ -1033,6 +1034,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
         }
       }
       Object.assign(mine, { status: "done", detail: "The agent asked. The page went on." });
+      if (wish.notice) return await done("answered", "");
       // A code that a site sends cannot be worked out on the phone; one from an app can.
       return await nextOnPage(wish, tabId, done, `${before}${answer.status === "picked" ? "The user chose how to go on, and that was pressed. " : ""}`, answer.status === "picked" && !/\bapp\b|authenticat/i.test(label));
     }
@@ -1375,9 +1377,31 @@ const PRIVATE_ENDS = {
   text_me: "the user wanted the code texted, but how to ask that page for it was not found",
 };
 
+const MOST_NOTICES = 3; // one after the other, before the form
+const NOTICE_CHOICES = 3; // "Accept", "Decline" and one more; a page with more to press is a page of its own
+
+/** A page that wants a yes before it shows its sign-in form, in its own words, as readAsk has them; else null. */
+async function noticeOn(tabId, origin, documents, known = false) {
+  if (!documents.length || documents.some((d) => d.signIn || d.code) || !(known || documents.some((d) => d.behind))) return null;
+  const found = await readAsk(tabId, origin);
+  return found?.ask.kind === "ways" && !found.ask.inputs.length && found.ask.choices.length <= NOTICE_CHOICES ? found : null;
+}
+
+/** The page of the same address that led to the one in the tab, or "". Some sites show their form only to who comes from there. */
+async function cameFrom(tabId, origin) {
+  const [top] = await inPage({ target: { tabId }, func: () => document.referrer }).catch(() => []);
+  try {
+    return new URL(top.result).origin === origin ? top.result : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Sign in in a window of this extension's own that the agent cannot look into (private_window.js), then bring the
  * session to the tab. For a site that turns agent-auth's own browser away. The owner is asked for this by itself.
+ *
+ * A notice to accept before the form is shown is put to the owner first, in the site's words.
  *
  * False if this is no such case, and nothing was done or said: no form in the person's own tab either, or the owner's
  * rules keep the password out of this browser. Never falls back to the tab the agent can read.
@@ -1385,7 +1409,9 @@ const PRIVATE_ENDS = {
 async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   const now = await chrome.tabs.get(tab.id).catch(() => null);
   // Boxes that the agent named were found fit in this tab already.
-  if (!now || !(wish.fields || (await watch(tab.id, site.origin, DRAW_MS, (documents) => documents.some((d) => d.signIn))))) return false;
+  if (!now) return false;
+  const hasForm = Boolean(wish.fields) || Boolean(await watch(tab.id, site.origin, DRAW_MS, async (documents) => documents.some((d) => d.signIn) || noticeOn(tab.id, site.origin, documents)));
+  if (!hasForm) return false;
   const allowed = await isAllowed();
   const step = await callHost({ type: "agent_window", request: wish.id, url: now.url, allowed: false }).catch(() => null);
   if (step?.status !== "ok") return false;
@@ -1427,17 +1453,46 @@ async function signInPrivately(wish, tab, site, done, why, status = "failed") {
   own.onLost = () => done("failed", `${own.lost}. Nothing was brought to the tab.`);
   inPrivate = { tabId: tab.id, stop: (why) => own.giveUp(why) };
   try {
-    await settled(own.tabId);
-    const form = (documents) => documents.some((d) => (d.password ? d.canSend : d.name));
-    if (wish.fields) {
-      pointedOut.set(own.tabId, wish.fields);
-      // The same names on the same page. Where they do not fit here, the page is read by the rules, as without them.
-      if (await namesTrouble(own.tabId, site.origin, wish.fields)) pointedOut.delete(own.tabId);
-    }
-    if (!pointedOut.has(own.tabId) && !(await watch(own.tabId, site.origin, DRAW_MS, form))) return await failed("the site showed no sign-in form that can be filled, so the phone was not asked");
-    let end = null;
     const secrets = [];
     const inside = { ...wish, kind: "fill", methods: begun.methods, privately: true, secrets, over: () => Boolean(own.lost), givenUp: () => own.giveUp(WINDOW_CLOSED) };
+    /** What the window shows: "form", a notice before it (as readAsk has it), or null. */
+    const showing = async () => {
+      await settled(own.tabId);
+      if (wish.fields) {
+        pointedOut.set(own.tabId, wish.fields);
+        // The same names on the same page. Where they do not fit here, the page is read by the rules, as without them.
+        if (!(await namesTrouble(own.tabId, site.origin, wish.fields))) return "form";
+        pointedOut.delete(own.tabId);
+      }
+      // The tab got as far as a form from here, so a page with a yes or no on it stands before that form.
+      return watch(own.tabId, site.origin, DRAW_MS, async (documents) =>
+        documents.some((d) => (d.password ? d.canSend : d.name)) ? "form" : noticeOn(own.tabId, site.origin, documents, true));
+    };
+    let shows = await showing();
+    if (!shows && !own.lost && begun.url === now.url) {
+      // A new visitor gets an error at that address: some sites set a cookie on the page before, and want to see it.
+      const from = await cameFrom(tab.id, site.origin);
+      const step = from && (await callHost({ type: "agent_window", request: wish.id, url: from, instead: true }).catch(() => null));
+      if (step?.status === "ok") {
+        await chrome.tabs.update(own.tabId, { url: from });
+        await pause(500); // until Chrome has begun with it
+        shows = await showing();
+      }
+    }
+    let notices = 0;
+    while (shows?.ask && !own.lost) {
+      const step = notices < MOST_NOTICES && (await callHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, ask: shows.ask, notice: true }).catch(() => null));
+      if (step?.status !== "ok") return await failed(`the site wants a notice answered before it shows its sign-in form, and that could not be put to the user${step?.detail ? `: ${step.detail}` : ""}`);
+      notices += 1;
+      let how = null;
+      await askAndFill({ ...inside, fields: undefined, methods: step.methods, found: shows, notice: true }, await chrome.tabs.get(own.tabId), site, async (status) => (how ??= status));
+      if (!how && !own.lost) return true; // denied, or no answer: the broker has told the agent
+      if (own.lost || how !== "answered") return await failed("the user answered the notice that the site shows before its sign-in form, but the page did not go on from it");
+      shows = await showing();
+    }
+    if (own.lost || shows !== "form") return await failed(notices ? "the site showed no sign-in form after the user answered its notice. They may have declined it" : "the site showed no sign-in form that can be filled, so the phone was not asked");
+    if (notices && (await callHost({ type: "agent_step", request: wish.id, url: `${site.origin}/`, notice: true }).catch(() => null))?.status !== "ok") return await failed("the request ended after the notice was answered");
+    let end = null;
     await askAndFill(inside, await chrome.tabs.get(own.tabId), site, async (status, detail) => (end ??= { status, detail }));
     if (!end && !own.lost) return true; // denied, or no answer: the broker has told the agent
     // Turned down or not, the page says best what it wants now: the login again, another code, or nothing it can name.
@@ -1559,8 +1614,10 @@ async function agentSession(wish) {
         await done("unconfirmed", said);
         return;
       }
-      Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${answer.detail}` });
-      await done("failed", answer.detail);
+      const formless = !(await look(tabId, site.origin)).some((d) => d.signIn);
+      const said = `${answer.detail}${formless ? NO_FORM_EITHER : ""}`;
+      Object.assign(mine, { status: "failed", detail: `The agent asked to sign this browser in. ${said}` });
+      await done("failed", said);
       return;
     }
     if (answer.status !== "approved") {
