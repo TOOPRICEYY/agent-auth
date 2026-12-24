@@ -172,7 +172,7 @@ if [ "$UNINSTALL" = "1" ]; then
   stop_broker
   rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
-  rm -rf "$PREFIX" "$PREFIX.previous" "$PREFIX".broken.* "$PREFIX".kept*
+  rm -rf "$PREFIX" "$PREFIX.previous" "$PREFIX".broken.* "$PREFIX".kept* "$PREFIX.installing"
   rm -f "$RELAY_LOG"
   echo "Removed the sudoers rule, the config and $PREFIX."
   echo "The vault and keys are still in $SERVICE_HOME, owned by $SERVICE_USER. Delete them yourself if you mean to."
@@ -308,7 +308,8 @@ SETTLED=0
 # What this script writes outside $PREFIX before that is known. The vault, the
 # phones and the relay's mailboxes are not here: no step of this script changes them.
 # The folder is there, beside $PREVIOUS, for exactly as long as the old version
-# may have to come back: also after a power cut, when this is run again.
+# may have to come back: also after a power cut, when this is run again. With it
+# and no $PREVIOUS, the code in $PREFIX is still the old one, or back already.
 KEPT="$PREFIX.kept"
 KEPT_FILES="$SUDOERS $BROKER_PLIST $RELAY_PLIST $RELAY_UNIT $CONFIG_DIR/client.json $CONFIG_DIR/client.token \
   $CONFIG_DIR/browser.token $CONFIG_DIR/relay.json $CONFIG_DIR/relay-apns"
@@ -322,8 +323,17 @@ go_back() {  # the new version is in place but does not work: the one before, as
     echo "$PREFIX could not be cleared. The version that was here before is in $PREVIOUS." >&2 || true
     return 1
   fi
+  put_back_files || return 1
+  echo "The new version was taken out again. The one that was here before is back in place." >&2 || true
+}
+put_back_files() {  # what belongs to the old version outside $PREFIX, and its services
+  local f
   for f in $KEPT_FILES; do
-    if [ -f "$KEPT$f" ]; then cp -p "$KEPT$f" "$f" || true; else rm -f "$f" || true; fi
+    if [ -f "$KEPT$f" ]; then
+      cp -p "$KEPT$f" "$f" || { echo "$f could not be put back; the copy is in $KEPT." >&2 || true; return 1; }
+    else
+      rm -f "$f" || true
+    fi
   done
   if [ "$(uname -s)" = "Darwin" ]; then
     for f in "$RELAY_PLIST" "$BROKER_PLIST"; do
@@ -334,24 +344,44 @@ go_back() {  # the new version is in place but does not work: the one before, as
     systemctl enable agent-auth-relay.service >/dev/null 2>&1 || true
     systemctl restart agent-auth-relay.service || true
   fi
-  echo "The new version was taken out again. The one that was here before is back in place." >&2 || true
+}
+all_back() {
+  local f
+  for f in $KEPT_FILES; do [ ! -f "$KEPT$f" ] || cmp -s "$KEPT$f" "$f" || return 1; done
 }
 let_go() {  # nothing has to come back any more; in one step, so that half a folder is never taken for a whole one
+  sync  # whatever is in use now, all of it on the disk first
   [ ! -d "$KEPT" ] || mv "$KEPT" "$KEPT.gone" || true
   rm -rf "$KEPT.gone" || true
 }
 BUILD=""
 BOOT_BEFORE=""
-# Whoever can write to the folder $PREFIX is in could swap what is kept there.
+# Whoever can write to a folder $PREFIX is in could swap what is kept there.
 mkdir -p "$(dirname "$PREFIX")"
-if as_owner "$LOGIN_USER" /bin/test -w "$(dirname "$PREFIX")"; then
-  echo "Refusing to continue: $LOGIN_USER can modify $(dirname "$PREFIX"), so also what the broker would run." >&2
-  exit 1
+for above in "$(dirname "$PREFIX")" "$(cd "$(dirname "$PREFIX")" && pwd -P)"; do
+  while :; do
+    if [ ! -O "$above" ] || as_owner "$LOGIN_USER" /bin/test -w "$above"; then
+      echo "Refusing to continue: $LOGIN_USER can modify $above, or it is not root's, and the broker would run what is in it." >&2
+      exit 1
+    fi
+    case "$above" in /|.) break ;; esac
+    above="$(dirname "$above")"
+  done
+done
+# One at a time: closing the terminal leaves the way back at work for a while.
+LOCK="$PREFIX.installing"
+if ! (set -C; echo $$ > "$LOCK") 2>/dev/null; then
+  if ps -ww -o args= -p "$(cat "$LOCK")" 2>/dev/null | grep -q install-separate-user; then
+    echo "Another run of this installer is still at work. Try again when it has ended." >&2
+    exit 1
+  fi
+  echo $$ > "$LOCK"
 fi
 rm -rf "$KEPT.new" "$KEPT.gone"
-if [ -d "$KEPT" ] && [ -d "$PREVIOUS" ]; then
+if [ -d "$KEPT" ]; then
   echo "    The last install was cut off before its new version was known to work."
-  go_back || exit 1
+  stop_updater
+  if [ -d "$PREVIOUS" ]; then go_back; else put_back_files; fi || { start_updater || true; exit 1; }
   for f in $(seq 1 60); do  # so that it counts below as one that worked
     if { [ ! -f "$RELAY_PLIST" ] && [ ! -f "$RELAY_UNIT" ]; } || answers "$RELAY_PORT"; then
       if [ ! -f "$BROKER_PLIST" ] || answers "$PORT"; then break; fi
@@ -366,9 +396,9 @@ if [ -d "$PREVIOUS" ]; then  # left by a run that was cut off (a power cut, say)
 fi
 tidy_up() {
   local result=$?
-  trap - EXIT
   # A second Ctrl-C, or the terminal closing, must not stop this half way.
   trap '' INT TERM HUP PIPE
+  trap - EXIT
   # Nothing in here may stop it: what follows brings the previous version back.
   # A build that was cut off may still be writing (hence stopping it first).
   if [ -n "$BUILD" ]; then
@@ -376,18 +406,17 @@ tidy_up() {
     rm -rf "$BUILD" || true
   fi
   if [ "$NEW_CODE" = "1" ] && [ "$SETTLED" = "0" ] && [ -d "$PREVIOUS" ]; then
-    if go_back; then let_go; fi
+    go_back || true
   fi
+  if [ "$SETTLED" = "1" ]; then let_go; rm -rf "$PREVIOUS" || true; fi
   if [ "$NEW_CODE" = "0" ] && [ -d "$PREVIOUS" ]; then
     rm -rf "$PREFIX" || mv "$PREFIX" "$PREFIX.broken.$$" || true
     if [ ! -e "$PREFIX" ] && mv "$PREVIOUS" "$PREFIX"; then
-      let_go
       echo "The new version was not installed. The one that was here before is back in place." >&2 || true
     else
       echo "The new version was not installed, and $PREFIX could not be cleared. The one that was here before is in $PREVIOUS." >&2 || true
     fi
   fi
-  [ -d "$PREVIOUS" ] || let_go
   if [ "$result" != "0" ] && [ -n "$BOOT_BEFORE" ] && [ ! -f "$BROKER_PLIST" ] && [ -x "$BINARY" ]; then
     printf '%s\n' "$BOOT_BEFORE" > "$BROKER_PLIST"
     chown root:wheel "$BROKER_PLIST"; chmod 644 "$BROKER_PLIST"
@@ -395,6 +424,9 @@ tidy_up() {
   fi
   # Without it no update could be approved from the phone, only made here.
   [ "$result" = "0" ] || start_updater || true
+  # Last, and only if all of it is back.
+  if [ ! -d "$PREVIOUS" ] && { [ ! -d "$KEPT" ] || all_back; }; then let_go; fi
+  rm -f "$LOCK" || true
   exit "$result"
 }
 trap tidy_up EXIT
@@ -402,9 +434,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
 mkdir -m 700 "$KEPT.new"
+[ "$(uname -s)" != "Darwin" ] || /bin/chmod -N "$KEPT.new"  # a list inherited from above would count beside the 700
 for f in $KEPT_FILES; do
   if [ -f "$f" ] && [ ! -L "$f" ]; then mkdir -p "$KEPT.new$(dirname "$f")"; cp -p "$f" "$KEPT.new$f"; fi
 done
+sync
 mv "$KEPT.new" "$KEPT"
 # Only what worked before can show that the new version is what broke it.
 RELAY_ANSWERED=0; BROKER_ANSWERED=0

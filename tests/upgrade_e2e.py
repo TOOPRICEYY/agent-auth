@@ -220,6 +220,11 @@ def main() -> None:
     if not w.MAC and any(os.environ.get(v, "").startswith("/root/") for v in w.CA_VARS):
         w.normalise_ca_env()
     w.map_host()
+    # The phone's account cannot look into the home folder this checkout may be in.
+    (w.WORK / "bin").mkdir()
+    shutil.copy(os.path.realpath(shutil.which("node")), w.WORK / "bin/node")
+    os.environ["PATH"] = f"{w.WORK}/bin:{os.environ['PATH']}"
+    w.PHONE_BUNDLE = shutil.copy(w.PHONE_BUNDLE, w.WORK / "phone.mjs")
     with open("/etc/hosts", "a") as f:
         f.write("127.0.0.1 api.push.apple.com api.sandbox.push.apple.com\n")
     old, new = tree("old", OLD), tree("new")
@@ -276,7 +281,7 @@ def main() -> None:
 
     # A power cut at that point, then the upgrade, with the code the phone shows.
     m.cut_off(new, signal.SIGKILL)
-    assert left_beside() == ["agent-auth.kept", "agent-auth.previous"], left_beside()
+    assert left_beside() == ["agent-auth.installing", "agent-auth.kept", "agent-auth.previous"], left_beside()
     owner = json.loads((w.S_HOME / "devices.json").read_text())
     public_key = re.search(r'"public_key": ?"([^"]+)"', json.dumps(owner))[1]
     out = m.install(new, "--updates-from", key_code(public_key))
