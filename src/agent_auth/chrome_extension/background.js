@@ -874,6 +874,18 @@ async function wentOn(tabId, found, ms, stop = () => false, answered = false) {
   return false;
 }
 
+/**
+ * Tell the broker that the page went on, until it has taken that in. A quick page is ahead of the question itself,
+ * which takes a moment to reach the broker: said only once, that was lost, and the phone went on asking for nothing.
+ */
+async function sayItWentOn(request, stop) {
+  while (!stop()) {
+    const heard = await callHost({ type: "agent_moved", request }).catch(() => null);
+    if (heard?.known) return;
+    await pause(400);
+  }
+}
+
 /** Press the choice the owner made, as they saw it. "pressed", "changed" (nothing was sent on: the page is no longer as they saw it), or "stuck". */
 async function pressPick(tabId, origin, found, id) {
   const { label } = found.ask.choices.find((c) => c.id === id) ?? {};
@@ -993,7 +1005,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
     const shown = wish.privately ? await topDocument(tabId) : null; // the page the phone is about to name
     if (wish.found) {
       // The page may go on by itself, as when the owner approves in the site's own app: then there is nothing left to ask.
-      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then((moved) => moved && !over && callHost({ type: "agent_moved", request: wish.id }).catch(() => {}));
+      wentOn(tabId, wish.found, HOLD_ASK_MS, () => over).then((moved) => moved && sayItWentOn(wish.id, () => over));
     }
     // What the page calls the fields that the agent pointed out: the owner sees that, and only that is filled.
     // Names are for the page they were given for; a code asked for after the login is another one.
