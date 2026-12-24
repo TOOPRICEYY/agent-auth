@@ -7,7 +7,7 @@ import { Alert, RefreshControl, ScrollView, Text } from "react-native";
 
 import { explain, useComputer, useRead, useWrite } from "@/admin/hooks";
 import { computerLabel } from "@/storage/pairingStore";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, short } from "@/updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, short, testsSaid } from "@/updates/updates";
 import { Banner, Button, Heading, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -156,7 +156,7 @@ export default function Updates() {
           {s.phase === "installing" && !underWay && waitingFor === null ? (
             <Banner text="An update there did not finish. Look for a newer version: that starts the updater again, and it puts things in order first." />
           ) : null}
-          {s.error && s.last?.action !== "refused" ? <Banner text={`The last look did not work: ${s.error}.`} /> : null}
+          {s.error && !(s.last?.action === "refused" && s.last.detail === s.error) ? <Banner text={`The last look did not work: ${s.error}.`} /> : null}
           <Button label="Look for a newer version" busy={waitingFor === "check"} disabled={busy} onPress={() => void look()} />
 
           {s.previous && s.you_may ? (
@@ -196,7 +196,7 @@ function Offered(props: { offer: Offer; said: Checked | undefined; build: number
         title={`Version ${short(offer.commit)}`}
         detail={[
           total ? `${total} change${total === 1 ? "" : "s"} since yours` : null,
-          offer.checks === "passed" ? "tests passed" : null,
+          testsSaid(offer, said) === "passed" ? "tests passed" : null,
           said?.state === "agrees" ? "this phone checked it with GitHub" : said ? null : "asking GitHub…",
         ]
           .filter(Boolean)

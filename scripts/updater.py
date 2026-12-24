@@ -354,6 +354,11 @@ class Machine:
             quietly("/usr/bin/loginctl", "disable-linger", user)
             quietly("/usr/bin/loginctl", "terminate-user", user)
 
+    def stay_awake(self) -> None:
+        """A Mac must not fall asleep half way. Ends by itself when this program does."""
+        if MAC:
+            subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     def make(self, archive: bytes, name: str) -> Path:
         """Build the version as the build account; what comes back belongs to root and nothing in it is special."""
         versions = self.prefix / "versions"
@@ -375,7 +380,7 @@ class Machine:
             os.chown(venv, who.pw_uid, who.pw_gid)
             src, py = self.build / "src", str(venv / "bin/python")
             pip = [py, "-I", "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-cache-dir", "--no-input"]
-            deadline = time.time() + BUILD_LIMIT_S
+            deadline = time.monotonic() + BUILD_LIMIT_S
             for args in (
                 [self.c["python"], "-I", "-m", "venv", "--copies", str(venv)],
                 [*pip, "--require-hashes", "-r", str(src / "requirements.lock"), "-r", str(src / "requirements-build.lock")],
@@ -383,9 +388,9 @@ class Machine:
                 # Does it start at all? Asked now, while the old version still runs.
                 [py, "-I", "-c", "import agent_auth.cli, agent_auth.daemon, agent_auth_relay.app"],
             ):
-                self.as_builder(args, limit_s=max(1, deadline - time.time()))
+                self.as_builder(args, limit_s=max(1, deadline - time.monotonic()))
             try:
-                self.as_builder([py, "-I", "-m", "compileall", "-q", str(venv)], limit_s=max(1, deadline - time.time()))
+                self.as_builder([py, "-I", "-m", "compileall", "-q", str(venv)], limit_s=max(1, deadline - time.monotonic()))
             except Refused:
                 pass  # some package ships a file that does not compile; the installer does not mind either
             # It comes back as data, and root writes the files. So nothing the build account did to its own ones (owner,
@@ -487,16 +492,17 @@ class Machine:
 
     def healthy(self, reached: bool = False) -> bool:
         """Broker and relay answer, and still do a few seconds later. With `reached`, the broker also takes calls from
-        the relay again: only the real one can, and without it no phone could ask for anything here any more."""
-        end, since = time.time() + self.c.get("health_limit_s", HEALTH_LIMIT_S), 0.0
-        while time.time() < end:
+        the relay again: without that no phone could ask for anything here any more. (Where another computer's broker
+        uses this relay too, it is not told apart.) Not by the clock on the wall, which can be set right meanwhile."""
+        end, since = time.monotonic() + self.c.get("health_limit_s", HEALTH_LIMIT_S), 0.0
+        while time.monotonic() < end:
             if (
                 answer(self.c["port"], "/health") is not None
                 and (not self.has_relay() or answer(self.c["relay_port"], "/healthz") is not None)
                 and (not reached or self.reached())
             ):
-                since = since or time.time()
-                if time.time() - since >= 6:
+                since = since or time.monotonic()
+                if time.monotonic() - since >= 6:
                     return True
             else:
                 since = 0.0
@@ -615,6 +621,7 @@ def place_extension(venv: Path, prefix: Path, name: str) -> None:
     shutil.rmtree(old, ignore_errors=True)
     if place.exists():
         os.rename(place, old)
+    os.sync()  # all of its files before its name: nobody looks inside them again
     os.rename(new, place)
     shutil.rmtree(old, ignore_errors=True)
 
@@ -630,10 +637,11 @@ class Updater:
         # Kept across runs, root's alone: what is installed, what was offered, which approvals were used.
         self.s = read_json(self.dir / "state.json", {})
         self.s.setdefault("installed", {"commit": "", "name": self.m.current(), "at": 0})
-        for k, v in (("previous", None), ("offer", None), ("used", {}), ("last", None), ("pending", None), ("parts", {})):
+        for k, v in (("previous", None), ("offer", None), ("used", {}), ("last", None), ("pending", None), ("finish", None), ("phase", "idle"), ("parts", {})):
             self.s.setdefault(k, v)
 
     def save(self, phase: str = "idle", error: str = "") -> None:
+        self.s["phase"] = phase
         write_file(self.dir / "state.json", json.dumps(self.s).encode())
         offer = self.s["offer"]
         write_file(
@@ -780,14 +788,7 @@ class Updater:
         self.m.make(archive, name)
         before = self.s["installed"]
         after = {"commit": offer["commit"], "name": name, "at": now, "published": True}
-        self._go(before, after, "install", self._parts(archive))
-        if approval["updater_changes"] and self.s["last"]["ok"]:
-            try:
-                self.m.replace_updater(member(archive, UPDATER_PATH) or b"")
-            except Exception as e:  # noqa: BLE001 - the version itself is in and runs
-                self.s["last"]["detail"] = f"Installed, but its new updater did not pass its own check, so the old one stays: {e}"
-        self.s["offer"] = None
-        (self.dir / "staged" / f"{after['commit']}.tgz").unlink(missing_ok=True)
+        self._go(before, after, "install", self._parts(archive), approval["digest"] if approval["updater_changes"] else "")
 
     def _back(self, approval: dict) -> None:
         before, to = self.s["installed"], self.s["previous"]
@@ -795,9 +796,11 @@ class Updater:
             raise Refused("that is not the version this computer had before")
         self._go(before, {**to, "at": int(self.clock())}, "rollback", to.get("parts", {}))
 
-    def _go(self, before: dict, after: dict, action: str, parts: dict) -> None:
-        """Change over, and change back by itself if the new one does not answer."""
-        self.s["pending"] = {"before": before, "after": after, "action": action, "parts": parts, "reached": self.m.reached()}
+    def _go(self, before: dict, after: dict, action: str, parts: dict, updater: str = "") -> None:
+        """Change over, and change back by itself if the new one does not answer.
+
+        `updater`: the digest of the archive that a new updater comes from, if one was approved."""
+        self.s["pending"] = {"before": before, "after": after, "action": action, "parts": parts, "reached": self.m.reached(), "updater": updater}
         os.sync()  # the new files before the word that they are to be used
         self.save("installing")
         try:
@@ -828,11 +831,32 @@ class Updater:
                 if self.m.current() != before["name"]:
                     self._now_runs(p)
                     detail = "It did not answer as it should, and going back did not work either. It is still in place."
+        if action == "install":
+            self.s["offer"] = None
         self.s["pending"] = None
+        self.s["finish"] = {"commit": after["commit"], "updater": p.get("updater", "") if ok else ""}
         self.s["last"] = {"action": action, "ok": ok, "from": before["commit"], "to": after["commit"], "at": int(self.clock()), "detail": detail}
         # Written down first: what is deleted next must not be what this still says is there.
-        self.save("idle")
+        self.save("installing")
+        self._finish()
+
+    def _finish(self) -> None:
+        """What is left once it is settled which version runs. Not "idle" before that: the phone stops looking then."""
         self._tidy()
+        done = self.s["finish"]
+        staged = self.dir / "staged" / f"{done['commit']}.tgz"
+        if done["updater"]:
+            try:
+                archive = staged.read_bytes()
+                if hashlib.sha256(archive).hexdigest() != done["updater"]:
+                    raise Refused("the files waiting here are not the ones approved")
+                self.m.replace_updater(member(archive, UPDATER_PATH) or b"")
+            except Exception as e:  # noqa: BLE001 - the version itself is in and runs
+                self.s["last"]["detail"] = f"Installed, but its new updater did not pass its own check, so the old one stays: {e}"
+        self.s["finish"] = None
+        self.save("idle")
+        if self.s["last"]["action"] == "install":
+            staged.unlink(missing_ok=True)
 
     def _now_runs(self, p: dict) -> None:
         self.s["installed"] = p["after"]
@@ -852,8 +876,12 @@ class Updater:
     def recover(self) -> None:
         """At every start: finish or undo what an earlier run was cut off in (a power cut, a crash), so that the next
         request finds this ready. It never fails, or no phone could ask for anything again."""
-        said = read_json(self.dir / "outbox/status.json", {})
-        error = said.get("error", "") if said.get("phase") == "idle" else ""
+        phase, error = self.s["phase"], ""
+        if phase == "idle":
+            error = read_json(self.dir / "outbox/status.json", {}).get("error", "")
+        else:
+            # Can anything be written? If not, end here: the system tries again soon, and must not stop the broker each time.
+            self.save("installing" if self.s["pending"] or self.s["finish"] else phase)
         try:
             if self.s["pending"]:
                 try:
@@ -861,7 +889,9 @@ class Updater:
                 except Exception as e:  # noqa: BLE001 - whether it runs is looked at next
                     print(f"starting again: {e!r}", file=sys.stderr, flush=True)
                 self._settle()
-            elif said.get("phase") == "installing":
+            elif self.s["finish"]:
+                self._finish()
+            elif phase == "installing":
                 self.m.clear_build()  # what was building may still be at it
                 error = "it was interrupted before anything changed. Approve it again"
                 self.s["last"] = {"action": "refused", "ok": False, "from": self.s["installed"]["commit"], "to": "", "at": int(self.clock()), "detail": error}
@@ -869,7 +899,7 @@ class Updater:
             self.m.mend_extension()
         except Exception as e:  # noqa: BLE001
             print(f"recovering: {e!r}", file=sys.stderr, flush=True)
-            self.s["pending"] = None
+            self.s["pending"] = self.s["finish"] = None
             error = f"an interrupted update could not be tidied up ({type(e).__name__})"
         # Started with nothing to do, it repeats what the last run told the phone.
         self.save("idle", error)
@@ -881,6 +911,7 @@ class Updater:
             if kind == "check":
                 self.check()
             elif kind == "apply":
+                self.m.stay_awake()
                 self.apply(request)
             else:
                 raise Refused("that is not something the updater does")
@@ -928,9 +959,12 @@ def run() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # another is at work, and looks again before it ends
+    me = Path(__file__).read_bytes()
     updater = Updater(config)
     updater.recover()
-    while requests := take_requests(state / "inbox"):
+    # Replaced by an update (one cut off before, or one made just now): the next request starts the new one.
+    replaced = lambda: (Path(config["prefix"]) / "updater/updater.py").read_bytes() != me  # noqa: E731
+    while not replaced() and (requests := take_requests(state / "inbox")):
         checked = False
         for request in requests:
             if request.get("kind") == "check":
@@ -938,8 +972,8 @@ def run() -> int:
                     continue
                 checked = True
             updater.handle(request)
-            if (Path(config["prefix"]) / "updater/updater.py").read_bytes() != Path(__file__).read_bytes():
-                return 0  # replaced by the update just made: the next request starts the new one
+            if replaced():
+                return 0
     return 0
 
 

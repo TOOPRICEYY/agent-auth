@@ -75,6 +75,12 @@ describe("the phone's own look at GitHub", () => {
     expect(cautions(offer, await askGitHub(status, answers(Array(300).fill({ filename: "y" })))).join()).toMatch(/not name them all/);
   });
 
+  it("asks for the test results itself", async () => {
+    const get = github({ [`${B}...main`]: [200, { status: "identical" }], [`${A}...${B}`]: [200, { ...ahead, files: [] }] });
+    const said = await askGitHub(status, async (url) => (url.includes("/check-runs") ? { status: 200, json: async () => ({ check_runs: [{ conclusion: "success" }, { conclusion: "failure" }] }) } : get(url)));
+    expect(cautions({ ...offer, checks: "passed" }, said).join()).toMatch(/tests failed/);
+  });
+
   it("compares with the version the approval names, not with one the computer picks", async () => {
     const on = { [`${B}...main`]: [200, { status: "identical" }] as [number, unknown] };
     const C = "c".repeat(40);
@@ -101,7 +107,7 @@ it("does not wait for ever for an update that was cut off", () => {
   expect(installing({ ...status, phase: "idle", at: 1000 }, 1100)).toBe(false);
 });
 
-const agrees: Checked = { state: "agrees", commits: [], total: 0, changed: [], allFiles: true };
+const agrees: Checked = { state: "agrees", checks: "passed", commits: [], total: 0, changed: [], allFiles: true };
 
 it("does not offer a version this app is too old for", () => {
   expect(blocked({ ...offer, min_phone_build: 21 }, agrees, 20)).toMatch(/TestFlight/);

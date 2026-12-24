@@ -221,6 +221,7 @@ class Machine:
         raise updater.Refused("curl failed: 404")
 
     def clear_build(self): pass
+    def stay_awake(self): pass
     def current(self): return self.on
     def make(self, data, name): self.did.append(("make", name))
 
@@ -325,6 +326,52 @@ def test_an_update_cut_off_while_it_was_built(computer, phone):
     assert s["phase"] == "idle" and "Approve it again" in s["last"]["detail"] and v.m.kept == {"first"}
     v.handle(approve(v, phone))
     assert status(computer.state)["last"]["ok"]
+
+
+def test_the_phone_never_sees_a_half_told_success(computer, phone):
+    """It stops looking at the first "idle": by then the offer is gone and the new updater in place."""
+    u = computer({"scripts/updater.py": b"new updater"})
+    seen = []
+    u.m.keep = lambda names: seen.append(status(computer.state))
+    u.m.replace_updater = lambda code: seen.append(status(computer.state))
+    u.handle({"kind": "check"})
+    u.handle(approve(u, phone))
+    assert [(s["phase"], s["offer"]) for s in seen] == [("installing", None)] * 2 and status(computer.state)["phase"] == "idle"
+
+
+def test_cut_off_before_the_new_updater_is_in(computer, phone):
+    u = computer({"scripts/updater.py": b"new updater"})
+    u.handle({"kind": "check"})
+    u.m.replace_updater = lambda code: (_ for _ in ()).throw(KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        u.handle(approve(u, phone))
+    v = computer()
+    v.m.on = B[:12]
+    v.recover()
+    s = status(computer.state)
+    assert v.m.updater == b"new updater" and s["phase"] == "idle" and s["last"]["ok"] and s["installed"]["commit"] == B
+    assert not list((computer.state / "staged").iterdir())
+
+
+def test_a_full_disk_does_not_stop_the_broker_over_and_over(computer, monkeypatch):
+    u = computer()
+    u.s["pending"] = {"before": u.s["installed"], "after": {"commit": B, "name": B[:12], "at": 2}, "action": "install", "parts": {}}
+    u.save("installing")
+    v = computer()
+    monkeypatch.setattr(updater, "write_file", lambda *a, **k: (_ for _ in ()).throw(OSError("no space left")))
+    with pytest.raises(OSError):
+        v.recover()
+    assert v.m.did == []
+
+
+def test_a_clock_that_is_set_right_does_not_end_the_wait(monkeypatch, tmp_path):
+    m = updater.Machine({"prefix": str(tmp_path), "state": str(tmp_path), "port": 1})
+    monkeypatch.setattr(updater, "answer", lambda *a: {})
+    monkeypatch.setattr(updater.time, "sleep", lambda s: None)
+    wall, ticks = iter(range(0, 10**9, 10**5)), iter(range(10**6))
+    monkeypatch.setattr(updater.time, "time", lambda: next(wall))
+    monkeypatch.setattr(updater.time, "monotonic", lambda: next(ticks))
+    assert m.healthy()
 
 
 def test_recovery_always_ends_ready(computer, monkeypatch):

@@ -139,9 +139,9 @@ export function buildApproval(input: {
 
 /** What GitHub tells this phone itself about the offered version, not by way of the computer. */
 export type Checked =
-  | { state: "agrees"; commits: Commit[]; total: number; changed: Offer["changed"]; /** GitHub names no more than so many files. */ allFiles: boolean }
+  | { state: "agrees"; checks: Offer["checks"]; commits: Commit[]; total: number; changed: Offer["changed"]; /** GitHub names no more than so many files. */ allFiles: boolean }
   /** On the branch, but GitHub does not know the version the computer says it runs, so there is nothing to compare with. */
-  | { state: "unlisted" }
+  | { state: "unlisted"; checks: Offer["checks"] }
   | { state: "differs"; why: string }
   | { state: "unreachable" };
 
@@ -163,6 +163,20 @@ interface Compared {
   commits?: { sha: string; commit?: { message?: string; author?: { name?: string }; committer?: { date?: string } } }[];
 }
 
+/** How the tests of a version went, in the words scripts/updater.py uses. */
+async function testsOf(url: string, get: Fetch): Promise<Offer["checks"]> {
+  const r = await get(url);
+  if (r.status !== 200) return "unknown";
+  const runs = ((await r.json()) as { check_runs?: { conclusion: string | null }[] }).check_runs ?? [];
+  if (!runs.length) return "none";
+  if (runs.some((c) => ["failure", "timed_out", "cancelled", "action_required", "startup_failure"].includes(c.conclusion ?? ""))) return "failed";
+  return runs.some((c) => c.conclusion === null) ? "running" : "passed";
+}
+
+/** The phone's own answer where it has one, else the computer's. */
+export const testsSaid = (offer: Offer, checked: Checked | undefined): Offer["checks"] =>
+  checked?.state === "agrees" || checked?.state === "unlisted" ? checked.checks : offer.checks;
+
 /**
  * Ask GitHub directly whether the offered version is on the branch, and what
  * is in it. The computer's account of it came through the broker, so without
@@ -181,10 +195,11 @@ export async function askGitHub(status: UpdateStatus, get: Fetch = (url) => fetc
     const where = ((await on.json()) as Compared).status;
     if (where !== "identical" && where !== "ahead") return { state: "differs", why: `This version is not on the ${branch} branch of ${repo}.` };
     const from = status.installed?.commit ?? "";
+    const checks = await testsOf(`https://api.github.com/repos/${repo}/commits/${offer.commit}/check-runs?per_page=100`, get);
     if (offer.from !== from) return { state: "differs", why: "The computer compared this version with another one than it says it runs." };
-    if (!COMMIT.test(from)) return { state: "unlisted" };
+    if (!COMMIT.test(from)) return { state: "unlisted", checks };
     const diff = await get(`${compare}${from}...${offer.commit}`);
-    if (diff.status === 404) return { state: "unlisted" };
+    if (diff.status === 404) return { state: "unlisted", checks };
     if (diff.status !== 200) return { state: "unreachable" };
     const body = (await diff.json()) as Compared;
     if (body.status !== "ahead") return { state: "differs", why: "This version does not build on the one installed now." };
@@ -193,6 +208,7 @@ export async function askGitHub(status: UpdateStatus, get: Fetch = (url) => fetc
     const touched = files.flatMap((f) => [f.filename, f.previous_filename]).map((name) => WATCHED[name ?? ""]);
     return {
       state: "agrees",
+      checks,
       changed: [...new Set(touched.filter((kind) => kind !== undefined))],
       allFiles: Array.isArray(body.files) && files.length < FILES_NAMED,
       total: body.total_commits ?? commits.length,
@@ -220,9 +236,10 @@ export function blocked(offer: Offer, checked: Checked | undefined, phoneBuild: 
 /** What to look at twice before saying yes. */
 export function cautions(offer: Offer, checked: Checked | undefined): string[] {
   const out: string[] = [];
-  if (offer.checks === "failed") out.push("Its tests failed on GitHub.");
-  else if (offer.checks === "running") out.push("Its tests are still running on GitHub.");
-  else if (offer.checks !== "passed") out.push("GitHub has no test result for it.");
+  const tests = testsSaid(offer, checked);
+  if (tests === "failed") out.push("Its tests failed on GitHub.");
+  else if (tests === "running") out.push("Its tests are still running on GitHub.");
+  else if (tests !== "passed") out.push("GitHub has no test result for it.");
   // The computer's word and this phone's own look: either is enough to say so.
   const changed = new Set([...offer.changed, ...(checked?.state === "agrees" ? checked.changed : [])]);
   if (checked?.state === "unlisted" || (checked?.state !== "agrees" && offer.ancestry !== "newer")) {
