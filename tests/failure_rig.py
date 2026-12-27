@@ -57,6 +57,7 @@ class Trouble(Portal):
 
     def reset(self):
         self.hook, self.hits, self.home, self.ways, self.second_step = None, [], HOME, WAYS, True
+        self.code = "482913"
         self.posts.clear()
         self.half.clear()
         self.full.clear()

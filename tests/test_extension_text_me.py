@@ -165,6 +165,17 @@ def test_plain_buttons_under_a_question_about_the_code_are_put_to_the_owner(rig,
     assert len(rig.codes.texts) == 1
 
 
+def test_a_site_that_is_slow_after_the_text_was_ordered_is_waited_for(rig):
+    """The text is on its way to the owner by then: they have to be asked for the code in it."""
+    rig.page.goto(f"{rig.codes.origin}/text/slow-text")
+    answer = rig.agent_asks(origin=rig.codes.origin, account="no-seed", fill="phone_code")
+    second = rig.phone_answers(text_instead=True)
+    third = rig.phone_answers_code(second, answer, otp=TEXTED)
+    assert third.request.texted
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled" and len(rig.codes.texts) == 1, answer
+
+
 @pytest.mark.parametrize("page", ["/text/sale", "/text/receipt"])
 def test_texts_that_are_not_about_signing_in_are_left_alone(rig, page):
     rig.page.goto(f"{rig.codes.origin}{page}")

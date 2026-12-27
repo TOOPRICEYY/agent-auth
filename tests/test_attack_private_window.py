@@ -182,10 +182,25 @@ def rig(shared):
     shared.done()
 
 
+# Ten digits, the most that is taken as a code. B's log is full of clock times and random numbers: one with six digits, 482913,
+# is in it by accident for a millisecond every 17 minutes (1798095482913).
+LONG_CODE = "7392058164"
+
+
+def forms_of(secret: str) -> set[str]:
+    """The secret as it is, as in an address or a form, and as base64 has it wherever in a longer text it stands."""
+    inside = {base64.b64encode(b"\0" * n + secret.encode()).decode()[(n * 8 + 5) // 6 : (n + len(secret)) * 8 // 6] for n in range(3)}
+    return {secret, secret.replace(" ", "+"), secret.replace(" ", "%20"), *inside}
+
+
 def secret_in(text: str) -> list[str]:
-    forms = {PASSWORD, PASSWORD.replace(" ", "+"), PASSWORD.replace(" ", "%20"), base64.b64encode(PASSWORD.encode()).decode(),
-             base64.b64encode(f"{USERNAME}:{PASSWORD}".encode()).decode()}
-    return [f for f in forms if f in text]
+    return [f for f in forms_of(PASSWORD) if f in text]
+
+
+def found_in(log: list, *secrets: str) -> list[tuple[str, str]]:
+    """Where in B's log a secret stands: what told B, and the text around it. Any place counts, also inside a longer text."""
+    return [(what, text[max(0, at - 150) : at + 150]) for what, text in log for s in secrets for form in sorted(forms_of(s))
+            if (at := text.find(form)) >= 0]
 
 
 # -- B watches
@@ -193,16 +208,31 @@ def secret_in(text: str) -> list[str]:
 
 def test_b_watching_everything_gets_neither_password_nor_code(rig):
     assert rig.b.evaluate("chrome.extension.isAllowedIncognitoAccess()") is False
+    rig.site.code = LONG_CODE
     rig.b.evaluate("on = true; 1")
     said = pw.fill_requests(rig, pw.owner(rig))
-    assert ": signed in." in said, said
+    assert ": signed in." in said and rig.site.codes() == [LONG_CODE], said
     log, hits = rig.b.evaluate("[LOG, HITS]")
     text = json.dumps(log)
     # The watch was a real one: it had the ordinary tabs, a debugger on them, and the session once it was brought over.
     assert hits.get("attached page") and hits.get("cdp Network.enable") and hits.get("saw A") and "portal" in text, hits
-    assert secret_in(text) == [] and rig.site.code not in text
+    assert found_in(log, PASSWORD, LONG_CODE) == []
     assert not [h for h in hits if h.startswith("hidden") or h == "attached to A" or h == "cookies 1"], hits
     assert '\\"incognito\\":true' not in text and "SecondaryValidation" not in text
+
+
+@pytest.mark.parametrize("secret", [PASSWORD, LONG_CODE])
+def test_control_a_secret_in_the_log_is_found_wherever_it_stands(secret):
+    b64 = [base64.b64encode(f"{before}{secret} and more".encode()).decode() for before in ("", "a", "ab", "abc")]
+    for text in (secret, f"9{secret}9", f'{{"url":"https://x.test/?c={secret.replace(" ", "%20")}&t=1"}}', *b64):
+        assert found_in([["tabs.query", "[]"], ["cookies 0", text]], secret)[0][0] == "cookies 0", text
+    assert found_in([["webRequest.answer", '{"timeStamp":1798095482913.0159,"id":"739205816"}']], secret) == []
+
+
+def test_control_b_sees_what_is_typed_in_an_ordinary_tab(rig):
+    rig.b.evaluate("on = true; 1")
+    rig.page.fill("input[name=username]", LONG_CODE)
+    until(lambda: found_in(rig.b.evaluate("LOG"), LONG_CODE), 10, "B to have seen it")
 
 
 def test_b_cannot_speak_as_a_from_as_own_script_on_the_page(rig):

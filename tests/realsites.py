@@ -133,6 +133,10 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     # MyChart, as described on 2026-12-23: plain buttons that say neither "code" nor a number, below a heading that asks.
     "mychart": '<div id="app"><h1>Verify your identity</h1><button id="learnMore">Learn more</button><h2>How would you like to receive the code?</h2>'
     '<button type="button" onclick="send()">Text to my phone</button><button type="button">Send to my email</button><p>' + STOP + "</p><p>Terms and Conditions</p></div>" + COMMON + _SHOW + "</script>",
+    # The same, from a site that takes ten seconds to say that the text is on its way.
+    "slow-text": '<div id="app"><h1>Verify your identity</h1><h2>How would you like to receive the code?</h2>'
+    '<button type="button" onclick="slowly()">Text to my phone</button><button type="button">Send to my email</button><p>' + STOP + "</p></div>" + COMMON + _SHOW
+    + """ async function slowly() { await api("/api/send-text", {}); setTimeout(() => { show(`""" + _SIX + """`); setTimeout(six, 350); }, 10000); }</script>""",
     # Look-alikes on pages that are not about signing in.
     "sale": "<h1>Verify your email for 10% off</h1><h2>How would you like to hear from us?</h2><button>Text to my phone</button><button>Send to my email</button><p>" + STOP + "</p>",
     "receipt": "<h1>Order placed</h1><h2>Where should we send your receipt? Use code SAVE at checkout.</h2><button>Text me</button><button>Email me</button>",

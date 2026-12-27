@@ -32,9 +32,9 @@ def s(seconds: float) -> float:
 # file: (name of the constant, the least it may become). What a busy computer needs for real work does not shrink.
 EXTENSION = {
     "background.js": {
-        "PAGE_MS": 2_500, "RETRY_MS": 500, "DRAW_MS": 1_000, "STEP_MS": 6_000, "TEXT_MS": 7_000, "TEXT_IDLE_MS": 2_000,
+        "PAGE_MS": 2_500, "RETRY_MS": 500, "DRAW_MS": 1_000, "STEP_MS": 6_000, "TEXT_MS": 7_000, "TEXT_IDLE_MS": 2_000, "TEXT_SENT_MS": 5_000,
         "PRESSED_MS": 600, "RESULT_MS": 2_500, "SLOW_MS": 9_000, "MOVED_MS": 3_000, "LOAD_MS": 5_000,
-        "CALM_MS": 150, "CODE_CALM_MS": 75, "ASKS_AGAIN_MS": 2_000,
+        "CALM_MS": 150, "CODE_CALM_MS": 75, "ASKS_AGAIN_MS": 2_000, "FIRST_CALLS_MS": 600,
     },
     "page.js": {"LEFTOVER_MS": 1_500, "AUTO_MS": 1_000},
     "lib.js": {"LAST_MOMENT_MS": 3_500},  # codes keep the real time; this has to stay between AUTO_MS and STEP_MS
