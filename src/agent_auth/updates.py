@@ -74,13 +74,20 @@ def leave(settings: dict, request: dict) -> None:
         draft.unlink(missing_ok=True)
 
 
+def _updater(settings: dict) -> Path | None:
+    """The updater, if it is one that takes phones this way: an update can fail to replace it."""
+    program = Path(settings["prefix"]) / "updater/updater.py"
+    try:
+        return program if b"\ndef pair(" in program.read_bytes() else None
+    except OSError:
+        return None
+
+
 def pair_command() -> list[str] | None:
     """How a person here pairs a phone so that it may approve updates as well, or None where updates are not set up."""
     settings = config()
-    if settings is None or not (settings.get("prefix") and settings.get("python")):
-        return None
-    program = Path(settings["prefix"]) / "updater/updater.py"
-    return ["sudo", settings["python"], "-I", str(program), "pair"] if program.is_file() else None
+    program = _updater(settings) if settings else None
+    return ["sudo", settings["python"], "-I", str(program), "pair"] if program else None
 
 
 def vouched_phones(settings: dict, devices) -> list[dict]:
@@ -104,13 +111,15 @@ def vouched_phones(settings: dict, devices) -> list[dict]:
 
 
 def tell_phones(devices, gone: list[str] = ()) -> bool:
-    """Have the updater's list of phones follow the broker's, as far as it can check. True if something was handed over."""
+    """Have the updater's list of phones follow the broker's, as far as it can check. True if something was handed over.
+
+    `gone`: the keys of phones just removed. Named whether the updater lists them or not: it may be about to.
+    """
     try:
         settings = config()
-        if settings is None:
+        if settings is None or _updater(settings) is None:
             return False
-        listed = {a["device_id"] for a in settings["approvers"]}
-        request = {"kind": "phones", "add": vouched_phones(settings, devices)[:10], "gone": [i for i in gone if i in listed]}
+        request = {"kind": "phones", "add": vouched_phones(settings, devices)[:10], "gone": list(gone)}
         if not request["add"] and not request["gone"]:
             return False
         leave(settings, request)

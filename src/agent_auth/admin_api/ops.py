@@ -179,7 +179,7 @@ def devices_unpair(broker, args: dict, ctx: Ctx) -> dict:
             f"only this device can unlock {len(stranded)} saved login(s): {names}. Give another device the keys first.",
         )
     broker.devices.remove(device_id)
-    updates.tell_phones(broker.devices, gone=[device_id])
+    updates.tell_phones(broker.devices, gone=[target.public_key])
     ctx.api.end_sessions(device_id)
     broker.audit.append("device.removed", device_id=device_id, name=target.label, by=ctx.device_id)
     return {"removed": device_id}

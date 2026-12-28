@@ -125,12 +125,14 @@ place, and a phone gets on its list in one of two ways:
 The broker's own list of paired phones is not enough. If the updater believed
 it, a broker that was taken over could add a phone of its own and with it
 become root. A phone that is removed comes off the updater's list as well, and
-an older signature does not bring it back.
+an older signature does not bring it back. (The updater knows of removals since
+it handles phones this way, not of earlier ones.)
 
 What this rests on:
 
-- Whoever can see the screen while you pair could scan the code before you do.
-  Pairing prints the name and the code of the phone it allowed: if that is not
+- Whoever can see the screen while you pair could answer the code before you do.
+  That can be a program running as you, and so the agent: do not pair while one
+  is at work. Only one answer counts, and pairing prints the name and the code of the phone it allowed: if that is not
   yours, remove it (`agent-auth devices --remove`) and find out who it was.
 - A phone's signature for another phone does not name the computer. One that you
   confirmed on another computer of yours could be put on this one's list too.
@@ -139,7 +141,8 @@ What this rests on:
   computer mends it.
 - Macs approve sign-ins but not updates.
 
-`--no-updates` for the installer leaves the updater out. To bring a computer up
+`--no-updates` for the installer leaves the updater out, also on later runs,
+until `--updates`. To bring a computer up
 to date from a version before this, or where only the 16-letter code on the
 phone's Updates screen is offered, name the phone from a fresh clone:
 

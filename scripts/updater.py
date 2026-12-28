@@ -78,6 +78,7 @@ MAX_JSON = 20 * 1024 * 1024
 MAX_SKEW_S = 120
 MAX_WINDOW_S = 600
 MAX_PHONES = 20
+MAX_REMOVED = 1000
 PAIRING_S = 330  # a little more than the broker waits (pairing.PAIRING_TTL_S)
 BUILD_LIMIT_S = 15 * 60
 HEALTH_LIMIT_S = 150
@@ -205,11 +206,11 @@ ENDORSEMENT = {
 def usable_key(public_key: str) -> bool:
     try:
         return len(raw := b64u(public_key)) == 65 and raw[0] == 4
-    except (ValueError, TypeError):
+    except (ValueError, Refused):
         return False
 
 
-def vouched_for(config: dict, given: object) -> dict:
+def vouched_for(config: dict, given: object, now: int) -> dict:
     """The phone a phone of this list signed for: its owner scanned the new one's code from its screen, and used Face ID.
 
     That is the signature which also makes the new phone an approver of sign-ins
@@ -225,7 +226,12 @@ def vouched_for(config: dict, given: object) -> dict:
         raise Refused("the phone that signed may not update this computer itself")
     if not verify(signer["public_key"], canonical(e), sig):
         raise Refused("the signature is not that phone's")
-    if any(r["public_key"] == e["public_key"] and e["endorsed_at"] <= r["at"] for r in config.get("removed", [])):
+    removed = config.get("removed", [])
+    if e["endorsed_at"] > now + MAX_SKEW_S:
+        raise Refused("it was signed later than now")  # or it would outlast a removal
+    if len(removed) >= MAX_REMOVED:
+        raise Refused("too many phones were removed to tell whether this one was. Pair it at the computer")
+    if any(r["public_key"] == e["public_key"] and e["endorsed_at"] <= r["at"] for r in removed):
         raise Refused("that phone was removed after it was signed for")
     return {"device_id": e["device_id"], "name": printable(e["name"]), "public_key": e["public_key"]}
 
@@ -237,10 +243,16 @@ def with_phone(config: dict, phone: dict) -> dict:
     return {**config, "approvers": [*others, phone], "removed": [r for r in config.get("removed", []) if r["public_key"] != phone["public_key"]]}
 
 
-def without_phone(config: dict, device_id: str, now: int) -> dict:
-    """Taking one off needs no signature: the broker could as well not pass on what that phone says."""
-    gone = [{"public_key": a["public_key"], "at": now} for a in config["approvers"] if a["device_id"] == device_id]
-    return {**config, "approvers": [a for a in config["approvers"] if a["device_id"] != device_id], "removed": [*config.get("removed", []), *gone][-100:]}
+def without_key(config: dict, public_key: str, now: int) -> dict:
+    """That phone is off the list, and what was signed for it until now does not bring it back, whether it was on the list or not.
+
+    This needs no signature: the broker could as well not pass on what that phone says. None is ever
+    forgotten to make room, or the broker could have an old one forgotten (`vouched_for` stops when it is full).
+    """
+    removed = [r for r in config.get("removed", []) if r["public_key"] != public_key]
+    if len(removed) < MAX_REMOVED:
+        removed.append({"public_key": public_key, "at": now})
+    return {**config, "approvers": [a for a in config["approvers"] if a["public_key"] != public_key], "removed": removed}
 
 
 # -- files -------------------------------------------------------------------------
@@ -973,12 +985,13 @@ class Updater:
         add, gone = (v if isinstance(v := request.get(k), list) else [] for k in ("add", "gone"))
         for given in add[:MAX_PHONES]:
             try:
-                new = with_phone(new, vouched_for(new, given))
+                new = with_phone(new, vouched_for(new, given, int(self.clock())))
             except Refused as e:
                 print(f"phones: {e}", file=sys.stderr, flush=True)
-        for device_id in gone[:MAX_PHONES]:
-            if isinstance(device_id, str) and any(a["device_id"] == device_id for a in new["approvers"]):
-                new = without_phone(new, device_id, int(self.clock()))
+        for key in gone[:MAX_PHONES]:
+            with contextlib.suppress(Refused):
+                if usable_key(key):
+                    new = without_key(new, key, int(self.clock()))
         if new != self.c:
             self.m.write_config(new)
             self.c = self.m.c = new
@@ -1087,7 +1100,7 @@ def alone(config: dict, wait: bool = True):
         os.close(fd)
 
 
-def own_offer(link: str, secret: str) -> str:
+def own_offer(link: str, secret: str, broker_id: str) -> str:
     """The broker's pairing code with a secret the broker does not know."""
     start = "agentauth://pair#"
     try:
@@ -1095,6 +1108,8 @@ def own_offer(link: str, secret: str) -> str:
         body = {k: body[k] for k in OFFER}
     except (ValueError, KeyError, TypeError):
         raise Refused("the broker gave no pairing code that can be used") from None
+    if body["broker_id"] != broker_id:
+        raise Refused("the broker has another identity than when agent-auth was installed. Run the installer again first")
     text = json.dumps({**body, "secret": secret}, separators=(",", ":")).encode()
     return start + base64.urlsafe_b64encode(text).decode().rstrip("=")
 
@@ -1113,14 +1128,20 @@ def scanned(secret: str, given: object) -> dict | None:
         return None
 
 
-def pair(argv: list[str]) -> int:
+def pair() -> int:
     """Pair a phone, and let it approve updates in the same scan.
 
     The broker does the pairing. Only the secret in the code on the screen is
-    made here, and the broker gets it after a phone has answered: until then it
-    could not name a phone of its own, and afterwards that no longer matters.
+    made here, and the broker gets it after a device has answered. From then on
+    the broker could answer for a phone of its own, so no other answer counts.
     """
+
+    def too_late(*_) -> None:
+        raise Refused("it took too long")
+
     config = load_config()
+    signal.signal(signal.SIGALRM, too_late)
+    signal.alarm(PAIRING_S)
     machine, who = Machine(config), pwd.getpwnam(config["service_user"])
     secret = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
     broker = subprocess.Popen(
@@ -1128,44 +1149,51 @@ def pair(argv: list[str]) -> int:
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         user=who.pw_uid, group=who.pw_gid, extra_groups=[], start_new_session=True, umask=0o077,
     )
-    end = time.monotonic() + PAIRING_S
-    allowed = None
+    phone = None
+    answered = False
     try:
         while line := broker.stdout.readline(MAX_REQUEST):
+            if not line.endswith(b"\n"):
+                raise Refused("the broker said more than it should")
             word, _, rest = line.decode("utf-8", "replace").rstrip("\n").partition(" ")
             if word == "@offer":
-                link = own_offer(rest, secret)
+                link = own_offer(rest, secret, config["broker_id"])
                 with alone(config, wait=False):
                     # Drawn by an account that is neither the broker's nor the agent's.
                     machine.clear_build()
                     code = machine.as_builder([str(machine.prefix / "venv/bin/python"), "-I", "-c", DRAW], stdin=link.encode()).decode("utf-8", "replace")
                 print("Scan this with the agent-auth app (Pair a computer). The phone can then approve sign-ins and updates here.\n")
                 print("".join(c for c in code if c in " \u00a0\u2580\u2584\u2588\n"))
-                print(*([link] if "--link" in argv else []), "Waiting for the phone...", sep="\n", flush=True)
+                print(f"{link}\n\nWaiting for the phone...", flush=True)  # the link is for a Mac, which has no camera to scan with
             elif word == "@device":
                 try:
-                    device = scanned(secret, json.loads(rest)) if time.monotonic() < end else None
+                    device = None if answered else scanned(secret, json.loads(rest))
                 except (ValueError, RecursionError):
                     device = None
-                if device and device["kind"] == "phone" and usable_key(device["public_key"]) and allowed is None:
-                    allowed = {"device_id": device["device_id"], "name": printable(device["name"]), "public_key": device["public_key"]}
-                    with alone(config):
-                        machine.write_config(with_phone(load_config(), allowed))
+                if device:
+                    answered = True
+                    if device["kind"] == "phone" and usable_key(device["public_key"]) and 1 <= len(device["device_id"]) <= 64:
+                        phone = {"device_id": device["device_id"], "name": printable(device["name"]), "public_key": device["public_key"]}
                 broker.stdin.write((secret if device else "").encode() + b"\n")
                 broker.stdin.flush()
             else:
-                print(printable(line.decode("utf-8", "replace").rstrip("\n"), 400), flush=True)
+                said = printable(line.decode("utf-8", "replace").rstrip("\n"), 400)
+                print("broker: " + "".join(c for c in said if not "\u2580" <= c <= "\u259f"), flush=True)
         result = broker.wait(10)
+        signal.alarm(0)
+        if phone and result == 0:
+            with alone(config):
+                machine.write_config(with_phone(load_config(), phone))
+            print(f"{phone['name']} (code {key_code(phone['public_key'])}) may approve updates of this computer, each with Face ID.")
     except (Refused, OSError, subprocess.TimeoutExpired) as e:
         print(f"Not paired: {e}.", file=sys.stderr)
         result = 1
     except KeyboardInterrupt:
         result = 130
     finally:
+        signal.alarm(0)
         if broker.poll() is None:
             os.killpg(broker.pid, signal.SIGKILL)
-    if allowed:
-        print(f"{allowed['name']} (code {key_code(allowed['public_key'])}) may approve updates of this computer, each with Face ID.")
     return result
 
 
@@ -1209,7 +1237,10 @@ def enroll(argv: list[str]) -> int:
     p.add_argument("--commit", default="")
     p.add_argument("--parts", default="{}", help="what `build` printed")
     args = p.parse_args(argv)
-    given = json.loads(sys.stdin.read())
+    try:
+        given = json.loads(sys.stdin.read())
+    except ValueError:
+        raise SystemExit("The broker did not say which phones it knows.") from None
     old = load_config() if CONFIG.exists() else {}
     config = {"v": 1, "repo": "TOOPRICEYY/agent-auth", "branch": "main", **{k: old[k] for k in ("repo", "branch", "api", "env", "health_limit_s") if k in old}}
     for pair in args.set:
@@ -1234,8 +1265,12 @@ def enroll(argv: list[str]) -> int:
             config["approvers"] = [{"device_id": str(d["device_id"]), "name": printable(str(d["name"])), "public_key": d["public_key"]}]
     else:
         config["approvers"] = kept_phone or []
-    if old.get("broker_id") == broker_id and old.get("removed"):
-        config["removed"] = [r for r in old["removed"] if r["public_key"] not in {a["public_key"] for a in config["approvers"]}]
+    if old.get("broker_id") == broker_id:
+        now = {a["public_key"] for a in config["approvers"]}
+        config["removed"] = [r for r in old.get("removed", []) if r["public_key"] not in now]
+        for a in kept_phone or []:
+            if a["public_key"] not in now:  # replaced by the one whose code was typed, because it was lost, say
+                config = without_key(config, a["public_key"], int(time.time()))
     config["broker_id"] = broker_id
     config["service_gid"] = pwd.getpwnam(config["service_user"]).pw_gid
     CONFIG.parent.mkdir(exist_ok=True)
@@ -1312,7 +1347,7 @@ def main(argv: list[str]) -> int:
         if os.geteuid() != 0:
             print("This runs as root.", file=sys.stderr)
             return 1
-        return run() if command == "run" else {"enroll": enroll, "pair": pair}[command](argv[1:])
+        return enroll(argv[1:]) if command == "enroll" else {"run": run, "pair": pair}[command]()
     print(__doc__)
     return 2
 

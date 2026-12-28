@@ -309,11 +309,12 @@ def devices(remove: str | None = None) -> int:
     home = ensure_home()
     registry = DeviceRegistry(home / "devices.json")
     if remove:
+        device = registry.known(remove)
         if not registry.remove(remove):
             print(f"no such device: {remove}")
             return 1
         AuditLog(home / "audit.jsonl").append("device.removed", device=remove)
-        updates.tell_phones(registry, gone=[remove])
+        updates.tell_phones(registry, gone=[device.public_key])
         print(f"removed {remove}")
         return 0
     try:

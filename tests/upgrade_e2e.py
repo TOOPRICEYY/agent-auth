@@ -271,8 +271,8 @@ def pair_at_the_computer(phone: w.VirtualPhone) -> str:
     settings = json.loads((CONFIG / "update.json").read_text())
     command = [settings["python"], "-I", "/opt/agent-auth/updater/updater.py", "pair"]
     assert "sudo " + " ".join(command) in said, said
-    p = subprocess.Popen([*command, "--link"], cwd="/", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    lines = []
+    p = subprocess.Popen(command, cwd="/", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines, link = [], ""
     for line in p.stdout:
         lines.append(line)
         if line.startswith("agentauth://pair#"):
@@ -282,7 +282,7 @@ def pair_at_the_computer(phone: w.VirtualPhone) -> str:
             mine = {"device_id": "dev_mine", "name": "iPhone", "public_key": public_key_b64u(ec.generate_private_key(ec.SECP256R1())), "enc_public_key": "", "kind": "phone", "machine_id": ""}
             httpx.post(f"http://127.0.0.1:8787/v1/mailboxes/{offer['mailbox']}/pairing", headers={"Authorization": f"Bearer {offer['device_token']}"},
                        json={**mine, "proof": proof(new_secret(), **mine)}, trust_env=False).raise_for_status()
-        elif line.startswith("Rejected"):
+        elif line.startswith("broker: Rejected"):
             assert len(allowed_phones()) == 2
             phone.pair(link)
     assert p.wait(60) == 0 and any("\u2588" in line for line in lines), "".join(lines)

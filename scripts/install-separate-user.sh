@@ -13,7 +13,8 @@
 #                                          push straight to Apple; the key moves to the relay's account
 #   sudo scripts/install-separate-user.sh --updates-from CODE
 #                                          only the phone that shows this code may approve updates here. Not needed for
-#                                          one paired with "agent-auth pair" (docs/UPDATES.md). --no-updates: none may
+#                                          one paired with "agent-auth pair" (docs/UPDATES.md). --no-updates: none may, also on
+#                                          later runs, until --updates
 #   sudo scripts/install-separate-user.sh --uninstall     remove the rule, config and code (keeps the vault and the account)
 #
 # What it does, all of it visible below:
@@ -98,6 +99,7 @@ while [ $# -gt 0 ]; do
     --relay-apns-topic) RELAY_APNS_TOPIC="$2"; shift 2 ;;
     --updates-from) UPDATES_FROM="$2"; shift 2 ;;
     --no-updates) UPDATES=0; shift ;;
+    --updates) UPDATES=2; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -180,7 +182,7 @@ if [ "$UNINSTALL" = "1" ]; then
   rm -rf "$UPDATE_HOME"
   stop_relay
   stop_broker
-  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
+  rm -f "$SUDOERS" "$CONFIG_DIR/no-updates" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   rm -rf "$PREFIX" "$PREFIX.previous" "$PREFIX".broken.* "$PREFIX".kept* "$PREFIX.installing"
   rm -f "$RELAY_LOG"
@@ -1077,6 +1079,9 @@ let_go
 rm -rf "$PREVIOUS"
 
 UPDATE_NOTE=""
+# Said once, "none" holds for later runs too.
+if [ "$UPDATES" = "1" ] && [ -z "$UPDATES_FROM" ] && [ -f "$CONFIG_DIR/no-updates" ]; then UPDATES=0; fi
+if [ "$UPDATES" = "0" ]; then : > "$CONFIG_DIR/no-updates"; else rm -f "$CONFIG_DIR/no-updates"; fi
 if [ "$UPDATES" = "0" ]; then
   remove_updater
   rm -f "$CONFIG_DIR/update.json"
@@ -1160,9 +1165,11 @@ WantedBy=multi-user.target
 UNIT
       chmod 644 "$UPDATER_UNIT.service" "$UPDATER_UNIT.path"
     fi
-    start_updater
+    start_updater || UPDATE_NOTE="agent-auth itself is installed, but the updater could not be started. Run this again."
   fi
-  if [ "$ENROLLED" = "0" ]; then
+  if [ ! -f "$CONFIG_DIR/update.json" ]; then
+    UPDATE_NOTE="agent-auth itself is installed, but the updater could not be set up. Run this again."
+  elif [ "$ENROLLED" = "0" ] && [ -z "$UPDATE_NOTE" ]; then
     UPDATE_NOTE="agent-auth itself is installed. To let a phone approve updates, run $BINARY pair and scan the code with it."
   fi
 fi
