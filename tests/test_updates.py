@@ -572,11 +572,118 @@ def test_another_phone_of_yours_may_look_but_not_update(set_up, phone):
     broker, api, _, state = set_up
     second = Phone("dev_second", "Old phone")
     add_approver(broker.devices, phone, second)
+    # Taken off the updater's list after it was signed for: that signature does not count any more.
+    settings = json.loads((separate.CONFIG_DIR / "update.json").read_text())
+    (separate.CONFIG_DIR / "update.json").write_text(json.dumps({**settings, "removed": [{"public_key": second.public_key, "at": 2**40}]}))
     app = App(second, broker.broker_id)
     app.open_session(api)
     assert ask(api, app, "updates.status")["data"]["you_may"] is False
     out = ask(api, app, "updates.approve", signed(second, broker_id=broker.broker_id), write=True)
     assert out["error"]["code"] == "not_allowed" and not list((state / "inbox").iterdir())
+
+
+def vouch(by: Phone, new: Phone, at: int = NOW, **over) -> dict:
+    e = {"v": 1, "kind": "approver_endorsement", "device_id": new.device_id, "name": new.name, "public_key": new.public_key,
+         "enc_public_key": new.enc_public_key, "device_kind": "phone", "machine_id": "", "endorser_id": by.device_id, "endorsed_at": at, **over}
+    return {"endorsement": e, "sig": signing.sign(by.key, e)}
+
+
+def listed(u) -> set[str]:
+    return {a["public_key"] for a in u.c["approvers"]}
+
+
+def test_a_phone_that_another_one_signed_for_may_update(computer, phone, monkeypatch):
+    u, state = computer(), computer.state
+    m = u.m
+    written = []
+    m.write_config = written.append
+    second, third = Phone("dev_2", "New\x1b[2J phone"), Phone("dev_3")
+    before = status(state) if (state / "outbox/status.json").exists() else None
+    u.handle({"kind": "phones", "add": [vouch(phone, second), vouch(second, third)]})
+    assert listed(u) == {phone.public_key, second.public_key, third.public_key} and written[-1] is u.c and "\x1b" not in u.c["approvers"][1]["name"]
+    assert (status(state) if (state / "outbox/status.json").exists() else None) == before  # what the phone was told about updates stays
+    updater.check_approval(u.c, signed(third), now=NOW, used={})
+    # Removed: neither the same signature nor an older one brings it back, a new one does.
+    u.handle({"kind": "phones", "gone": ["dev_2", 5, "dev_unknown"]})
+    assert listed(u) == {phone.public_key, third.public_key}
+    u.handle({"kind": "phones", "add": [vouch(phone, second)]})
+    assert second.public_key not in listed(u)
+    u.handle({"kind": "phones", "add": [vouch(phone, second, NOW + 60)]})
+    assert second.public_key in listed(u) and not u.c["removed"]
+
+
+@pytest.mark.parametrize("how", ["stranger", "altered", "itself", "mac", "admin", "no_signature", "junk", "not_a_key", "one_too_many"])
+def test_the_broker_cannot_add_a_phone(computer, phone, how):
+    u = computer()
+    m = u.m
+    m.write_config = lambda c: pytest.fail("the list was changed")
+    mine = Phone("dev_mine")
+    good = vouch(phone, mine)
+    given = {
+        "stranger": vouch(mine, Phone("dev_x")),
+        "altered": {**vouch(phone, Phone("dev_mine")), "endorsement": good["endorsement"]},
+        "itself": vouch(mine, mine),
+        "mac": vouch(phone, mine, device_kind="mac"),
+        "admin": vouch(phone, mine, kind="admin_call"),
+        "no_signature": {"endorsement": good["endorsement"]},
+        "junk": [[]],
+        "not_a_key": vouch(phone, mine, public_key="AAAA"),
+        "one_too_many": good,
+    }[how]
+    if how == "stranger":  # with the name of the phone that may
+        given["endorsement"]["endorser_id"] = phone.device_id
+    if how == "one_too_many":
+        u.c["approvers"] += [{"device_id": f"d{i}", "name": "", "public_key": "x"} for i in range(updater.MAX_PHONES - 1)]
+    u.handle({"kind": "phones", "add": [given], "gone": "dev_vector"})
+    u.handle({"kind": "phones", "add": given})
+
+
+def test_the_broker_hands_over_phones_another_one_signed_for(set_up, phone):
+    from conftest import add_approver
+
+    broker, api, app, state = set_up
+    second, third, stray = Phone("dev_second"), Phone("dev_third"), Phone("dev_stray")
+    add_approver(broker.devices, phone, second)
+    add_approver(broker.devices, second, third)
+    broker.devices.add("dev_stray", "x", stray.public_key, stray.enc_public_key)  # paired, and nobody signed for it
+    assert updates.tell_phones(broker.devices)
+    (left,) = (state / "inbox").iterdir()
+    request = json.loads(left.read_text())
+    assert [g["endorsement"]["device_id"] for g in request["add"]] == ["dev_second", "dev_third"] and request["gone"] == []
+    # The updater agrees with every one of them.
+    c = json.loads((separate.CONFIG_DIR / "update.json").read_text())
+    for given in request["add"]:
+        c = updater.with_phone(c, updater.vouched_for(c, given))
+    (separate.CONFIG_DIR / "update.json").write_text(json.dumps(c))
+    left.unlink()
+    assert not updates.tell_phones(broker.devices)
+    other = App(third, broker.broker_id)
+    other.open_session(api)
+    out = ask(api, other, "updates.status")["data"]
+    assert out["you_may"] and len(out["who_may"]) == 3
+    # Unpaired from the phone: the updater hears of it.
+    assert ask(api, app, "devices.unpair", {"device_id": "dev_third"}, write=True)["ok"]
+    (left,) = (state / "inbox").iterdir()
+    assert json.loads(left.read_text()) == {"kind": "phones", "add": [], "gone": ["dev_third"]}
+
+
+def test_only_who_saw_the_code_is_paired_by_the_updater(phone):
+    from agent_auth import pairing
+
+    offer = pairing.PairingOffer("https://r.example", "mbx", "tok", "brk", "pub", pairing.new_secret(), "mach")
+    secret = pairing.new_secret()
+    shown = pairing.PairingOffer.from_uri(updater.own_offer(offer.to_uri(), secret))
+    assert shown == pairing.PairingOffer("https://r.example", "mbx", "tok", "brk", "pub", secret, "mach")
+    for bad in ("", "https://x", "agentauth://pair#", "agentauth://pair#e30", "agentauth://pair#W10"):
+        with pytest.raises(updater.Refused):
+            updater.own_offer(bad, secret)
+    device = {"device_id": phone.device_id, "name": "Zoë’s 📱", "public_key": phone.public_key, "enc_public_key": phone.enc_public_key, "kind": "phone", "machine_id": ""}
+    good = {**device, "proof": pairing.proof(secret, **device)}
+    assert updater.scanned(secret, good) == device
+    assert updater.scanned(secret, {**good, "extra": 1}) == device
+    for bad in ({**good, "public_key": Phone("x").public_key}, {**device, "proof": pairing.proof(offer.secret, **device)}, {**good, "proof": ""},
+                {**good, "name": 5}, {**good, "kind": "mac"}, device, [], None):
+        assert updater.scanned(secret, bad) is None
 
 
 def test_what_the_brokers_account_calls_a_phone_cannot_write_on_the_terminal():

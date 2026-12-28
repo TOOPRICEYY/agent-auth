@@ -12,8 +12,8 @@
 #   sudo scripts/install-separate-user.sh --relay-apns-key ~/AuthKey_XXXXXXXXXX.p8 --relay-apns-team TEAMID
 #                                          push straight to Apple; the key moves to the relay's account
 #   sudo scripts/install-separate-user.sh --updates-from CODE
-#                                          let the phone that shows this code update agent-auth here
-#                                          (docs/UPDATES.md); kept on later runs. --no-updates turns it off
+#                                          only the phone that shows this code may approve updates here. Not needed for
+#                                          one paired with "agent-auth pair" (docs/UPDATES.md). --no-updates: none may
 #   sudo scripts/install-separate-user.sh --uninstall     remove the rule, config and code (keeps the vault and the account)
 #
 # What it does, all of it visible below:
@@ -1080,7 +1080,8 @@ UPDATE_NOTE=""
 if [ "$UPDATES" = "0" ]; then
   remove_updater
   rm -f "$CONFIG_DIR/update.json"
-elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
+else
+  # Also with no phone yet: pairing one with "agent-auth pair" then allows it in the same scan.
   echo "==> updates approved on your phone (docs/UPDATES.md)"
   # The updater is root's, and does nothing without a phone's signature.
   [ -L "$UPDATE_HOME" ] && { echo "Refusing: $UPDATE_HOME is a link." >&2; exit 1; }
@@ -1089,10 +1090,12 @@ elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
   chgrp "$SERVICE_GROUP" "$UPDATE_HOME/outbox"; chmod 750 "$UPDATE_HOME/outbox"
   chown -h "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_HOME/inbox"; chmod 700 "$UPDATE_HOME/inbox"
   RELAY_SET=""; [ "$RELAY" = "1" ] && RELAY_SET="$RELAY_USER"
-  if as_owner_apart "$SERVICE_USER" "$VENV_PYTHON" -I -m agent_auth.updates \
+  ENROLLED=1
+  as_owner_apart "$SERVICE_USER" "$VENV_PYTHON" -I -m agent_auth.updates \
       | /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" enroll --code "$UPDATES_FROM" --commit "$VERSION_COMMIT" --parts "$PARTS" \
           --set "prefix=$PREFIX" --set "state=$UPDATE_HOME" --set "python=$PYTHON" --set "service_user=$SERVICE_USER" \
-          --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT"; then
+          --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT" || ENROLLED=0
+  if [ -f "$CONFIG_DIR/update.json" ]; then
     if [ "$(uname -s)" = "Darwin" ]; then
       cat > "$UPDATER_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1158,9 +1161,9 @@ UNIT
       chmod 644 "$UPDATER_UNIT.service" "$UPDATER_UNIT.path"
     fi
     start_updater
-  else
-    start_updater  # as it was, for the phone it was set up with
-    UPDATE_NOTE="agent-auth itself is installed. Run this again with --updates-from and the code from the app: the computer, then Updates."
+  fi
+  if [ "$ENROLLED" = "0" ]; then
+    UPDATE_NOTE="agent-auth itself is installed. To let a phone approve updates, run $BINARY pair and scan the code with it."
   fi
 fi
 
@@ -1171,7 +1174,7 @@ Installed. The broker now runs as $SERVICE_USER; its files are in $SERVICE_HOME.
   Check it, as $LOGIN_USER:      $BINARY doctor
   Administer it (asks for your password):
                                  sudo -H -u $SERVICE_USER $BINARY vault add https://example.com
-                                 sudo -H -u $SERVICE_USER $BINARY pair
+  Pair a phone (the same):       $BINARY pair
   Point the agent's MCP config at: $BINARY
 
 Type the full path. An "agent-auth" on your PATH could have been put there by the agent.

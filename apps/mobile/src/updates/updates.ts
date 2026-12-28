@@ -47,6 +47,8 @@ export interface UpdateStatus {
   your_code: string;
   you_may?: boolean;
   who_may?: string[];
+  /** Pairing this phone at the computer, again if need be, lets it approve updates. */
+  pair_to_allow?: boolean;
   repo?: string;
   branch?: string;
   /** Something is left for the updater that it has not taken up yet. */
@@ -96,6 +98,13 @@ export interface UpdateApproval {
  */
 export const otherCode = (own: string, status: UpdateStatus | undefined): boolean => !!status?.your_code && status.your_code !== own;
 
+/** Which phones may start an update there, in the computer's words apart from this one. */
+export function whoMay(status: UpdateStatus): string {
+  const all = status.who_may ?? [];
+  if (status.you_may && all.length <= 1) return "This phone only";
+  return all.length ? all.join(", ") : "No phone yet";
+}
+
 /** Refusals the app has words of its own for (`explain`). */
 const OWN_WORDS = new Set(["unknown_op", "unknown_device", "not_confirmed", "owner_only", "too_large", "expired"]);
 
@@ -128,6 +137,7 @@ export function readStatus(raw: unknown): UpdateStatus {
     your_code: typeof r.your_code === "string" ? r.your_code : "", // compared, never shown
     you_may: r.you_may === true,
     who_may: (Array.isArray(r.who_may) ? r.who_may : []).map(quoted),
+    pair_to_allow: r.pair_to_allow === true,
     repo: typeof r.repo === "string" && plain(r.repo) === r.repo ? r.repo : "",
     branch: typeof r.branch === "string" && plain(r.branch) === r.branch ? r.branch : "",
     waiting: r.waiting === true,

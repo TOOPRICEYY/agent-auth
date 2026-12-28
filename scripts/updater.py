@@ -8,6 +8,10 @@ It installs a new version of agent-auth when, and only when, both hold:
   2. A phone named in that same file signed an approval for exactly those
      bytes: computer, old commit, new commit, SHA-256 of the archive.
 
+A phone gets into that file in one of two ways, neither of which takes the
+broker's word: it scanned a code this program made and showed at the computer
+(`pair`), or a phone already in the file signed for it after scanning it.
+
 The signature is checked HERE. The broker carries the phone's answer over but
 is not believed about it, so neither an agent, nor a program running as you,
 nor the relay, nor a broker that was taken over can start an update. And
@@ -26,7 +30,8 @@ Rules this file keeps:
     path to follow or a program to run.
 
 docs/UPDATES.md explains the design. Commands: `run` (what launchd or systemd
-starts), `build` and `enroll` (what the installer calls), `selftest`.
+starts), `pair` (what `agent-auth pair` calls, with sudo), `build` and `enroll`
+(what the installer calls), `selftest`.
 """
 
 from __future__ import annotations
@@ -35,12 +40,14 @@ import base64
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import http.client
 import io
 import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -70,6 +77,8 @@ MAX_UNPACKED = 400 * 1024 * 1024
 MAX_JSON = 20 * 1024 * 1024
 MAX_SKEW_S = 120
 MAX_WINDOW_S = 600
+MAX_PHONES = 20
+PAIRING_S = 330  # a little more than the broker waits (pairing.PAIRING_TTL_S)
 BUILD_LIMIT_S = 15 * 60
 HEALTH_LIMIT_S = 150
 COMMITS_SHOWN = 60
@@ -183,6 +192,55 @@ def check_approval(config: dict, request: dict, *, now: int, used: dict) -> dict
     if approval["id"] in used:
         raise Refused("the approval was used before")
     return approval
+
+
+# -- which phones ------------------------------------------------------------------
+
+ENDORSEMENT = {
+    "v": int, "kind": str, "device_id": str, "name": str, "public_key": str, "enc_public_key": str, "device_kind": str,
+    "machine_id": str, "endorser_id": str, "endorsed_at": int,
+}
+
+
+def usable_key(public_key: str) -> bool:
+    try:
+        return len(raw := b64u(public_key)) == 65 and raw[0] == 4
+    except (ValueError, TypeError):
+        return False
+
+
+def vouched_for(config: dict, given: object) -> dict:
+    """The phone a phone of this list signed for: its owner scanned the new one's code from its screen, and used Face ID.
+
+    That is the signature which also makes the new phone an approver of sign-ins
+    (`endorsement` in src/agent_auth/approvals/devices.py). The broker hands it over and cannot make one.
+    """
+    e, sig = (given.get("endorsement"), given.get("sig")) if isinstance(given, dict) else (None, None)
+    if not isinstance(e, dict) or not isinstance(sig, str) or set(e) != set(ENDORSEMENT) or any(type(e[k]) is not t for k, t in ENDORSEMENT.items()):
+        raise Refused("that is not a phone another phone signed for")
+    if e["v"] != 1 or e["kind"] != "approver_endorsement" or e["device_kind"] != "phone" or not usable_key(e["public_key"]) or not 1 <= len(e["device_id"]) <= 64:
+        raise Refused("only a phone can be signed for here")
+    signer = next((a for a in config["approvers"] if a["device_id"] == e["endorser_id"]), None)
+    if signer is None or e["endorser_id"] == e["device_id"]:
+        raise Refused("the phone that signed may not update this computer itself")
+    if not verify(signer["public_key"], canonical(e), sig):
+        raise Refused("the signature is not that phone's")
+    if any(r["public_key"] == e["public_key"] and e["endorsed_at"] <= r["at"] for r in config.get("removed", [])):
+        raise Refused("that phone was removed after it was signed for")
+    return {"device_id": e["device_id"], "name": printable(e["name"]), "public_key": e["public_key"]}
+
+
+def with_phone(config: dict, phone: dict) -> dict:
+    others = [a for a in config["approvers"] if a["device_id"] != phone["device_id"]]
+    if len(others) >= MAX_PHONES:
+        raise Refused(f"{MAX_PHONES} phones may update this computer already")
+    return {**config, "approvers": [*others, phone], "removed": [r for r in config.get("removed", []) if r["public_key"] != phone["public_key"]]}
+
+
+def without_phone(config: dict, device_id: str, now: int) -> dict:
+    """Taking one off needs no signature: the broker could as well not pass on what that phone says."""
+    gone = [{"public_key": a["public_key"], "at": now} for a in config["approvers"] if a["device_id"] == device_id]
+    return {**config, "approvers": [a for a in config["approvers"] if a["device_id"] != device_id], "removed": [*config.get("removed", []), *gone][-100:]}
 
 
 # -- files -------------------------------------------------------------------------
@@ -302,6 +360,9 @@ class Machine:
              f"{base}/repos/{self.c['repo']}/{path}"],
             limit_s=130, limit_out=limit,
         )
+
+    def write_config(self, config: dict) -> None:
+        write_file(CONFIG, json.dumps(config, indent=2).encode(), 0o644)
 
     def clear_build(self) -> None:
         """An empty folder for the build account, and none of its programs left that could write there later."""
@@ -906,8 +967,30 @@ class Updater:
         # Started with nothing to do, it repeats what the last run told the phone.
         self.save("idle", error)
 
+    def phones(self, request: dict) -> None:
+        """Phones another phone signed for, and phones that were removed. In this order: one may have signed before it was."""
+        new = self.c
+        add, gone = (v if isinstance(v := request.get(k), list) else [] for k in ("add", "gone"))
+        for given in add[:MAX_PHONES]:
+            try:
+                new = with_phone(new, vouched_for(new, given))
+            except Refused as e:
+                print(f"phones: {e}", file=sys.stderr, flush=True)
+        for device_id in gone[:MAX_PHONES]:
+            if isinstance(device_id, str) and any(a["device_id"] == device_id for a in new["approvers"]):
+                new = without_phone(new, device_id, int(self.clock()))
+        if new != self.c:
+            self.m.write_config(new)
+            self.c = self.m.c = new
+
     def handle(self, request: dict) -> None:
         kind = request.get("kind")
+        if kind == "phones":
+            try:
+                self.phones(request)
+            except Exception as e:  # noqa: BLE001 - as below; what the phone was last told about updates stays
+                print(f"phones: {e!r}", file=sys.stderr, flush=True)
+            return
         error = ""
         try:
             if kind == "check":
@@ -964,6 +1047,7 @@ def run() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0  # another is at work, and looks again before it ends
+    config = load_config()  # as it is now that nobody else changes it
     me = Path(__file__).read_bytes()
     updater = Updater(config)
     updater.recover()
@@ -980,6 +1064,109 @@ def run() -> int:
             if replaced():
                 return 0
     return 0
+
+
+# -- pairing (a person at the computer, with sudo) ---------------------------------------
+
+DRAW = "import io,sys,qrcode;q=qrcode.QRCode(border=1);q.add_data(sys.stdin.read());o=io.StringIO();q.print_ascii(out=o,invert=True);sys.stdout.buffer.write(o.getvalue().encode())"
+OFFER = ("v", "relay", "mailbox", "device_token", "broker_id", "broker_pub", "broker_machine")
+SCANNED = ("device_id", "name", "public_key", "enc_public_key", "kind", "machine_id")
+
+
+@contextlib.contextmanager
+def alone(config: dict, wait: bool = True):
+    """While nothing else of the updater is at work."""
+    fd = os.open(Path(config["state"]) / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except OSError:
+            raise Refused("an update is under way here. Try again in a few minutes") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def own_offer(link: str, secret: str) -> str:
+    """The broker's pairing code with a secret the broker does not know."""
+    start = "agentauth://pair#"
+    try:
+        body = json.loads(b64u(link[len(start):])) if link.startswith(start) else None
+        body = {k: body[k] for k in OFFER}
+    except (ValueError, KeyError, TypeError):
+        raise Refused("the broker gave no pairing code that can be used") from None
+    text = json.dumps({**body, "secret": secret}, separators=(",", ":")).encode()
+    return start + base64.urlsafe_b64encode(text).decode().rstrip("=")
+
+
+def scanned(secret: str, given: object) -> dict | None:
+    """The device that scanned the code with this secret in it, or None. The same proof as in src/agent_auth/pairing.py."""
+    if not isinstance(given, dict) or not isinstance(given.get("proof"), str):
+        return None
+    device = {"kind": "phone", "machine_id": "", **{k: given[k] for k in SCANNED if k in given}}
+    if set(device) != set(SCANNED) or not all(isinstance(v, str) for v in device.values()):
+        return None
+    try:
+        want = hmac.new(b64u(secret), canonical(device), hashlib.sha256).digest()
+        return device if hmac.compare_digest(want, b64u(given["proof"])) else None
+    except (ValueError, Refused):
+        return None
+
+
+def pair(argv: list[str]) -> int:
+    """Pair a phone, and let it approve updates in the same scan.
+
+    The broker does the pairing. Only the secret in the code on the screen is
+    made here, and the broker gets it after a phone has answered: until then it
+    could not name a phone of its own, and afterwards that no longer matters.
+    """
+    config = load_config()
+    machine, who = Machine(config), pwd.getpwnam(config["service_user"])
+    secret = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    broker = subprocess.Popen(
+        [str(machine.prefix / "bin/agent-auth"), "pair", "--witness"], cwd="/", env={"PATH": CLEAN_PATH, "HOME": who.pw_dir, "LANG": "C.UTF-8"},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        user=who.pw_uid, group=who.pw_gid, extra_groups=[], start_new_session=True, umask=0o077,
+    )
+    end = time.monotonic() + PAIRING_S
+    allowed = None
+    try:
+        while line := broker.stdout.readline(MAX_REQUEST):
+            word, _, rest = line.decode("utf-8", "replace").rstrip("\n").partition(" ")
+            if word == "@offer":
+                link = own_offer(rest, secret)
+                with alone(config, wait=False):
+                    # Drawn by an account that is neither the broker's nor the agent's.
+                    machine.clear_build()
+                    code = machine.as_builder([str(machine.prefix / "venv/bin/python"), "-I", "-c", DRAW], stdin=link.encode()).decode("utf-8", "replace")
+                print("Scan this with the agent-auth app (Pair a computer). The phone can then approve sign-ins and updates here.\n")
+                print("".join(c for c in code if c in " \u00a0\u2580\u2584\u2588\n"))
+                print(*([link] if "--link" in argv else []), "Waiting for the phone...", sep="\n", flush=True)
+            elif word == "@device":
+                try:
+                    device = scanned(secret, json.loads(rest)) if time.monotonic() < end else None
+                except (ValueError, RecursionError):
+                    device = None
+                if device and device["kind"] == "phone" and usable_key(device["public_key"]) and allowed is None:
+                    allowed = {"device_id": device["device_id"], "name": printable(device["name"]), "public_key": device["public_key"]}
+                    with alone(config):
+                        machine.write_config(with_phone(load_config(), allowed))
+                broker.stdin.write((secret if device else "").encode() + b"\n")
+                broker.stdin.flush()
+            else:
+                print(printable(line.decode("utf-8", "replace").rstrip("\n"), 400), flush=True)
+        result = broker.wait(10)
+    except (Refused, OSError, subprocess.TimeoutExpired) as e:
+        print(f"Not paired: {e}.", file=sys.stderr)
+        result = 1
+    except KeyboardInterrupt:
+        result = 130
+    finally:
+        if broker.poll() is None:
+            os.killpg(broker.pid, signal.SIGKILL)
+    if allowed:
+        print(f"{allowed['name']} (code {key_code(allowed['public_key'])}) may approve updates of this computer, each with Face ID.")
+    return result
 
 
 # -- setting it up (the installer, as root) -------------------------------------------
@@ -1007,15 +1194,17 @@ def printable(text: str, limit: int = 80) -> str:
 
 
 def enroll(argv: list[str]) -> int:
-    """Write the settings. Reads the broker's list of phones on stdin; keeps the one whose code was typed by the person.
+    """Write the settings, with the phones that were allowed before.
 
-    The list comes from the broker's account. What makes it trustworthy is the
-    code: it is shown by the phone, on its own screen, and typed here.
+    With --code, instead of those the phone whose code was typed by the person.
+    The broker's list of phones comes on stdin, from the broker's account. What
+    makes one of them trustworthy is the code: it is shown by the phone, on its
+    own screen, and typed here. The rest of that list is not believed.
     """
     import argparse
 
     p = argparse.ArgumentParser(prog="updater.py enroll")
-    p.add_argument("--code", default="", help="the code the phone shows; without it, keep the phone enrolled before")
+    p.add_argument("--code", default="", help="the code the phone shows; without it, keep the phones allowed before")
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--commit", default="")
     p.add_argument("--parts", default="{}", help="what `build` printed")
@@ -1039,16 +1228,14 @@ def enroll(argv: list[str]) -> int:
                 "No phone paired with this computer has that code. In the app: the computer, then Updates. "
                 "The phone has to be paired first."
             )
-            if not kept_phone:
-                raise SystemExit(trouble)
-            config["approvers"] = kept_phone  # and all the rest is written below: the code here did change
+            config["approvers"] = kept_phone or []  # and all the rest is written below: the code here did change
         else:
             d = found[0]
             config["approvers"] = [{"device_id": str(d["device_id"]), "name": printable(str(d["name"])), "public_key": d["public_key"]}]
-    elif kept_phone:
-        config["approvers"] = kept_phone
     else:
-        raise SystemExit("Say which phone may update this computer: --updates-from CODE")
+        config["approvers"] = kept_phone or []
+    if old.get("broker_id") == broker_id and old.get("removed"):
+        config["removed"] = [r for r in old["removed"] if r["public_key"] not in {a["public_key"] for a in config["approvers"]}]
     config["broker_id"] = broker_id
     config["service_gid"] = pwd.getpwnam(config["service_user"]).pw_gid
     CONFIG.parent.mkdir(exist_ok=True)
@@ -1064,7 +1251,12 @@ def enroll(argv: list[str]) -> int:
     }).encode())
     assert (prefix / "updater/updater.py").exists()
     Updater(config).save()
-    who = f"{printable(config['approvers'][0]['name'])} (code {key_code(config['approvers'][0]['public_key'])})"
+    if not config["approvers"]:
+        if trouble:
+            raise SystemExit(trouble)
+        print("    no phone may approve updates of this computer yet; pairing one with `agent-auth pair` allows it")
+        return 0
+    who = " or ".join(f"{printable(a['name'])} (code {key_code(a['public_key'])})" for a in config["approvers"])
     if trouble:
         raise SystemExit(f"{trouble} {who} may still update it, as before.")
     print(f"    this computer updates only when {who} approves it")
@@ -1116,11 +1308,11 @@ def main(argv: list[str]) -> int:
         return 0
     if command == "build":
         return build(*argv[1:])
-    if command in ("run", "enroll"):
+    if command in ("run", "enroll", "pair"):
         if os.geteuid() != 0:
-            print("This runs as root, started by the system.", file=sys.stderr)
+            print("This runs as root.", file=sys.stderr)
             return 1
-        return run() if command == "run" else enroll(argv[1:])
+        return run() if command == "run" else {"enroll": enroll, "pair": pair}[command](argv[1:])
     print(__doc__)
     return 2
 

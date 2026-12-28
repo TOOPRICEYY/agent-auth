@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agent_auth import separate
 from agent_auth.approvals.canonical import b64u_decode
+from agent_auth.approvals.devices import RegistryCorrupt, endorsement
 
 MAX_STATUS = 512 * 1024
 
@@ -71,6 +72,52 @@ def leave(settings: dict, request: dict) -> None:
         os.rename(draft, inbox / draft.name)
     finally:
         draft.unlink(missing_ok=True)
+
+
+def pair_command() -> list[str] | None:
+    """How a person here pairs a phone so that it may approve updates as well, or None where updates are not set up."""
+    settings = config()
+    if settings is None or not (settings.get("prefix") and settings.get("python")):
+        return None
+    program = Path(settings["prefix"]) / "updater/updater.py"
+    return ["sudo", settings["python"], "-I", str(program), "pair"] if program.is_file() else None
+
+
+def vouched_phones(settings: dict, devices) -> list[dict]:
+    """Phones that a phone on the updater's list signed for, and that are not on it yet, each after its signer.
+
+    The updater checks the signatures itself; what is left out here only saves it work.
+    """
+    may = {a["device_id"]: a["public_key"] for a in settings["approvers"]}
+    removed = {r["public_key"]: r["at"] for r in settings.get("removed", [])}
+    waiting = [
+        d for d in devices.list()
+        if d.kind == "phone" and d.endorsement_sig and may.get(d.device_id) != d.public_key and d.endorsed_at > removed.get(d.public_key, -1)
+    ]
+    out: list[dict] = []
+    while ready := [d for d in waiting if (by := devices.known(d.endorser_id)) and may.get(d.endorser_id) == by.public_key]:
+        for d in ready:
+            out.append({"endorsement": endorsement(d, d.endorser_id, d.endorsed_at), "sig": d.endorsement_sig})
+            may[d.device_id] = d.public_key
+            waiting.remove(d)
+    return out
+
+
+def tell_phones(devices, gone: list[str] = ()) -> bool:
+    """Have the updater's list of phones follow the broker's, as far as it can check. True if something was handed over."""
+    try:
+        settings = config()
+        if settings is None:
+            return False
+        listed = {a["device_id"] for a in settings["approvers"]}
+        request = {"kind": "phones", "add": vouched_phones(settings, devices)[:10], "gone": [i for i in gone if i in listed]}
+        if not request["add"] and not request["gone"]:
+            return False
+        leave(settings, request)
+        return True
+    except (OSError, KeyError, RegistryCorrupt) as e:
+        print(f"the updater was not told about a phone: {e!r}", file=sys.stderr, flush=True)
+        return False
 
 
 def managed_extension() -> Path | None:

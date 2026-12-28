@@ -25,7 +25,7 @@ Two separate things now have to agree:
 |---|---|---|
 | the agent, or any program running as you | nothing here | start, choose or change an update |
 | the relay or the network | delay or drop messages | forge or alter an approval |
-| the broker's account | ask the updater to look; hand it messages, which it checks; describe an update wrongly to the phone | install anything; hide from the phone that a version is not on the branch, since the phone asks GitHub too |
+| the broker's account | take a phone off the updater's list; ask the updater to look; hand it messages, which it checks; describe an update wrongly to the phone | install anything; put a phone on that list; hide from the phone that a version is not on the branch, since the phone asks GitHub too |
 | the GitHub repository | offer a bad version, with a friendly title | install it, unless you approve it |
 | the phone, unlocked by you | install what is on the branch | install anything else |
 
@@ -75,9 +75,9 @@ and keeps it or goes back.
 
 Things that were decided on purpose:
 
-- **The updater does not believe the broker.** It has its own copy of your
-  phone's public key, from setup. A broker that was taken over cannot use
-  updates to become root. An update does not clean up after one, though: it
+- **The updater does not believe the broker.** It has its own list of phones,
+  and a phone gets on it only with a proof the broker cannot make (see "Which
+  phones"). A broker that was taken over cannot use updates to become root. An update does not clean up after one, though: it
   replaces the code, and what an intruder left in the broker's own account
   (its data files, other programs, jobs with cron) can outlast it. If you
   think the broker was taken over, remove its account and set up again.
@@ -103,28 +103,55 @@ Things that were decided on purpose:
   now pinned too (`requirements-build.lock`); before, pip fetched whatever
   version of setuptools was newest and ran it.
 
-## Set it up, once
+## Which phones
 
-You need separate-user mode ([SEPARATE_USER.md](SEPARATE_USER.md)) and a phone
-that is paired. On the phone open the computer, then **Updates**: it shows a
-code of 16 letters for its own key and the command to run at the computer:
+A phone you trust with sign-ins can approve updates too, each with Face ID.
+There is nothing separate to set up. In separate-user mode
+([SEPARATE_USER.md](SEPARATE_USER.md)) the installer puts the updater in
+place, and a phone gets on its list in one of two ways:
+
+1. **You pair it at the computer:** `agent-auth pair`, your password, scan. The
+   code on the screen holds a one-time secret. Here the updater makes it, not
+   the broker, and the phone's answer proves that it saw that secret. The
+   broker gets the secret only after a phone has answered, so it cannot answer
+   in a phone's place. A phone that was paired before gets on the list by
+   scanning such a code again; nothing else changes for it.
+2. **A phone on the list confirms it.** A second phone counts for sign-ins only
+   once the first one has scanned the code on its screen and signed for its key
+   ("Devices" in the app). The updater checks the same signature itself.
+   Phones confirmed before the computer had this version get on the list when
+   their Updates screen is opened.
+
+The broker's own list of paired phones is not enough. If the updater believed
+it, a broker that was taken over could add a phone of its own and with it
+become root. A phone that is removed comes off the updater's list as well, and
+an older signature does not bring it back.
+
+What this rests on:
+
+- Whoever can see the screen while you pair could scan the code before you do.
+  Pairing prints the name and the code of the phone it allowed: if that is not
+  yours, remove it (`agent-auth devices --remove`) and find out who it was.
+- A phone's signature for another phone does not name the computer. One that you
+  confirmed on another computer of yours could be put on this one's list too.
+- The broker can take phones off the list, also yours. That stops updates, as it
+  could anyway by not passing on what your phone says. Pairing again at the
+  computer mends it.
+- Macs approve sign-ins but not updates.
+
+`--no-updates` for the installer leaves the updater out. To bring a computer up
+to date from a version before this, or where only the 16-letter code on the
+phone's Updates screen is offered, name the phone from a fresh clone:
 
 ```bash
 git clone https://github.com/TOOPRICEYY/agent-auth && cd agent-auth
 sudo scripts/install-separate-user.sh --updates-from ABCD-EFGH-IJKL-MNOP
 ```
 
-Compare the code with the one on the phone before you press Enter. It is what
-ties the computer to that phone without having to believe anything else on
-the computer. The phone works it out from the key it holds, also when the
-computer runs a version from before this feature, and warns if the computer
-names a different one. Use a fresh clone: this one time, the script you run as root is
-the thing you trust. The installer builds the way the updater does, so a
-broker's account that was taken over before cannot reach into it.
-
-The setting stays when the installer is run again. `--no-updates` turns it
-off. Another phone: run it again with that phone's code, which replaces the
-first. If the phone is lost, this is also the way back.
+That code stands for the phone's key and is worked out on the phone, so it too
+needs no trust in the broker. It replaces the list by that one phone, which is
+what you want after losing one. Use a fresh clone: the script you run as root is
+the thing you trust.
 
 ## The Chrome extension
 

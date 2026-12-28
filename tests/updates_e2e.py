@@ -347,8 +347,8 @@ def main() -> None:
     from agent_auth.updates import key_code
 
     r = install(gh, "--updates-from", "AAAA-BBBB-CCCC-DDDD")
-    assert "NOT FINISHED, updates" in r.stdout and not CONFIG.exists(), r.stdout
-    said("a code that no paired phone shows switches nothing on")
+    assert "NOT FINISHED, updates" in r.stdout and json.loads(CONFIG.read_text())["approvers"] == [], r.stdout
+    said("a phone the broker lists, and a code that no paired phone shows, allow nobody to update")
     install(gh, "--updates-from", key_code(phone.public_key))
     config = json.loads(CONFIG.read_text())
     assert [a["public_key"] for a in config["approvers"]] == [phone.public_key]
@@ -380,6 +380,12 @@ def main() -> None:
     for path in (CONFIG, PREFIX / "updater/updater.py", PREFIX / "chrome-extension/manifest.json", PREFIX / "versions"):
         assert as_user(AGENT, "test", "-w", path, check=False).returncode, path
         assert as_user(SERVICE, "test", "-w", path, check=False).returncode, path
+    # Nor can the broker's put a phone of its own on the list.
+    mine = Phone("dev_mine", "iPhone")
+    claim = {"v": 1, "kind": "approver_endorsement", "device_id": mine.device_id, "name": mine.name, "public_key": mine.public_key, "enc_public_key": mine.enc_public_key,
+             "device_kind": "phone", "machine_id": "", "endorser_id": phone.device_id, "endorsed_at": int(time.time())}
+    slip_in({"kind": "phones", "add": [{"endorsement": claim, "sig": signing.sign(mine.key, claim)}]})
+    assert [a["public_key"] for a in json.loads(CONFIG.read_text())["approvers"]] == [phone.public_key]
     said("neither the agent's account nor the broker's can change the updater, its settings or the installed files")
 
     assert pc.check()["offer"] is None

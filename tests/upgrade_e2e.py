@@ -44,6 +44,8 @@ from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from fakesite import PASSWORD, USERNAME, Site  # noqa: E402
 from test_import import fido_entry  # noqa: E402
 
+from agent_auth.approvals.signing import public_key_b64u  # noqa: E402
+from agent_auth.pairing import new_secret, proof  # noqa: E402
 from agent_auth.updates import key_code  # noqa: E402
 
 for name in ("AGENT_AUTH_SYSTEM_CONFIG", "AGENT_AUTH_HOME"):
@@ -259,6 +261,62 @@ def sign_ins(m: Machine, site: Site, key_site: Site, phone: w.VirtualPhone, wher
             m.chrome = None
 
 
+def allowed_phones() -> list[str]:
+    return [a["name"] for a in json.loads((CONFIG / "update.json").read_text())["approvers"]]
+
+
+def pair_at_the_computer(phone: w.VirtualPhone) -> str:
+    """What `agent-auth pair` runs once the person gave their password, and the phone scanning the code."""
+    said = w.as_agent(f"PATH=/nowhere:/usr/bin:/bin {w.B} pair 2>&1", check=False).stdout  # no password here: it only says what it would run
+    settings = json.loads((CONFIG / "update.json").read_text())
+    command = [settings["python"], "-I", "/opt/agent-auth/updater/updater.py", "pair"]
+    assert "sudo " + " ".join(command) in said, said
+    p = subprocess.Popen([*command, "--link"], cwd="/", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = []
+    for line in p.stdout:
+        lines.append(line)
+        if line.startswith("agentauth://pair#"):
+            link = line.strip()
+            offer = json.loads(base64.urlsafe_b64decode(link.partition("#")[2] + "=="))
+            # First somebody who knows all the broker knows, but has not seen this code.
+            mine = {"device_id": "dev_mine", "name": "iPhone", "public_key": public_key_b64u(ec.generate_private_key(ec.SECP256R1())), "enc_public_key": "", "kind": "phone", "machine_id": ""}
+            httpx.post(f"http://127.0.0.1:8787/v1/mailboxes/{offer['mailbox']}/pairing", headers={"Authorization": f"Bearer {offer['device_token']}"},
+                       json={**mine, "proof": proof(new_secret(), **mine)}, trust_env=False).raise_for_status()
+        elif line.startswith("Rejected"):
+            assert len(allowed_phones()) == 2
+            phone.pair(link)
+    assert p.wait(60) == 0 and any("\u2588" in line for line in lines), "".join(lines)
+    return "".join(lines)
+
+
+def trusted_phones(m: Machine, phone: w.VirtualPhone) -> None:
+    """A phone may approve updates once another one confirmed it, or once it is paired at the computer. Nothing else is asked."""
+    assert len(allowed_phones()) == 1
+    second, third = (w.VirtualPhone(n, w.free_port(), m.ca, "cd" * 32, push="apns") for n in ("second", "third"))
+    w.pair_phone(second)  # the broker's own way, which the updater does not hear of
+    assert len(allowed_phones()) == 1
+    grant = subprocess.Popen(["sudo", "-H", "-u", w.SERVICE, w.B, "devices", "--grant", second.state()["device_id"]], cwd="/",
+                             stdout=open(w.OUT / "grant.log", "w"), stderr=subprocess.STDOUT)
+    phone.scan(second.card())
+    phone.decide(phone.wait_for("transfer", timeout=60)["id"])
+    assert grant.wait(60) == 0, (w.OUT / "grant.log").read_text()
+    if not SERVICES:
+        w.run([json.loads((CONFIG / "update.json").read_text())["python"], "-I", "/opt/agent-auth/updater/updater.py", "run"])
+    w.until(lambda: len(allowed_phones()) == 2, 60, "the updater to take up the second phone")
+    assert second.admin("updates.status", interactive=True)["result"]["you_may"]
+    said("a second phone may approve updates once the first one confirmed it")
+    out = pair_at_the_computer(third)
+    assert "may approve updates of this computer" in out and len(allowed_phones()) == 3, out
+    said("a phone paired at the computer may approve updates, from the same scan")
+    for p in (second, third):
+        w.as_service("devices", "--remove", p.state()["device_id"])
+        if not SERVICES:
+            w.run([json.loads((CONFIG / "update.json").read_text())["python"], "-I", "/opt/agent-auth/updater/updater.py", "run"])
+        p.close()
+    w.until(lambda: len(allowed_phones()) == 1, 60, "the updater to take the removed phones off")
+    said("phones that are removed may not approve updates any more")
+
+
 def main() -> None:
     assert os.geteuid() == 0
     expect_a_step_within(600)
@@ -352,6 +410,7 @@ def main() -> None:
     status = phone.admin("updates.status")["result"]
     assert "NOT SET UP" not in json.dumps(status).upper() and (CONFIG / "update.json").exists() and all(u.exists() for u in UPDATER), status
     said("upgraded: updates from the phone are switched on, and the phone sees them")
+    trusted_phones(m, phone)
     before = holds()
 
     # And back, by hand.

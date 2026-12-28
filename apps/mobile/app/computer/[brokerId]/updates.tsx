@@ -9,7 +9,7 @@ import { AdminRefused } from "@/admin/client";
 import { explain, useComputer, useRead, useWrite } from "@/admin/hooks";
 import { loadIdentity } from "@/storage/identity";
 import { computerLabel } from "@/storage/pairingStore";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, keyCode, otherCode, readStatus, short, testsSaid, whyNot } from "@/updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, INSTALL_LIMIT_S, buildApproval, cautions, extensionLine, installing, keyCode, otherCode, readStatus, short, testsSaid, whoMay, whyNot } from "@/updates/updates";
 import { Banner, Button, Heading, Row, ago, styles } from "@/ui/controls";
 import { useTheme } from "@/ui/theme";
 
@@ -168,9 +168,13 @@ export default function Updates() {
           <Heading>Installed</Heading>
           <Row title={`Version ${short(s.installed?.commit)}`} detail={s.installed?.at ? `Since ${ago(s.installed.at)}` : undefined} />
           <Row title="Updates come from" detail={`${s.repo}, ${s.branch} branch`} />
-          <Row title="Who may start one" detail={s.you_may ? "This phone only" : (s.who_may ?? []).join(", ")} />
+          <Row title="Who may start one" detail={whoMay(s)} />
           {s.you_may || !code || lies ? null : (
-            <Text style={{ color: theme.muted }}>This phone can look, but not update. To change that, run the installer at the computer with this phone's code: {code}</Text>
+            <Text style={{ color: theme.muted }}>
+              {s.pair_to_allow
+                ? "This phone can look, but not update yet. To allow it, run “agent-auth pair” at the computer and scan the code it shows with this phone. Nothing you have here is lost."
+                : `This phone can look, but not update. To change that, run the installer at the computer with this phone's code: ${code}`}
+            </Text>
           )}
 
           <Heading>Newer version</Heading>

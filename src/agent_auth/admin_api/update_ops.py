@@ -8,6 +8,8 @@ made early so that the phone gets an answer in words at once.
 
 from __future__ import annotations
 
+import time
+
 from agent_auth import updates
 from agent_auth.admin_api.core import AdminError, Ctx, Scope, op
 from agent_auth.approvals import signing
@@ -23,6 +25,10 @@ def _settings() -> dict:
     if settings is None:
         raise AdminError("not_set_up", "updates from the phone are not set up on this computer")
     return settings
+
+
+def _may(settings: dict, ctx: Ctx) -> bool:
+    return any(a["device_id"] == ctx.device_id and a["public_key"] == ctx.device.public_key for a in settings["approvers"])
 
 
 def _browsers(broker) -> list[dict]:
@@ -44,12 +50,19 @@ def updates_status(broker, args: dict, ctx: Ctx) -> dict:
         from agent_auth import separate
 
         return {"set_up": False, "possible": separate.load() is not None, "your_code": code}
-    mine = any(a["device_id"] == ctx.device_id and a["public_key"] == ctx.device.public_key for a in settings["approvers"])
+    if not _may(settings, ctx) and not updates.status(settings)["waiting"] and updates.tell_phones(broker.devices):
+        # A phone that another one signed for before this computer could follow that. It takes the updater a moment.
+        for _ in range(20):
+            time.sleep(0.25)
+            settings = updates.config() or settings
+            if _may(settings, ctx):
+                break
     return {
         "set_up": True,
         "possible": True,
         "your_code": code,
-        "you_may": mine,
+        "you_may": _may(settings, ctx),
+        "pair_to_allow": updates.pair_command() is not None,
         "who_may": [a["name"] for a in settings["approvers"]],
         **updates.status(settings),
         # From the settings, which only root writes, and after what the updater said.
@@ -74,7 +87,7 @@ def updates_approve(broker, args: dict, ctx: Ctx) -> dict:
     approval, sig = args.get("approval"), args.get("sig")
     if not isinstance(approval, dict) or set(approval) != FIELDS or not isinstance(sig, str) or len(sig) > 200:
         raise AdminError("bad_args", "approval must be a signed update approval")
-    if not any(a["device_id"] == ctx.device_id and a["public_key"] == ctx.device.public_key for a in settings["approvers"]):
+    if not _may(settings, ctx):
         raise AdminError("not_allowed", "this phone may not update this computer")
     try:
         good = approval["device_id"] == ctx.device_id and signing.verify(ctx.device.public_key, approval, sig)
