@@ -736,7 +736,7 @@ def test_the_code_of_one_phone_replaces_the_others_for_good(tmp_path, phone, mon
     assert lost.public_key in {r["public_key"] for r in enroll("--code", updates.key_code(phone.public_key))["removed"]}
 
 
-BROKER = """#!/usr/bin/env python3
+BROKER = """#!{python}
 import json, sys
 sys.path[:0] = {path!r}
 from agent_auth import pairing
@@ -763,7 +763,7 @@ def test_pairing_with_a_broker_that_was_taken_over(tmp_path, phone, monkeypatch,
     device = lambda p, k: {"device_id": p.device_id, "name": p.name, "public_key": p.public_key, "enc_public_key": p.enc_public_key, "kind": k, "machine_id": ""}  # noqa: E731
     (tmp_path / "bin").mkdir()
     program = tmp_path / "bin/agent-auth"
-    program.write_text(BROKER.format(path=[p for p in sys.path if p], devices=json.dumps([device(phone, kind), device(Phone("dev_mine"), "phone"), how]), seen=str(tmp_path / "seen")))
+    program.write_text(BROKER.format(python=sys.executable, path=[p for p in sys.path if p], devices=json.dumps([device(phone, kind), device(Phone("dev_mine"), "phone"), how]), seen=str(tmp_path / "seen")))
     program.chmod(0o755)
     kept = [{**config(), "broker_id": "brk", "prefix": str(tmp_path), "state": str(tmp_path), "service_user": "x"}]
     monkeypatch.setattr(updater, "load_config", lambda: kept[-1])
