@@ -30,11 +30,11 @@ from agent_auth.approvals.models import AgentInfo, Grant, Method
 from agent_auth.approvals.service import ApprovalError, ApprovalService, outcome_of
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus, asks_own_approval
-from agent_auth.auth.detect import asks_for_a_code, detect_settled
+from agent_auth.auth.detect import asks_for_a_code, detect, detect_settled
 from agent_auth.auth.human import HumanMethod
 from agent_auth.auth.named_fields import NamedFields
 from agent_auth.auth.otp import OtpMethod
-from agent_auth.auth.page_step import Steps, hides_an_answer
+from agent_auth.auth.page_step import Steps, asks_more, hides_an_answer
 from agent_auth.auth.passkey import PasskeyMethod
 from agent_auth.auth.password import PasswordMethod
 from agent_auth.auth.push_2fa import Push2faMethod
@@ -251,6 +251,7 @@ class Orchestrator:
 
         ctx.named = named
         interrupted, reopened, texted = 0, False, False
+        watched = 0  # how many steps had been taken when the page was last watched for one more
         try:
             for _ in range(MAX_STEPS):
                 linked_to = self.links.code_addresses(account.origin) if self.links else []  # the owner may link one while asked
@@ -272,6 +273,12 @@ class Orchestrator:
                         continue
                     if went:
                         return done("needs_human", went.stuck, second_step=True, wants=f"something that could not be finished from the phone: {went.stuck}")
+                if ask_owner and entered and watched < len(steps) and challenge in (Challenge.NONE, Challenge.UNKNOWN) and not await asks_for_a_code(page):
+                    # Perhaps only the page between two steps. Once for each: what comes then is looked at like any other.
+                    watched = len(steps)
+                    if await asks_more(page, steps[-1] in ("asked:advanced", "push_2fa:advanced")):
+                        continue
+                    challenge = await detect(page, entered=True)
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
 

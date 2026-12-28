@@ -89,6 +89,7 @@ async function send() { await api("/api/send-text", {}); show(`""" + _SIX + """`
 _TELL = """
 const told = (what) => api("/api/told", { what }), later = (h) => setTimeout(() => { app.innerHTML = h; }, 400);
 const question = `<h1>One last thing</h1><form onsubmit="told(this.p.value);later('<h1>Welcome back</h1><p>Your invoices</p>');return false"><label>What was your first pet's name?<input type="password" name="p"></label><button>Submit</button></form>`;"""
+_NUMBER = '<h1>Check your phone</h1><p>Open the Acme app, and tap this number to sign in:</p><div style="font-size:48px">47</div>'
 TEXT_ME = {
     # accounts.ebay.com, as seen on 2026-12-22: one document throughout, a list where only the words beside the round
     # button work, and one button whose name follows the choice.
@@ -145,6 +146,18 @@ function agree() { show(`<h1>Get a text</h1><p>Message rates may apply.</p><butt
     # Goes on when the test says so (home()), as when the owner taps the number in the site's own app.
     "app": '<div id="app"><h1>Check your phone</h1><p>Open the Acme app, and tap this number to sign in:</p><div style="font-size:48px">47</div><p>Expires in <span id=t>60</span> seconds</p></div>' + COMMON + _SHOW + _TELL
     + "setInterval(() => { if (window.t) t.textContent -= 1; }, 1000);</script>",
+    # Between a yes given elsewhere and the box for the texted code, a page that asks for nothing. go() is the yes.
+    **{f"between-{name}": f'<div id="app">{first}</div>' + COMMON + _SHOW + _TELL + """
+      const code = `<h1>Enter your code</h1><p>We sent a text message to •••12.</p><form><label>Code<input name=c inputmode=numeric autocomplete=one-time-code></label><button>Verify</button></form>`;
+      const go = () => { app.innerHTML = between; setTimeout(() => { app.innerHTML = code; app.querySelector("form").onsubmit = (e) => { e.preventDefault(); told(e.target.c.value); home(); }; }, 6000); };
+      const between = """ + repr(between) + ";" + ("go();" if not first else "") + "</script>"
+      for name, first, between in (
+        ("words", _NUMBER, "<h1>Thanks</h1><p>You approved the request.</p>"),
+        ("spinner", _NUMBER, "<p>Loading...</p>"),
+        ("nothing", _NUMBER, ""),
+        ("no-number", "<h1>Check your phone</h1><p>Open the Acme app and approve the request.</p>", "<h1>One moment please</h1>"),
+        ("login", "", "<h1>One moment please</h1>"),  # right after the password
+      )},
     # A link in a mail, with a clock and a button that wakes up; opened after a while.
     "link": '<div id="app"><h1>Check your inbox</h1><p>We sent a sign-in link to g•••@x.example.</p><p>Resend in <span id=t>4</span> seconds</p><button id=again disabled>Resend (4s)</button></div>' + COMMON + _SHOW + _TELL
     + """let n = 4; const tick = setInterval(() => { n -= 1; t.textContent = n; again.textContent = n > 0 ? `Resend (${n}s)` : "Resend"; again.disabled = n > 0; if (n <= 0) clearInterval(tick); }, 1000); setTimeout(() => home(), 22000);</script>""",

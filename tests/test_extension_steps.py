@@ -48,6 +48,32 @@ def test_a_yes_in_the_sites_own_app_needs_no_answer_here(rig):  # noqa: F811
     assert answer["status"] == "filled" and not rig.pending_ids(), answer
 
 
+@pytest.mark.parametrize("says_done", [True, False], ids=["done-on-the-phone", "seen-by-itself"])
+@pytest.mark.parametrize("page", ["words", "spinner", "nothing", "no-number"])
+def test_a_texted_code_wanted_some_time_after_a_yes_elsewhere_is_asked_for(rig, page, says_done):  # noqa: F811
+    answer, first = start(rig, f"/text/between-{page}")
+    wait = asked(rig, first.request.id)
+    assert wait.ask.kind == "wait"
+    if says_done:
+        rig.phone_answers()
+        rig.page.wait_for_timeout(s(17_000))  # said before the site had heard of it
+        assert not answer
+    rig.page.evaluate("go()")
+    code = asked(rig, first.request.id, wait.id)
+    assert code.methods == ["otp"] and code.follows and not answer
+    rig.phone_answers(otp="482913")
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled" and told(rig) == ["482913"] and not rig.pending_ids(), answer
+
+
+def test_a_code_wanted_some_time_after_the_password_is_asked_for(rig):  # noqa: F811
+    answer, first = start(rig, "/text/between-login")
+    code = rig.phone_answers_code(first, answer, otp="482913").request
+    assert code.methods == ["otp"] and code.follows
+    until(lambda: answer, 40, "the agent's answer")
+    assert answer["status"] == "filled" and told(rig) == ["482913"], answer
+
+
 def test_a_page_that_goes_on_before_its_question_reached_the_broker(rig):  # noqa: F811
     launcher, asked = rig.tmp / "native-host", rig.tmp / "asked"
     as_it_was = launcher.read_text()
