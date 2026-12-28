@@ -142,7 +142,8 @@ What this rests on:
 - Macs approve sign-ins but not updates.
 
 `--no-updates` for the installer leaves the updater out, also on later runs,
-until `--updates`. To bring a computer up
+until `--updates`. That forgets the updater's list, removals too, so unpair a
+lost phone first rather than only replacing it. To bring a computer up
 to date from a version before this, or where only the 16-letter code on the
 phone's Updates screen is offered, name the phone from a fresh clone:
 

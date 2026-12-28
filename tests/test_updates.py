@@ -714,19 +714,26 @@ def test_the_code_of_one_phone_replaces_the_others_for_good(tmp_path, phone, mon
     me = __import__("pwd").getpwuid(os.getuid()).pw_name
 
     def enroll(*args):
-        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"broker_id": "brk", "phones": both})))
-        updater.enroll([*args, "--set", f"prefix={tmp_path}", "--set", f"state={tmp_path}", "--set", f"service_user={me}"])
-        return json.loads(file.read_text())
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"broker_id": said, "phones": both})))
+        result = updater.enroll([*args, "--set", f"prefix={tmp_path}", "--set", f"state={tmp_path}", "--set", f"service_user={me}"])
+        return {**json.loads(file.read_text()), "result": result}
 
+    said = "brk"
     assert len(enroll()["approvers"]) == 2  # the installer run again
     c = enroll("--code", updates.key_code(phone.public_key))
     assert [a["public_key"] for a in c["approvers"]] == [phone.public_key]
     with pytest.raises(updater.Refused, match="removed"):
         updater.vouched_for(c, vouch(phone, lost), NOW + 10**9)
     assert enroll()["removed"] == c["removed"]
-    with pytest.raises(SystemExit, match="No phone paired"):
-        enroll("--code", "AAAA-BBBB-CCCC-DDDD")
+    assert enroll("--code", "AAAA-BBBB-CCCC-DDDD") == {**c, "result": 3}
     assert enroll() == c
+    said = "brk_other"  # a broker that claims another identity gets the list emptied, not the removals
+    other = enroll()
+    assert not other["approvers"] and other["removed"] == c["removed"]
+    # Requests from the broker cannot fill the list so that a phone replaced here goes unrecorded.
+    said = "brk"
+    file.write_text(json.dumps({"broker_id": "brk", "approvers": both, "removed": [{"public_key": str(i), "at": 1} for i in range(updater.MAX_REMOVED)]}))
+    assert lost.public_key in {r["public_key"] for r in enroll("--code", updates.key_code(phone.public_key))["removed"]}
 
 
 BROKER = """#!/usr/bin/env python3

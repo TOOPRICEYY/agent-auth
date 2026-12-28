@@ -160,10 +160,11 @@ start_updater() {  # start the updater's service as it is defined, if it is
     [ -f "$UPDATER_PLIST" ] || return 0
     start_job "$UPDATER_LABEL" "$UPDATER_PLIST"
   elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
-    systemctl daemon-reload
-    systemctl enable agent-auth-updater.service >/dev/null 2>&1
-    systemctl enable --now agent-auth-updater.path >/dev/null 2>&1
-    systemctl start --no-block agent-auth-updater.service
+    # Joined, because "set -e" does not hold in here when the caller looks at the result.
+    systemctl daemon-reload \
+      && systemctl enable agent-auth-updater.service >/dev/null 2>&1 \
+      && systemctl enable --now agent-auth-updater.path >/dev/null 2>&1 \
+      && systemctl start --no-block agent-auth-updater.service
   fi
 }
 
@@ -1095,11 +1096,11 @@ else
   chgrp "$SERVICE_GROUP" "$UPDATE_HOME/outbox"; chmod 750 "$UPDATE_HOME/outbox"
   chown -h "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_HOME/inbox"; chmod 700 "$UPDATE_HOME/inbox"
   RELAY_SET=""; [ "$RELAY" = "1" ] && RELAY_SET="$RELAY_USER"
-  ENROLLED=1
+  ENROLLED=0
   as_owner_apart "$SERVICE_USER" "$VENV_PYTHON" -I -m agent_auth.updates \
       | /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" enroll --code "$UPDATES_FROM" --commit "$VERSION_COMMIT" --parts "$PARTS" \
           --set "prefix=$PREFIX" --set "state=$UPDATE_HOME" --set "python=$PYTHON" --set "service_user=$SERVICE_USER" \
-          --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT" || ENROLLED=0
+          --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT" || ENROLLED=$?
   if [ -f "$CONFIG_DIR/update.json" ]; then
     if [ "$(uname -s)" = "Darwin" ]; then
       cat > "$UPDATER_PLIST" <<PLIST
@@ -1167,9 +1168,10 @@ UNIT
     fi
     start_updater || UPDATE_NOTE="agent-auth itself is installed, but the updater could not be started. Run this again."
   fi
-  if [ ! -f "$CONFIG_DIR/update.json" ]; then
+  # 3: all is set up, but the code typed was no paired phone's.
+  if [ ! -f "$CONFIG_DIR/update.json" ] || { [ "$ENROLLED" != "0" ] && [ "$ENROLLED" != "3" ]; }; then
     UPDATE_NOTE="agent-auth itself is installed, but the updater could not be set up. Run this again."
-  elif [ "$ENROLLED" = "0" ] && [ -z "$UPDATE_NOTE" ]; then
+  elif [ "$ENROLLED" = "3" ] && [ -z "$UPDATE_NOTE" ]; then
     UPDATE_NOTE="agent-auth itself is installed. To let a phone approve updates, run $BINARY pair and scan the code with it."
   fi
 fi

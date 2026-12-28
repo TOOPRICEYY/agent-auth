@@ -243,14 +243,14 @@ def with_phone(config: dict, phone: dict) -> dict:
     return {**config, "approvers": [*others, phone], "removed": [r for r in config.get("removed", []) if r["public_key"] != phone["public_key"]]}
 
 
-def without_key(config: dict, public_key: str, now: int) -> dict:
+def without_key(config: dict, public_key: str, now: int, most: int = MAX_REMOVED) -> dict:
     """That phone is off the list, and what was signed for it until now does not bring it back, whether it was on the list or not.
 
     This needs no signature: the broker could as well not pass on what that phone says. None is ever
     forgotten to make room, or the broker could have an old one forgotten (`vouched_for` stops when it is full).
     """
     removed = [r for r in config.get("removed", []) if r["public_key"] != public_key]
-    if len(removed) < MAX_REMOVED:
+    if len(removed) < most:
         removed.append({"public_key": public_key, "at": now})
     return {**config, "approvers": [a for a in config["approvers"] if a["public_key"] != public_key], "removed": removed}
 
@@ -1141,7 +1141,7 @@ def pair() -> int:
 
     config = load_config()
     signal.signal(signal.SIGALRM, too_late)
-    signal.alarm(PAIRING_S)
+    signal.setitimer(signal.ITIMER_REAL, PAIRING_S, 1)  # and again, should it land where a Refused is dealt with
     machine, who = Machine(config), pwd.getpwnam(config["service_user"])
     secret = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
     broker = subprocess.Popen(
@@ -1228,6 +1228,7 @@ def enroll(argv: list[str]) -> int:
     The broker's list of phones comes on stdin, from the broker's account. What
     makes one of them trustworthy is the code: it is shown by the phone, on its
     own screen, and typed here. The rest of that list is not believed.
+    Returns 3 when the settings are written but that code was nobody's.
     """
     import argparse
 
@@ -1265,12 +1266,13 @@ def enroll(argv: list[str]) -> int:
             config["approvers"] = [{"device_id": str(d["device_id"]), "name": printable(str(d["name"])), "public_key": d["public_key"]}]
     else:
         config["approvers"] = kept_phone or []
-    if old.get("broker_id") == broker_id:
-        now = {a["public_key"] for a in config["approvers"]}
-        config["removed"] = [r for r in old.get("removed", []) if r["public_key"] not in now]
-        for a in kept_phone or []:
+    # Whatever the broker says its identity is: a phone's signature for another names no computer.
+    now = {a["public_key"] for a in config["approvers"]}
+    config["removed"] = [r for r in old.get("removed", []) if r["public_key"] not in now]
+    if args.code and not trouble:
+        for a in old.get("approvers", []):
             if a["public_key"] not in now:  # replaced by the one whose code was typed, because it was lost, say
-                config = without_key(config, a["public_key"], int(time.time()))
+                config = without_key(config, a["public_key"], int(time.time()), sys.maxsize)
     config["broker_id"] = broker_id
     config["service_gid"] = pwd.getpwnam(config["service_user"]).pw_gid
     CONFIG.parent.mkdir(exist_ok=True)
@@ -1288,12 +1290,14 @@ def enroll(argv: list[str]) -> int:
     Updater(config).save()
     if not config["approvers"]:
         if trouble:
-            raise SystemExit(trouble)
+            print(trouble, file=sys.stderr)
+            return 3
         print("    no phone may approve updates of this computer yet; pairing one with `agent-auth pair` allows it")
         return 0
     who = " or ".join(f"{printable(a['name'])} (code {key_code(a['public_key'])})" for a in config["approvers"])
     if trouble:
-        raise SystemExit(f"{trouble} {who} may still update it, as before.")
+        print(f"{trouble} {who} may still update it, as before.", file=sys.stderr)
+        return 3
     print(f"    this computer updates only when {who} approves it")
     return 0
 
