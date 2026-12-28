@@ -14,7 +14,7 @@ from agent_auth.approvals.models import SignedFillRequest, SignedRequest, Verdic
 from agent_auth.auth.base import Challenge
 from agent_auth.auth.detect import _standing, detect
 from conftest import chromium_path, phone_decide_fill
-from portal import FOR_MONEY, HOME, QUIET, WAYS, Portal
+from portal import CODE, FOR_MONEY, HOME, QUIET, WAYS, Portal
 from test_extension_e2e import _SKIP, Rig, until
 
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(_SKIP is not None, reason=_SKIP or "")]
@@ -269,6 +269,36 @@ def test_a_prompt_in_the_sites_own_app_is_waited_for(rig):
     rig.site.approve_all()
     until(lambda: answer, 60, "the agent's answer")
     assert answer["status"] == "signed_in" and rig.pending_ids() == [], answer
+
+
+@pytest.mark.parametrize("says_done", [True, False], ids=["done-on-the-phone", "seen-by-itself"])
+@pytest.mark.parametrize("between", ["<h1>Thanks</h1><p>You approved the request.</p>", "<p>Loading...</p>", ""], ids=["words", "spinner", "nothing"])
+def test_a_texted_code_wanted_some_time_after_that_prompt_is_asked_for(rig, between, says_done):
+    rig.site.yes, rig.site.ways = False, f"""<title>Portal</title><div id="app"><h1>Approve the sign-in</h1><p>We sent a notification. Approve the request on your phone.</p></div>
+<script>const look = setInterval(async () => {{ if ((await (await fetch("/yes")).text()) !== "yes") return; clearInterval(look);
+  app.innerHTML = {between!r}; setTimeout(() => {{ app.innerHTML = {CODE.format(way="text message")!r}; }}, 6000); }}, 300)</script>"""
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}/login")
+    first = rig.phone_answers_session().request.id
+    wait = asked(rig, SignedFillRequest, {first})
+    assert wait.request.ask.kind == "wait"
+    if says_done:
+        reply(rig, wait, fill_answer(rig, wait))
+    rig.site.yes = True
+    code = asked(rig, SignedRequest, {first, wait.request.id})
+    assert code.request.wants_otp and not answer
+    reply(rig, code, rig.phone.decide(code, otp=rig.site.code).model_dump(mode="json"))
+    until(lambda: answer, 60, "the agent's answer")
+    assert answer["status"] == "signed_in" and rig.pending_ids() == [], answer
+
+
+@pytest.mark.parametrize("stuck", ["<p>Loading...</p>", ""], ids=["spinner", "nothing"])
+def test_a_page_that_never_gets_past_its_spinner_is_not_called_signed_in(rig, stuck):
+    rig.site.ways = "<title>Portal</title>" + stuck
+    log = rig.home / "audit.jsonl"
+    before = len(log.read_text().splitlines()) if log.exists() else 0
+    answer = hand_over(rig)
+    ends = [e["event"] for e in map(json.loads, log.read_text().splitlines()[before:]) if e["event"].startswith("login.")]
+    assert ends == ["login.needs_human"] and answer["status"] not in ("signed_in", "filled"), (ends, answer)
 
 
 def test_a_no_to_the_text_or_to_the_code_is_told_as_one(rig):

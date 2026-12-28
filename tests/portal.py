@@ -42,6 +42,7 @@ class Portal:
         self.home = HOME
         self.second_step = True
         self.ways = WAYS
+        self.yes = False  # the owner's, in the site's own app, where a code is wanted after it
         self.clock = ""  # put before every page: Rig has the pages' own timers keep step with the rest (quick.py)
         site = self
 
@@ -72,6 +73,8 @@ class Portal:
                     return self._send(site.ways)
                 if path == "/Authentication/SecondaryValidation/code" and self._sid in site.half:
                     return self._send(CODE.format(way="text message" if site.sent()[-1] == "text" else "e-mail"))
+                if path == "/yes":
+                    return self._send_text("yes" if site.yes else "no")
                 if path == "/approved":
                     return self._send_text("yes" if self._sid in site.full else "no")
                 self._send("", 303, Location="/login")

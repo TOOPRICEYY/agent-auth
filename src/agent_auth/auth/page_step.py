@@ -30,6 +30,10 @@ MOST_MOVES = 3  # how often a page may take its question back by itself
 SLOW_S = 15.0  # longer, while the page still waits for its server
 MOVED_S = 15.0  # how long a page gets to go on after a choice or an answer,
 DONE_S = 45.0  # and after the owner said that it is done elsewhere
+NEXT_S = 10.0  # how long a page that shows neither a question nor a signed-in visitor is watched for its next question,
+NEXT_STEP_S = 20.0  # and after a step of its own, such as a yes in the site's app: more often follows then
+SURE_LOOKS = 1  # looks at which a page has to seem signed in for that watch to end early (detect_settled has seen it settle),
+SURE_STEP_LOOKS = 25  # and after a step of its own
 HOLD_S = 3600.0
 LOOK_S = 0.2
 WAITING_LOOK_S = 0.4  # while the owner is asked, which can take many minutes
@@ -129,7 +133,35 @@ async def is_step(page: Any, found: Found) -> bool:
     except Exception:  # between two pages
         return False
     inputs, choices = bool(found.ask["inputs"]), bool(found.ask["choices"])
+    if found.ask["kind"] == "wait" and not (at["barred"] or at["full"] or at["leaves"]):
+        return True
     return at["second"] or (at["shut"] and not at["barred"] and (not at["full"] or at["notice"]) and (inputs or (at["notice"] and choices)))
+
+
+async def asks_more(page: Any, after_step: bool) -> bool:
+    """Does the page, which asks for nothing now, ask for something after all? Waits for that.
+
+    Between two steps many sites show a page that asks for nothing ("Thanks", "Signing you in", a spinner), or pass
+    through another address, so nothing to see there is no end yet. Only a page that seems signed in ends the watch
+    before its time. nextQuestion in the extension (background.js) does the same.
+    """
+    from agent_auth.auth.base import Challenge
+    from agent_auth.auth.detect import asks_for_a_code, detect, looks_signed_in
+
+    until, asked, sure = time.monotonic() + (NEXT_STEP_S if after_step else NEXT_S), 0, 0
+    while True:
+        settle.check_open(page)
+        more = await detect(page, entered=True) not in (Challenge.NONE, Challenge.UNKNOWN) or await asks_for_a_code(page)
+        if not more:
+            found = await read(page)
+            more = found is not None and await is_step(page, found)
+        asked = asked + 1 if more else 0
+        if asked >= 2:  # twice: not a page on its way out
+            return True
+        sure = sure + 1 if not more and await looks_signed_in(page) else 0
+        if sure >= (SURE_STEP_LOOKS if after_step else SURE_LOOKS) or time.monotonic() >= until:
+            return False
+        await asyncio.sleep(LOOK_S)
 
 
 def _still(text: str) -> str:

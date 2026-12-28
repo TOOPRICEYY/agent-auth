@@ -850,7 +850,12 @@ async function agentFillHere(wish) {
 }
 
 const MOST_ANSWERS = 4; // in one sign-in, whatever the page calls each question
-const MOVED_MS = 15_000; // how long a page gets to go on after a choice, an answer or an approval elsewhere
+const MOVED_MS = 15_000; // how long a page gets to go on after a choice or an answer,
+const DONE_MS = 45_000; // and after the owner said that it is done elsewhere: they may say so before the site has heard of it
+const NEXT_MS = 10_000; // how long a page that shows neither a question nor a signed-in visitor is watched for its next question,
+const NEXT_STEP_MS = 20_000; // and after a step of its own, such as a yes in the site's app: more often follows then
+const SURE_NEXT_LOOKS = 2; // looks at which a page has to seem signed in for that watch to end early (howItWent has seen it calm),
+const SURE_NEXT_STEP_LOOKS = 20; // and after a step of its own
 
 /** What else the page wants at this step, in its own words: { ask, sum, body, likely, documentId }, or null. Of several frames, one that is plainly about signing in. */
 async function readAsk(tabId, origin) {
@@ -877,7 +882,7 @@ async function readAsk(tabId, origin) {
  */
 async function isStep(tabId, origin, found, entered) {
   if (!found || found.likely) return Boolean(found);
-  return Boolean(entered) && (await standingOf(tabId, await look(tabId, origin))).some((s) => s.second || (s.shut && !s.barred && (!s.full || s.notice) && (found.ask.inputs.length > 0 || (s.notice && found.ask.choices.length > 0))));
+  return Boolean(entered) && (await standingOf(tabId, await look(tabId, origin))).some((s) => s.second || (found.ask.kind === "wait" && !s.barred && !s.full && !s.leaves) || (s.shut && !s.barred && (!s.full || s.notice) && (found.ask.inputs.length > 0 || (s.notice && found.ask.choices.length > 0))));
 }
 
 /** The same question, by what it asks for and what there is to choose. Not by all its words: a clock runs down, a button to send it again wakes up. */
@@ -1008,24 +1013,54 @@ async function askInItsWords(wish, found, at, done, before, more = {}) {
   return true;
 }
 
+/**
+ * What the page asks for next, once it does. Between two steps many sites show a page that asks for nothing ("Thanks",
+ * "Signing you in", a spinner), or pass through another address, so nothing to see there is no end yet: only a page that
+ * seems signed in, or that wants the login again, ends the watch before its time.
+ * { at, code } for a code, { at, ways } where it asks how to send one, { at, found } for a step in its own words, or null.
+ */
+async function nextQuestion(tabId, entered, afterStep, stop = () => false) {
+  const until = Date.now() + (afterStep ? NEXT_STEP_MS : NEXT_MS);
+  let last = ""; // what the look before saw: each has to be seen twice, as a page on its way out shows things too
+  let sure = 0;
+  while (!stop()) {
+    const now = await originOf(tabId);
+    if (!now) return null; // closed
+    const loaded = (await chrome.tabs.get(tabId).catch(() => null))?.status === "complete";
+    const shows = loaded && (await mayTouch(now.origin)) ? await look(tabId, now.origin) : [];
+    const page = `${now.origin} ${shows[0]?.documentId}`;
+    let what = "";
+    let next = null;
+    if (shows.some((d) => d.password)) what = "login";
+    else if (shows.some((d) => d.code)) [what, next] = ["code", { at: now.origin, code: true }];
+    else if (shows.length) {
+      const found = await readAsk(tabId, now.origin);
+      if (await isStep(tabId, now.origin, found, entered)) [what, next] = [`step ${found.sum}`, { at: now.origin, found }];
+      if (entered && !afterStep && shows.some((d) => d.texts)) [what, next] = ["ways", { at: now.origin, ways: true }];
+    }
+    if (what && last === `${page} ${what}`) return next;
+    last = what && `${page} ${what}`;
+    const stands = what ? [] : await standingOf(tabId, shows);
+    sure = stands.some((s) => s.signedIn) && !stands.some((s) => s.second || s.shut) ? sure + 1 : 0;
+    if (sure >= (afterStep ? SURE_NEXT_STEP_LOOKS : SURE_NEXT_LOOKS) || Date.now() >= until) return null;
+    await pause(250);
+  }
+  return null;
+}
+
 /** After a step of its own the page shows the next one: a code, another question, or nothing more. */
 async function nextOnPage(wish, tabId, done, before, sent) {
   pointedOut.delete(tabId); // that was for the page before
-  const now = await originOf(tabId);
-  if (now && (await mayTouch(now.origin))) {
-    const at = now.origin;
-    const shows = await watch(tabId, at, DRAW_MS, (d) => (d.length ? d : null)) ?? [];
-    if (shows.some((d) => d.code)) {
-      const step = await tellHost({ type: "agent_step", request: wish.id, url: `${at}/`, sent }).catch(() => null);
-      if (step?.status === "ok") {
-        return askAndFill({ ...wish, origin: at, methods: step.methods, way: undefined, found: undefined }, await chrome.tabs.get(tabId), { origin: at, url: `${at}/` }, done, before);
-      }
-      if (step?.final) return done("not_accepted", `${before}The page now asks for a code. ${step.detail}.`);
-    } else if (!shows.some((d) => d.password)) {
-      const found = await readAsk(tabId, at);
-      if ((await isStep(tabId, at, found, wish.entered)) && (await askInItsWords({ ...wish, tabId }, found, at, done, before))) return;
+  const next = await nextQuestion(tabId, wish.entered, true, () => Boolean(wish.over?.()));
+  if (next?.code) {
+    const { at } = next;
+    const step = await tellHost({ type: "agent_step", request: wish.id, url: `${at}/`, sent }).catch(() => null);
+    if (step?.status === "ok") {
+      return askAndFill({ ...wish, origin: at, methods: step.methods, way: undefined, found: undefined }, await chrome.tabs.get(tabId), { origin: at, url: `${at}/` }, done, before);
     }
-  }
+    if (step?.final) return done("not_accepted", `${before}The page now asks for a code. ${step.detail}.`);
+  } else if (next?.found && (await askInItsWords({ ...wish, tabId }, next.found, next.at, done, before))) return;
+  const now = await originOf(tabId);
   if (now && now.origin !== wish.origin) return await done("unconfirmed", `${before}The tab then went to another address, so how that ended is not known. Look at the tab.`);
   await done("filled", `${before}The page no longer asks for that. That alone does not show that it is signed in: look at the page. If it asks for one more thing, such as new terms to accept, ask with fill=step. Do not send the login again.`);
 }
@@ -1135,7 +1170,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
         if (!(await stillOn(tabId, site.origin))) throw new Error("the tab left the site meanwhile, so nothing was filled");
         why = await answerPage(tabId, site.origin, found, answers);
       }
-      const moved = !why && (await wentOn(tabId, found, MOVED_MS, undefined, found.ask.inputs.length > 0));
+      const moved = !why && (await wentOn(tabId, found, found.ask.inputs.length ? MOVED_MS : DONE_MS, undefined, found.ask.inputs.length > 0));
       if (why === "changed") {
         // Something came up as the answer was typed: terms, a price. The owner sees that first, as it stands now.
         const now = await readAsk(tabId, site.origin);
@@ -1245,9 +1280,16 @@ async function askAndFill(wish, tab, site, done, before = "") {
         status = "not_accepted";
         said = refused === "away" ? `Filled the username and sent it on. The password was not: ${AWAY_SAID.slice(AWAY_SAID.indexOf("that form"))}` : "Filled the username and sent it on, but no password field followed. The site may not know that username, or wants something else first: look at the page. If it does show a password box, ask again and name that box and its button in `fields`. The password was not used and is no longer held.";
       } else {
-        const [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code", from);
+        let [ended, words, asks, ways] = await howItWent(tabId, (await here()) ?? site.origin, filled.at(-1) !== "code", from);
         status = ended;
-        if (asks && ended === "not_accepted") {
+        const entered = wish.entered || filled.includes("password");
+        let next = null;
+        if (ended === "filled" && !asks) {
+          values = {};
+          next = await nextQuestion(tabId, entered, false, () => Boolean(wish.privately && wish.over()));
+          if (next?.code || next?.ways) [asks, ways] = [next.at, next.ways];
+        }
+        if (asks && (ended === "not_accepted" || !filled.includes("password"))) {
           // Mistyped, too old, or a second one is wanted: the owner is asked again, in this same request. The broker counts.
           values = {};
           const step = await tellHost({ type: "agent_step", request: wish.id, url: `${asks}/`, again: true }).catch(() => null);
@@ -1268,13 +1310,7 @@ async function askAndFill(wish, tab, site, done, before = "") {
             return await askAndFill({ ...wish, origin: asks, methods: step.methods, entered: true, way: way && { ...way, agreed: offer } }, now, { origin: asks, url: `${asks}/` }, done, `${said} The page then asked ${ways ? "how to send a code" : "for a code"}. `);
           }
         }
-        if (ended === "filled" && !asks) {
-          values = {};
-          const at = (await originOf(tabId))?.origin;
-          const found = at && (await mayTouch(at)) ? await readAsk(tabId, at) : null;
-          const entered = wish.entered || filled.includes("password");
-          if ((await isStep(tabId, at, found, entered)) && (await askInItsWords({ ...wish, tabId, entered }, found, at, done, `${before}${said} The page then asked for something else. `))) return;
-        }
+        if (next?.found && (await askInItsWords({ ...wish, tabId, entered }, next.found, next.at, done, `${before}${said} The page then asked for something else. `))) return;
         said += ` ${words}`;
       }
     }
