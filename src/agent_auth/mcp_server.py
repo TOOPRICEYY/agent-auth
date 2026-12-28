@@ -82,6 +82,10 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
     it ended, nothing else. The user may take ten minutes to answer: if the
     answer is waiting, call this again at once with the same arguments.
 
+    A sign-in counts for every tab of that Chrome, so look at a new tab before
+    you ask: only ask if it shows that it is signed out. To use another account
+    where one is signed in, sign out on the site first, then ask.
+
     `url` is the full address of the sign-in page. A tab on that page is used,
     else the tab of that site with the sign-in form; it need not be in
     front. wrong_tab: no tab is open on the site (open it first), or several
@@ -96,8 +100,8 @@ async def sign_in_my_browser(ctx: Context, url: str, account: str | None = None,
     browser that made it), use fill_in_my_browser with fill="login" instead.
     second_step_needed means it is NOT signed in yet: the site wants a code or
     another check. Leave the choice of how a code is sent to the user.
-    unconfirmed means the page no longer asks, but does not show that it is
-    signed in either: look at it.
+    unconfirmed means the page does not ask for a login, and the answer says
+    whether the tab was signed in before or it is not known: look at it.
     If the answer is denied, off or refused, do not retry: tell the user.
     """
     return await _ask_phone(ctx, "sign_in_my_browser", url, account=account, reason=reason, browser=browser or MY_BROWSER)

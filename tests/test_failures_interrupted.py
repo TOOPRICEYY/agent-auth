@@ -233,6 +233,11 @@ def test_a_sign_in_when_already_signed_in(rig):
     assert ": signed in." in rig.told(page)
     rig.clean()
     rig.again(page)
+    said = rig.told(page)
+    assert "signed in already" in said and not rig.pending_ids(), said
+    # A page of the site that does not show it: the owner is asked, and the request can be taken back.
+    rig.page.evaluate("document.body.innerHTML = '<h1>Opening hours</h1><p>We are open every day.</p>'")
+    rig.again(page)
     _, code = rig.up_to("code", page)
     page.get_by_role("button", name="Take the request back").click()
     rig.told(page)

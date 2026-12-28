@@ -1686,6 +1686,32 @@ async function formAtNeighbour(wish) {
   return answer?.status === "ok" ? one : null;
 }
 
+const SIGNED_IN_SAID =
+  "That tab looks signed in already, so nothing was done and the phone was not asked. Look at the page. If it asks to sign in once it is loaded again, ask again then. If it is the wrong account, sign out there first.";
+
+/**
+ * Whether the tab plainly shows somebody signed in: every tab of this Chrome has the site's cookies, so a new one often is.
+ * Any doubt is a no, and the owner is asked. Being wrong here gives the agent nothing: it only leaves the tab as it is.
+ */
+async function signedInAlready(tabId, origin) {
+  const until = Date.now() + DRAW_MS;
+  let sure = 0;
+  let not = 0;
+  while (Date.now() < until) {
+    const loading = (await chrome.tabs.get(tabId).catch(() => null))?.status === "loading";
+    const documents = loading ? [] : await look(tabId, origin);
+    if (documents.some((d) => d.signIn || d.code)) return false;
+    const stands = await standingOf(tabId, documents);
+    const yes = stands.some((s) => s.signedIn) && !stands.some((s) => s.second || s.shut);
+    sure = yes ? sure + 1 : 0;
+    not = !yes && documents.some((d) => d.text > 0) ? not + 1 : 0; // a page with nothing on it yet is still drawing itself
+    if (sure >= 4) return true;
+    if (not >= 4) return false;
+    await pause(250);
+  }
+  return false;
+}
+
 async function agentSession(wish) {
   const done = (status, detail) => tellHost({ type: "agent_done", request: wish.id, status, detail }).catch(() => {});
   if (job?.status === "waiting") return done("failed", "Another request is waiting for the phone in this browser.");
@@ -1711,7 +1737,10 @@ async function agentSession(wish) {
     } finally {
       pointedOut.delete(tabId);
     }
+  } else if (await signedInAlready(tabId, site.origin)) {
+    return done("unconfirmed", SIGNED_IN_SAID);
   }
+  if (job?.status === "waiting") return done("failed", "Another request is waiting for the phone in this browser."); // begun while this looked
   const keys = await ensureKeys();
   const ask = newAsk();
   const mine = { tabId, origin: site.origin, account: wish.account, code: ask.code, status: "waiting", detail: "", at: Date.now(), agent: true, session: true, closed: () => takenBack(wish, CLOSED) };
@@ -1733,9 +1762,8 @@ async function agentSession(wish) {
       // The request is still open: the broker's own browser cannot do it, but this Chrome may.
       if (await signInPrivately(wish, tab, site, done, answer.detail)) return;
       if ((await standingOf(tabId, await look(tabId, site.origin))).some((s) => s.signedIn)) {
-        const said = "That tab looks signed in already, so nothing was done and the phone was not asked. Look at the page. If it is the wrong account, sign out there first.";
-        Object.assign(mine, { status: "done", detail: `The agent asked to sign this browser in. ${said}` });
-        await done("unconfirmed", said);
+        Object.assign(mine, { status: "done", detail: `The agent asked to sign this browser in. ${SIGNED_IN_SAID}` });
+        await done("unconfirmed", SIGNED_IN_SAID);
         return;
       }
       const documents = await look(tabId, site.origin);
