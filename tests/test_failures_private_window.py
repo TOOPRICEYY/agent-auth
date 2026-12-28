@@ -191,6 +191,9 @@ class Rig(PrivateRig):
     def ending(self, said, *words, signed_in=None, passwords=1):
         took = time.time() - self.pressed_at
         self.pressed_at_end = took
+        if any(end in said for end in (": rejected.", ": denied.")):
+            # The broker says these itself, the moment the phone's answer is in. The extension hears it too, and only then closes the window.
+            until(lambda: not self.private(), 10, "the window to be closed after the phone's answer")
         left, windows = self.pending_ids(), self.private()
         shown = "closed" if self.page.is_closed() else self.page.inner_text("body")[:60]
         true = self.really_in()

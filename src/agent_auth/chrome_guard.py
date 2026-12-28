@@ -108,6 +108,7 @@ SIGN_IN = types.Tool(
         "until this answers, every other tool of this browser is paused, and afterwards the page may have been loaded "
         "afresh, so take a new snapshot. The user may take ten minutes to answer: if the answer is waiting, call this "
         "again at once with the same arguments.\n\n"
+        "A sign-in counts for every tab of this browser: look at a new tab first, and only ask if it shows that it is signed out.\n\n"
         "fill: 'session' (try this first: agent-auth signs in elsewhere and hands over the session), 'password' "
         "(fills and sends the form; use it when session answers not_accepted or failed), 'login' (the same, and the "
         "authenticator code if the site asks for one). If the page asks for a code right after the password, the user's "

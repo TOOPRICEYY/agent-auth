@@ -682,6 +682,51 @@ def test_the_agent_has_chrome_signed_in_by_session_hand_over(rig):
         rig.context.clear_cookies()
 
 
+def test_a_new_tab_of_a_signed_in_site_does_not_ring_the_phone_again(rig):
+    rig.site.require_session = True
+    rig.context.clear_cookies()
+    new = None
+    try:
+        rig.page.goto(f"{rig.site.origin}/account")
+        first = rig.agent_signs_in()
+        rig.phone_answers_session()
+        until(lambda: first, 90, "the agent's answer")
+        assert first["status"] == "signed_in", first
+        new = rig.context.new_page()
+        new.goto(f"{rig.site.origin}/account")
+        new.bring_to_front()
+        again = rig.agent_signs_in()
+        until(lambda: again or rig.pending_ids(), 40, "an answer, or the phone")
+        assert rig.pending_ids() == [] and again["status"] == "unconfirmed", again
+        assert "signed in already" in again["detail"] and "phone was not asked" in again["detail"]
+        # Signed out, as for another account: now it is a real sign-in, and the owner is asked.
+        rig.context.clear_cookies()
+        for page in (rig.page, new):
+            page.goto(f"{rig.site.origin}/account")
+        third = rig.agent_signs_in()
+        rig.phone_answers_session()
+        until(lambda: third, 90, "the agent's answer")
+        assert third["status"] == "signed_in", third
+    finally:
+        if new:
+            new.close()
+        rig.site.require_session = False
+        rig.context.clear_cookies()
+
+
+@pytest.mark.parametrize("page", [
+    "<h1>Acme</h1><p>Shoes for everyone.</p><nav><a href=#a>Men</a> <a href=#b>Women</a> <a href=#c>Kids</a> <a href=#d>Sale</a> <a href=#e>Stores</a></nav><a href=/login>Sign in</a>",
+    "<h1>Verify your identity</h1><p>Before you go on.</p><nav><a href=#a>Overview</a> <a href=#b>Orders</a> <a href=#c>Messages</a> <a href=#d>Payments</a> <a href=#e>Reports</a></nav><a href=/logout>Sign out</a>",
+], ids=["a front page, signed out", "half signed in"])
+def test_a_tab_that_is_not_plainly_signed_in_still_rings_the_phone(rig, page):
+    rig.context.clear_cookies()
+    rig.page.goto(f"{rig.site.origin}/blank")
+    rig.page.evaluate("(html) => { document.body.innerHTML = html }", page)
+    answer = rig.agent_signs_in(url=f"{rig.site.origin}/login")
+    rig.phone_answers_session()  # fails if the phone does not ring. Not a Deny: that would quiet the tests after this one
+    until(lambda: answer, 90, "the agent's answer")
+
+
 def test_a_site_that_does_not_take_the_session_is_reported_so_the_agent_can_fill_instead(rig):
     rig.site.require_session = True
     rig.site.reject_sessions = True

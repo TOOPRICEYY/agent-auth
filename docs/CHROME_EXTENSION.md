@@ -124,6 +124,15 @@ toolbar button. Approving is all you do. Then:
    private window (next section), it goes on there. Otherwise the agent is told
    so, and is told to use `fill_in_my_browser` instead.
 
+**A tab that is signed in already does not ring your phone.** All tabs of a
+Chrome profile share a site's cookies, so a new tab is usually signed in from the
+start. If the tab clearly shows that, the agent is told so (`unconfirmed`) and
+nothing is asked. In doubt you are asked. It is only a look at the page: a site
+can make it say "signed in", and all that does is leave the tab as it is. To
+switch accounts, the agent signs out on the site first. A few sites keep the
+session in one tab only (`sessionStorage`): there a new tab really is signed out,
+and needs a new approval.
+
 No password, code or passkey enters the Chrome the agent can read. The agent
 gets what it would after any login it is allowed to do: a signed-in session on
 that site, and nothing for any other.
