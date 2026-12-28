@@ -335,6 +335,11 @@ unlock_tokens() {  # the two files here that are the login user's, who on a Mac 
   done
 }
 answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+answers_soon() {  # it may have been started just now, by the way back of a run before this one, say
+  local n
+  for n in $(seq 1 30); do answers "$1" && return 0; sleep 1; done
+  return 1
+}
 go_back() {  # the new version is in place but does not work: the one before, as it was
   rm -f "$SUDOERS" || true  # or an agent could start the new one again meanwhile
   stop_relay || true
@@ -471,8 +476,8 @@ sync
 mv "$KEPT.new" "$KEPT"
 # Only what worked before can show that the new version is what broke it.
 RELAY_ANSWERED=0; BROKER_ANSWERED=0
-if [ -f "$RELAY_PLIST" ] || [ -f "$RELAY_UNIT" ]; then if answers "$RELAY_PORT"; then RELAY_ANSWERED=1; fi; fi
-if [ -f "$BROKER_PLIST" ] && answers "$PORT"; then BROKER_ANSWERED=1; fi
+if [ -f "$RELAY_PLIST" ] || [ -f "$RELAY_UNIT" ]; then if answers_soon "$RELAY_PORT"; then RELAY_ANSWERED=1; fi; fi
+if [ -f "$BROKER_PLIST" ] && answers_soon "$PORT"; then BROKER_ANSWERED=1; fi
 
 # An update approved on the phone must not replace the code while this does.
 stop_updater
