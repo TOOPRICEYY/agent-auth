@@ -30,7 +30,7 @@ from agent_auth.approvals.models import AgentInfo, Grant, Method
 from agent_auth.approvals.service import ApprovalError, ApprovalService, outcome_of
 from agent_auth.audit.log import AuditLog
 from agent_auth.auth.base import AuthContext, AuthMethod, Challenge, StepStatus, asks_own_approval
-from agent_auth.auth.detect import asks_for_a_code, detect, detect_settled
+from agent_auth.auth.detect import asks_for_a_code, detect, detect_settled, looks_signed_in
 from agent_auth.auth.human import HumanMethod
 from agent_auth.auth.named_fields import NamedFields
 from agent_auth.auth.otp import OtpMethod
@@ -278,7 +278,8 @@ class Orchestrator:
                     watched = len(steps)
                     if await asks_more(page, steps[-1] in ("asked:advanced", "push_2fa:advanced")):
                         continue
-                    challenge = await detect(page, entered=True)
+                    # Time being up is no sign of being signed in: a page still blank or loading stays unknown.
+                    challenge = await (detect if await looks_signed_in(page) else detect_settled)(page, entered=True)
                 if challenge is Challenge.NONE:
                     return done("signed_in", "signed in" if steps else "already signed in")
 

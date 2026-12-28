@@ -291,6 +291,16 @@ def test_a_texted_code_wanted_some_time_after_that_prompt_is_asked_for(rig, betw
     assert answer["status"] == "signed_in" and rig.pending_ids() == [], answer
 
 
+@pytest.mark.parametrize("stuck", ["<p>Loading...</p>", ""], ids=["spinner", "nothing"])
+def test_a_page_that_never_gets_past_its_spinner_is_not_called_signed_in(rig, stuck):
+    rig.site.ways = "<title>Portal</title>" + stuck
+    log = rig.home / "audit.jsonl"
+    before = len(log.read_text().splitlines()) if log.exists() else 0
+    answer = hand_over(rig)
+    ends = [e["event"] for e in map(json.loads, log.read_text().splitlines()[before:]) if e["event"].startswith("login.")]
+    assert ends == ["login.needs_human"] and answer["status"] not in ("signed_in", "filled"), (ends, answer)
+
+
 def test_a_no_to_the_text_or_to_the_code_is_told_as_one(rig):
     answer, choice = up_to_the_choice(rig)
     reply(rig, choice, fill_answer(rig, choice, verdict=Verdict.DENY))
