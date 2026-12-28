@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { plain } from "../storage/plain";
 import { publicKeyOf, signObject, verifyObject } from "../crypto/p256";
-import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode, otherCode, readStatus, whyNot } from "../updates/updates";
+import { type Checked, type Offer, type UpdateStatus, askGitHub, blocked, buildApproval, cautions, installing, keyCode, otherCode, readStatus, whoMay, whyNot } from "../updates/updates";
 import vector from "../../../../protocol/testvectors/update-v1.json";
 
 const A = "a".repeat(40);
@@ -146,4 +146,13 @@ const agrees: Checked = { state: "agrees", checks: "passed", commits: [], total:
 it("does not offer a version this app is too old for", () => {
   expect(blocked({ ...offer, min_phone_build: 21 }, agrees, 20)).toMatch(/TestFlight/);
   expect(blocked({ ...offer, min_phone_build: 20 }, agrees, 20)).toBeNull();
+});
+
+it("names every phone that may start an update", () => {
+  const read = (over: object) => whoMay(readStatus({ set_up: true, ...over }));
+  expect(read({ you_may: true, who_may: ["iPhone"] })).toBe("This phone only");
+  expect(read({ you_may: true, who_may: ["iPhone", "Old phone"] })).toBe("iPhone, Old phone");
+  expect(read({ you_may: false, who_may: ["iPhone"] })).toBe("iPhone");
+  expect(read({ you_may: false, who_may: [] })).toBe("No phone yet");
+  expect(readStatus({ pair_to_allow: "yes" }).pair_to_allow).toBe(false);
 });

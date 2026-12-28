@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from agent_auth import ensure_home, pairing, state
+from agent_auth import ensure_home, pairing, state, updates
 from agent_auth.approvals import signing
 from agent_auth.approvals.devices import KINDS, DeviceRegistry, RegistryCorrupt
 from agent_auth.audit.log import AuditLog
@@ -135,9 +135,10 @@ def pair(
     *,
     timeout_s: int = pairing.PAIRING_TTL_S,
     start_only: bool = False,
+    witness: bool = False,
 ) -> int:
     try:
-        return _pair(relay_url, relay_token, timeout_s=timeout_s, start_only=start_only)
+        return _pair(relay_url, relay_token, timeout_s=timeout_s, start_only=start_only, witness=witness)
     except httpx.HTTPStatusError as e:
         print(f"Cannot pair: the relay answered {e.response.status_code} to {e.request.method} {e.request.url.path}.")
         if e.response.status_code in (401, 403):
@@ -157,7 +158,9 @@ def _pair(
     *,
     timeout_s: int = pairing.PAIRING_TTL_S,
     start_only: bool = False,
+    witness: bool = False,
 ) -> int:
+    """`witness`: root's part of agent-auth started this, and makes the secret of the code (scripts/updater.py, `pair`)."""
     from agent_auth import relay_service
 
     home = ensure_home()
@@ -222,7 +225,10 @@ def _pair(
             broker_machine=machine_id(),
         )
         uri = offer.to_uri()
-        if start_only:
+        if witness:
+            sys.stdout.reconfigure(line_buffering=True)  # a pipe, whose other end passes each line on as it comes
+            print(f"@offer {uri}")
+        elif start_only:
             # The link and nothing else, for a program to show as a code.
             print(uri, flush=True)
             _carry_on_alone()
@@ -243,8 +249,12 @@ def _pair(
             msg = r.json()
             if msg.get("proof") in turned_down:
                 continue
-            ok = pairing.verify_proof(
-                offer.secret,
+            secret = offer.secret
+            if witness:
+                print(f"@device {json.dumps(msg)}")
+                secret = sys.stdin.readline().strip()  # empty: the device did not scan that code
+            ok = bool(secret) and pairing.verify_proof(
+                secret,
                 device_id=msg["device_id"],
                 name=msg["name"],
                 public_key=msg["public_key"],
@@ -299,10 +309,12 @@ def devices(remove: str | None = None) -> int:
     home = ensure_home()
     registry = DeviceRegistry(home / "devices.json")
     if remove:
+        device = registry.known(remove)
         if not registry.remove(remove):
             print(f"no such device: {remove}")
             return 1
         AuditLog(home / "audit.jsonl").append("device.removed", device=remove)
+        updates.tell_phones(registry, gone=[device.public_key])
         print(f"removed {remove}")
         return 0
     try:
@@ -394,6 +406,7 @@ def grant_keys(new_id: str, via: str | None = None, *, timeout_s: int | None = N
                         "Update the agent-auth app on it and run this again."
                     )
                 log.append("device.endorsed", device=new.device_id, by=holder.device_id)
+                updates.tell_phones(registry)
             total += vault.add_keys(new.device_id, boxes)
         return total
 

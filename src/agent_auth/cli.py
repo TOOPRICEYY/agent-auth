@@ -107,6 +107,7 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="print only the pairing link and return; pairing finishes in the background (used by the Mac app)",
     )
+    pair.add_argument("--witness", action="store_true", help=argparse.SUPPRESS)  # scripts/updater.py holds the secret of the code
     dev = sub.add_parser("devices", help="list or remove paired phones")
     dev.add_argument("--remove", metavar="DEVICE_ID", default=None)
     dev.add_argument(
@@ -356,12 +357,15 @@ def main(argv: list[str] | None = None) -> None:
     # A preview that only parses the file reads no vault, so it runs as you:
     # the Mac app uses it before asking for an administrator's password.
     if cmd in _SERVICE_COMMANDS and not (importing and args.parse_only):
-        from agent_auth import separate
+        from agent_auth import separate, updates
 
         installed = separate.load()
         if installed and not installed.is_service_process():
             if cmd == "serve":
                 command = ["sudo", "-n", *installed.sudo("serve")[1:]]
+            elif cmd == "pair" and not (args.start or args.witness or args.relay or args.relay_token) and (by_root := updates.pair_command()):
+                command = by_root
+                print(f"This asks for your password, and lets the phone approve updates too: {' '.join(command)}", file=sys.stderr)
             else:
                 given = list(sys.argv[1:] if argv is None else argv)
                 if importing and args.file != "-":
@@ -467,7 +471,7 @@ def main(argv: list[str] | None = None) -> None:
                     sys.exit(admin.vault_default(args.url, args.label, clear=args.none))
                 sys.exit(admin.vault_remove(args.url, args.label, args.kind))
             if cmd == "pair":
-                sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start))
+                sys.exit(admin.pair(args.relay, args.relay_token, start_only=args.start, witness=args.witness))
             if cmd == "devices":
                 if args.grant:
                     sys.exit(admin.grant_keys(args.grant, args.via))

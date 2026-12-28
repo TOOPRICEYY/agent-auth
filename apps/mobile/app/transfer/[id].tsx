@@ -126,6 +126,7 @@ export default function TransferScreen() {
         <Text style={[rs.body, rs.left, { color: theme.text }]}>
           It will be able to approve sign-ins, and to unlock {summary.logins} saved login{summary.logins === 1 ? "" : "s"} on{" "}
           {summary.sites.length} site{summary.sites.length === 1 ? "" : "s"}, the same as this phone.
+          {" "}If it is a phone, it can also approve updates of agent-auth there, where this one can.
         </Text>
         {summary.sites.slice(0, 8).map((site) => (
           <Text key={site} style={[rs.small, { color: theme.muted }]}>

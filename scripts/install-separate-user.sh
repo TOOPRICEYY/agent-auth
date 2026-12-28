@@ -12,8 +12,9 @@
 #   sudo scripts/install-separate-user.sh --relay-apns-key ~/AuthKey_XXXXXXXXXX.p8 --relay-apns-team TEAMID
 #                                          push straight to Apple; the key moves to the relay's account
 #   sudo scripts/install-separate-user.sh --updates-from CODE
-#                                          let the phone that shows this code update agent-auth here
-#                                          (docs/UPDATES.md); kept on later runs. --no-updates turns it off
+#                                          only the phone that shows this code may approve updates here. Not needed for
+#                                          one paired with "agent-auth pair" (docs/UPDATES.md). --no-updates: none may, also on
+#                                          later runs, until --updates
 #   sudo scripts/install-separate-user.sh --uninstall     remove the rule, config and code (keeps the vault and the account)
 #
 # What it does, all of it visible below:
@@ -98,6 +99,7 @@ while [ $# -gt 0 ]; do
     --relay-apns-topic) RELAY_APNS_TOPIC="$2"; shift 2 ;;
     --updates-from) UPDATES_FROM="$2"; shift 2 ;;
     --no-updates) UPDATES=0; shift ;;
+    --updates) UPDATES=2; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -158,10 +160,11 @@ start_updater() {  # start the updater's service as it is defined, if it is
     [ -f "$UPDATER_PLIST" ] || return 0
     start_job "$UPDATER_LABEL" "$UPDATER_PLIST"
   elif [ -d /run/systemd/system ] && [ -f "$UPDATER_UNIT.path" ]; then
-    systemctl daemon-reload
-    systemctl enable agent-auth-updater.service >/dev/null 2>&1
-    systemctl enable --now agent-auth-updater.path >/dev/null 2>&1
-    systemctl start --no-block agent-auth-updater.service
+    # Joined, because "set -e" does not hold in here when the caller looks at the result.
+    systemctl daemon-reload \
+      && systemctl enable agent-auth-updater.service >/dev/null 2>&1 \
+      && systemctl enable --now agent-auth-updater.path >/dev/null 2>&1 \
+      && systemctl start --no-block agent-auth-updater.service
   fi
 }
 
@@ -180,7 +183,7 @@ if [ "$UNINSTALL" = "1" ]; then
   rm -rf "$UPDATE_HOME"
   stop_relay
   stop_broker
-  rm -f "$SUDOERS" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
+  rm -f "$SUDOERS" "$CONFIG_DIR/no-updates" "$CONFIG_DIR/client.json" "$CONFIG_DIR/client.token" "$CONFIG_DIR/browser.token" "$CONFIG_DIR/relay.json"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   rm -rf "$PREFIX" "$PREFIX.previous" "$PREFIX".broken.* "$PREFIX".kept* "$PREFIX.installing"
   rm -f "$RELAY_LOG"
@@ -332,6 +335,11 @@ unlock_tokens() {  # the two files here that are the login user's, who on a Mac 
   done
 }
 answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+answers_soon() {  # it may have been started just now, by the way back of a run before this one, say
+  local n
+  for n in $(seq 1 30); do answers "$1" && return 0; sleep 1; done
+  return 1
+}
 go_back() {  # the new version is in place but does not work: the one before, as it was
   rm -f "$SUDOERS" || true  # or an agent could start the new one again meanwhile
   stop_relay || true
@@ -468,8 +476,8 @@ sync
 mv "$KEPT.new" "$KEPT"
 # Only what worked before can show that the new version is what broke it.
 RELAY_ANSWERED=0; BROKER_ANSWERED=0
-if [ -f "$RELAY_PLIST" ] || [ -f "$RELAY_UNIT" ]; then if answers "$RELAY_PORT"; then RELAY_ANSWERED=1; fi; fi
-if [ -f "$BROKER_PLIST" ] && answers "$PORT"; then BROKER_ANSWERED=1; fi
+if [ -f "$RELAY_PLIST" ] || [ -f "$RELAY_UNIT" ]; then if answers_soon "$RELAY_PORT"; then RELAY_ANSWERED=1; fi; fi
+if [ -f "$BROKER_PLIST" ] && answers_soon "$PORT"; then BROKER_ANSWERED=1; fi
 
 # An update approved on the phone must not replace the code while this does.
 stop_updater
@@ -1077,10 +1085,14 @@ let_go
 rm -rf "$PREVIOUS"
 
 UPDATE_NOTE=""
+# Said once, "none" holds for later runs too.
+if [ "$UPDATES" = "1" ] && [ -z "$UPDATES_FROM" ] && [ -f "$CONFIG_DIR/no-updates" ]; then UPDATES=0; fi
+if [ "$UPDATES" = "0" ]; then : > "$CONFIG_DIR/no-updates"; else rm -f "$CONFIG_DIR/no-updates"; fi
 if [ "$UPDATES" = "0" ]; then
   remove_updater
   rm -f "$CONFIG_DIR/update.json"
-elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
+else
+  # Also with no phone yet: pairing one with "agent-auth pair" then allows it in the same scan.
   echo "==> updates approved on your phone (docs/UPDATES.md)"
   # The updater is root's, and does nothing without a phone's signature.
   [ -L "$UPDATE_HOME" ] && { echo "Refusing: $UPDATE_HOME is a link." >&2; exit 1; }
@@ -1089,10 +1101,12 @@ elif [ -n "$UPDATES_FROM" ] || [ -f "$CONFIG_DIR/update.json" ]; then
   chgrp "$SERVICE_GROUP" "$UPDATE_HOME/outbox"; chmod 750 "$UPDATE_HOME/outbox"
   chown -h "$SERVICE_USER:$SERVICE_GROUP" "$UPDATE_HOME/inbox"; chmod 700 "$UPDATE_HOME/inbox"
   RELAY_SET=""; [ "$RELAY" = "1" ] && RELAY_SET="$RELAY_USER"
-  if as_owner_apart "$SERVICE_USER" "$VENV_PYTHON" -I -m agent_auth.updates \
+  ENROLLED=0
+  as_owner_apart "$SERVICE_USER" "$VENV_PYTHON" -I -m agent_auth.updates \
       | /usr/bin/env -i PATH="$PATH" "$PYTHON" -I "$PREFIX/updater/updater.py" enroll --code "$UPDATES_FROM" --commit "$VERSION_COMMIT" --parts "$PARTS" \
           --set "prefix=$PREFIX" --set "state=$UPDATE_HOME" --set "python=$PYTHON" --set "service_user=$SERVICE_USER" \
-          --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT"; then
+          --set "build_user=$BUILD_USER" --set "relay_user=$RELAY_SET" --set "port=$PORT" --set "relay_port=$RELAY_PORT" || ENROLLED=$?
+  if [ -f "$CONFIG_DIR/update.json" ]; then
     if [ "$(uname -s)" = "Darwin" ]; then
       cat > "$UPDATER_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1157,10 +1171,13 @@ WantedBy=multi-user.target
 UNIT
       chmod 644 "$UPDATER_UNIT.service" "$UPDATER_UNIT.path"
     fi
-    start_updater
-  else
-    start_updater  # as it was, for the phone it was set up with
-    UPDATE_NOTE="agent-auth itself is installed. Run this again with --updates-from and the code from the app: the computer, then Updates."
+    start_updater || UPDATE_NOTE="agent-auth itself is installed, but the updater could not be started. Run this again."
+  fi
+  # 3: all is set up, but the code typed was no paired phone's.
+  if [ ! -f "$CONFIG_DIR/update.json" ] || { [ "$ENROLLED" != "0" ] && [ "$ENROLLED" != "3" ]; }; then
+    UPDATE_NOTE="agent-auth itself is installed, but the updater could not be set up. Run this again."
+  elif [ "$ENROLLED" = "3" ] && [ -z "$UPDATE_NOTE" ]; then
+    UPDATE_NOTE="agent-auth itself is installed. To let a phone approve updates, run $BINARY pair and scan the code with it."
   fi
 fi
 
@@ -1171,7 +1188,7 @@ Installed. The broker now runs as $SERVICE_USER; its files are in $SERVICE_HOME.
   Check it, as $LOGIN_USER:      $BINARY doctor
   Administer it (asks for your password):
                                  sudo -H -u $SERVICE_USER $BINARY vault add https://example.com
-                                 sudo -H -u $SERVICE_USER $BINARY pair
+  Pair a phone (the same):       $BINARY pair
   Point the agent's MCP config at: $BINARY
 
 Type the full path. An "agent-auth" on your PATH could have been put there by the agent.

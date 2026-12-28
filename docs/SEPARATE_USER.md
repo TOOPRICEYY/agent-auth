@@ -78,9 +78,9 @@ afterwards, installing packages into that Python needs `sudo`.
 
 ### Updating it
 
-Run the installer again from a fresh clone, or set up
-[updates approved on your phone](UPDATES.md) once with `--updates-from CODE`
-and never sit at the computer for it again. That adds one part that runs as
+Run the installer again from a fresh clone, or approve
+[updates on your phone](UPDATES.md): a phone paired with `agent-auth pair` can,
+and you need not sit at the computer for it. That adds one part that runs as
 root, the updater.
 
 The version that was there is set aside until the new one's relay answers, and
@@ -171,7 +171,7 @@ and `--no-relay` skips the relay when yours runs elsewhere.
 
 ```bash
 sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth vault add https://github.com/login --label work
-sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth pair
+/opt/agent-auth/bin/agent-auth pair          # asks for your password; the phone may then approve updates too
 sudo -H -u _agentauth /opt/agent-auth/bin/agent-auth devices
 ```
 

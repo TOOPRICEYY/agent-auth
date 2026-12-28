@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from agent_auth import updates
 from agent_auth.admin_api.core import ADMIN_OPS_VERSION, AdminError, Ctx, Scope, op, require_owner
 from agent_auth.approvals.devices import Device
 
@@ -178,6 +179,7 @@ def devices_unpair(broker, args: dict, ctx: Ctx) -> dict:
             f"only this device can unlock {len(stranded)} saved login(s): {names}. Give another device the keys first.",
         )
     broker.devices.remove(device_id)
+    updates.tell_phones(broker.devices, gone=[target.public_key])
     ctx.api.end_sessions(device_id)
     broker.audit.append("device.removed", device_id=device_id, name=target.label, by=ctx.device_id)
     return {"removed": device_id}
